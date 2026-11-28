@@ -1,0 +1,179 @@
+import CoreGraphics
+import Foundation
+
+public protocol CanvasPreparedItem: Sendable {
+    var height: CGFloat { get }
+    var backgroundShape: CanvasBackgroundShape? { get }
+    var visualRevision: Int { get }
+    var retainedBytes: Int { get }
+    func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect
+    func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool)
+    func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat
+}
+
+public extension CanvasPreparedItem {
+    var backgroundShape: CanvasBackgroundShape? { nil }
+    var visualRevision: Int { 0 }
+    var retainedBytes: Int { 0 }
+
+    func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
+        let rect = CGRect(x: 0, y: 0, width: max(0, itemWidth), height: max(0, itemHeight))
+        return rect.isEmpty ? .zero : rect
+    }
+
+    func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat { 0 }
+
+    static func clampPaintedBounds(_ rect: CGRect, itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
+        let itemRect = CGRect(x: 0, y: 0, width: max(0, itemWidth), height: max(0, itemHeight))
+        guard !itemRect.isEmpty else { return .zero }
+        var clipped = rect.integral.intersection(itemRect)
+        guard !clipped.isNull, !clipped.isEmpty else { return .zero }
+        if clipped.maxX > CanvasItemLayer.bandWidth {
+            clipped = CGRect(x: 0, y: clipped.minY, width: clipped.maxX, height: clipped.height)
+        }
+        if clipped.maxY > CanvasItemLayer.bandHeight {
+            clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
+        }
+        return clipped
+    }
+
+    static func tightTextBounds(
+        _ layout: TextLayout, at origin: CGPoint, itemWidth: CGFloat, itemHeight: CGFloat
+    ) -> CGRect {
+        guard !layout.lines.isEmpty else { return .zero }
+        if layout.prepared.hasParagraphDecorations {
+            return clampPaintedBounds(
+                CGRect(x: 0, y: origin.y - 4, width: itemWidth, height: layout.size.height + 8),
+                itemWidth: itemWidth, itemHeight: itemHeight)
+        }
+        let minLineX: CGFloat =
+            if layout.lines.count <= 32 {
+                layout.lines.reduce(CGFloat.infinity) { min($0, $1.x) }
+            } else {
+                0
+            }
+        let rect = CGRect(
+            x: origin.x + minLineX - 4, y: origin.y - 2,
+            width: max(0, layout.size.width - minLineX) + 8, height: layout.size.height + 4)
+        return clampPaintedBounds(rect, itemWidth: itemWidth, itemHeight: itemHeight)
+    }
+}
+
+public protocol SelectablePreparedItem: CanvasPreparedItem {
+    var textSegments: [TextSegment] { get }
+    var selectableString: String { get }
+    var selectableLength: Int { get }
+}
+
+public extension SelectablePreparedItem {
+    var selectableString: String {
+        textSegments.map(\.layout.string).joined()
+    }
+
+    var selectableLength: Int {
+        textSegments.last?.end ?? 0
+    }
+
+    func textOffset(closestTo point: CGPoint) -> Int? {
+        let segments = textSegments
+        guard !segments.isEmpty else { return nil }
+        let segment =
+            segments.first { $0.hitRect?.contains(point) == true }
+            ?? segments.min { Self.segmentDistance(point, $0) < Self.segmentDistance(point, $1) }
+        guard let segment else { return nil }
+        let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
+        return segment.start + segment.layout.offset(closestTo: local)
+    }
+
+    func strictTextOffset(at point: CGPoint) -> Int? {
+        guard
+            let segment = textSegments.first(where: { segment in
+                (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(point)
+            })
+        else { return nil }
+        let segmentLocal = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
+        if segment.hitRect == nil {
+            guard let lineIdx = segment.layout.lineIndex(nearestY: segmentLocal.y) else { return nil }
+            let line = segment.layout.lines[lineIdx]
+            guard segmentLocal.y >= line.top, segmentLocal.y <= line.bottom,
+                segmentLocal.x >= line.x, segmentLocal.x <= line.x + line.width
+            else { return nil }
+        }
+        return segment.start + segment.layout.offset(closestTo: segmentLocal)
+    }
+
+    func containsSelectablePoint(_ point: CGPoint) -> Bool {
+        textSegments.contains { segment in
+            (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(point)
+        }
+    }
+
+    func caretRect(for utf16Offset: Int) -> CGRect? {
+        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
+            let local = utf16Offset - segment.start
+            if let rect = segment.layout.caretRect(for: local) {
+                return rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
+            }
+        }
+        return nil
+    }
+
+    func isRightToLeft(at utf16Offset: Int) -> Bool {
+        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
+            if let isRTL = segment.layout.isRightToLeft(at: utf16Offset - segment.start) {
+                return isRTL
+            }
+        }
+        return false
+    }
+
+    func selectionRects(for range: Range<Int>) -> [CGRect] {
+        var rects: [CGRect] = []
+        for segment in textSegments {
+            let from = max(range.lowerBound, segment.start)
+            let to = min(range.upperBound, segment.end)
+            guard from < to else { continue }
+            for rect in segment.layout.selectionRects(for: (from - segment.start)..<(to - segment.start)) {
+                rects.append(rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y))
+            }
+        }
+        return rects
+    }
+
+    func link(at point: CGPoint) -> URL? {
+        for segment in textSegments where segment.hitRect.map({ $0.contains(point) }) ?? true {
+            let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
+            if let url = segment.layout.link(at: local) { return url }
+        }
+        return nil
+    }
+
+    private static func segmentDistance(_ point: CGPoint, _ segment: TextSegment) -> CGFloat {
+        let box = segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)
+        let dx = max(box.minX - point.x, 0, point.x - box.maxX)
+        let dy = max(box.minY - point.y, 0, point.y - box.maxY)
+        return dy * 1_000 + dx
+    }
+}
+
+public protocol ScrollableRegionPreparedItem: CanvasPreparedItem {
+    var scrollableRegion: CanvasScrollableRegion? { get }
+}
+
+public protocol AccessoryPreparedItem: CanvasPreparedItem {
+    func accessories() -> [CanvasAccessory]
+}
+
+public struct EmptyPreparedItem: CanvasPreparedItem {
+    public let height: CGFloat
+
+    public init(height: CGFloat = 1) {
+        self.height = max(1, height)
+    }
+
+    public func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
+        .zero
+    }
+
+    public func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {}
+}
