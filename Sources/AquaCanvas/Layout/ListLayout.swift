@@ -135,8 +135,8 @@ public struct ListLayout: Sendable {
         } else {
             heights.replaceSubrange(range, with: clampedHeights)
             selectableSpans.replaceSubrange(range, with: resolvedSpans)
-            updateTreeAfterReplace(start: start)
-            updateSelectableTreeAfterReplace(start: start)
+            rebuildTree()
+            rebuildSelectableTree()
         }
 
         if mustRebuild {
@@ -181,27 +181,6 @@ public struct ListLayout: Sendable {
                 groupStarts[tailGroup] = IndexEntry(index: newEnd, epoch: epoch)
             }
         }
-    }
-
-    private mutating func updateTreeAfterReplace(start: Int) {
-        guard ids.count - start <= 64 else {
-            rebuildTree()
-            return
-        }
-        tree.removeSubrange((start + 1)...)
-        let base = prefix(start)
-        var running = base
-        var suffixPrefixes: [CGFloat] = []
-        suffixPrefixes.reserveCapacity(ids.count - start)
-        for index in start..<ids.count {
-            running += heights[index]
-            suffixPrefixes.append(running)
-            let node = index + 1
-            let from = node - (node & -node)
-            let before = from >= start ? (from == start ? base : suffixPrefixes[from - start - 1]) : prefix(from)
-            tree.append(running - before)
-        }
-        totalHeight = running
     }
 
     public mutating func setHeights(_ updates: [String: CGFloat]) {
@@ -407,27 +386,6 @@ public struct ListLayout: Sendable {
             node -= node & -node
         }
         return sum
-    }
-
-    private mutating func updateSelectableTreeAfterReplace(start: Int) {
-        guard ids.count - start <= 64 else {
-            rebuildSelectableTree()
-            return
-        }
-        selectableTree.removeSubrange((start + 1)...)
-        let base = selectablePrefix(start)
-        var running = base
-        var suffixPrefixes: [Int] = []
-        suffixPrefixes.reserveCapacity(ids.count - start)
-        for index in start..<ids.count {
-            running += selectableSpans[index]
-            suffixPrefixes.append(running)
-            let node = index + 1
-            let from = node - (node & -node)
-            let before =
-                from >= start ? (from == start ? base : suffixPrefixes[from - start - 1]) : selectablePrefix(from)
-            selectableTree.append(running - before)
-        }
     }
 
     private mutating func rebuildSelectableTree() {

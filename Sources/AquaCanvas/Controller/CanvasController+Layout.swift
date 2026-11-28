@@ -14,12 +14,23 @@ extension CanvasController {
 
     public func setPreDrawnBands(_ drawn: DrawnBands, for entry: PreparedEntry) {
         guard host != nil else { return }
-        preDrawnBands[entry.itemID] = (entry, drawn)
+        if let old = preDrawnBands.updateValue((entry, drawn), forKey: entry.itemID) {
+            Task.detached(priority: .userInitiated) { _ = old }
+        }
+    }
+
+    func clearPreDrawnBands() {
+        guard !preDrawnBands.isEmpty else { return }
+        let dropped = preDrawnBands
+        preDrawnBands = [:]
+        Task.detached(priority: .userInitiated) { _ = dropped }
     }
 
     public func removePreparedItem(for itemID: String) {
         preparedItems.removeValue(forKey: itemID)
-        preDrawnBands.removeValue(forKey: itemID)
+        if let old = preDrawnBands.removeValue(forKey: itemID) {
+            Task.detached(priority: .userInitiated) { _ = old }
+        }
     }
 
     func prepareRequest(forItemAt index: Int) -> LayoutQueue.PrepareRequest {
@@ -65,7 +76,7 @@ extension CanvasController {
             onExpanded?(expandable, builtItems)
             expandedBatch.append(
                 ExpandedBatchItem(
-                    source: expandable, sourceVersion: itemVersions[index], items: builtItems, entries: nil, drawn: []))
+                    source: expandable, sourceVersion: itemVersions[index], items: builtItems, entries: nil))
         }
         if !expandedBatch.isEmpty {
             applyExpandedItems(expandedBatch, shouldSchedule: false)
@@ -104,11 +115,8 @@ extension CanvasController {
         guard configuration.laysOutItems, columnWidth > 0 else { return }
         let top = viewportTop
         let screen = max(1, (host?.viewport ?? lastViewport)?.visibleHeight ?? 800)
-        let drawing = currentDrawing
-        let nearLimit = Int(screen)
         let jobs = indices.compactMap { index -> LayoutQueue.Job? in
-            let distance = viewportDistance(ofItemAt: index, top: top, screen: screen)
-            return job(for: index, priority: distance, drawing: distance <= nearLimit ? drawing : nil)
+            job(for: index, priority: viewportDistance(ofItemAt: index, top: top, screen: screen))
         }
         guard !jobs.isEmpty else { return }
         let generation = urgentGeneration
@@ -224,13 +232,11 @@ extension CanvasController {
         lastScheduledTop = top
         let minY = top - (downward ? 0.5 : 2.0) * screen
         let maxY = top + screen + (downward ? 2.0 : 0.5) * screen
-        let drawing = currentDrawing
-        let nearLimit = Int(1.5 * screen)
         var urgentJobs: [LayoutQueue.Job] = []
         if let range = layout.indices(overlapping: max(0, minY), maxY) {
             for index in range {
                 let distance = viewportDistance(ofItemAt: index, top: top, screen: screen)
-                if let job = job(for: index, priority: distance, drawing: distance <= nearLimit ? drawing : nil) {
+                if let job = job(for: index, priority: distance) {
                     urgentJobs.append(job)
                 }
             }
@@ -254,7 +260,7 @@ extension CanvasController {
             let item = items[index]
             if item is any ExpandableCanvasItem || preparedItems[item.id]?.key != currentKey(forItemAt: index) {
                 let distance = viewportDistance(ofItemAt: index, top: top, screen: screen)
-                if let job = job(for: index, priority: distance, drawing: nil) {
+                if let job = job(for: index, priority: distance) {
                     backfillJobs.append(job)
                 }
             }
@@ -264,27 +270,18 @@ extension CanvasController {
         Task { await queue.setBackfill(backfillJobs) }
     }
 
-    private var currentDrawing: DrawnBands.Drawing? {
-        guard let palette else { return nil }
-        return DrawnBands.Drawing(
-            palette: palette, scale: host?.scale ?? 2, colorSpace: host?.colorSpace ?? CanvasItemLayer.colorSpace)
-    }
-
-    private func job(for index: Int, priority: Int, drawing: DrawnBands.Drawing?) -> LayoutQueue.Job? {
+    private func job(for index: Int, priority: Int) -> LayoutQueue.Job? {
         let item = items[index]
         if let expandable = item as? any ExpandableCanvasItem {
             return LayoutQueue.Job(
                 id: "expand|\(expandable.id)",
                 work: .expandAndPrepare(
-                    source: expandable, sourceVersion: itemVersions[index], width: columnWidth, style: style,
-                    drawing: drawing),
+                    source: expandable, sourceVersion: itemVersions[index], width: columnWidth, style: style),
                 priority: priority)
         }
         guard preparedItems[item.id]?.key != currentKey(forItemAt: index) else { return nil }
-        let coldDrawing = preparedItems[item.id] == nil ? drawing : nil
         return LayoutQueue.Job(
-            id: "prepare|\(item.id)", work: .prepare(prepareRequest(forItemAt: index), drawing: coldDrawing),
-            priority: priority)
+            id: "prepare|\(item.id)", work: .prepare(prepareRequest(forItemAt: index)), priority: priority)
     }
 
     // MARK: Results
@@ -298,7 +295,6 @@ extension CanvasController {
         let sourceVersion: Int
         let items: [any CanvasItem]
         let entries: [PreparedEntry]?
-        let drawn: [DrawnBands?]
     }
 
     private func drainResults() {
@@ -365,7 +361,7 @@ extension CanvasController {
         var heightDeltaSum: CGFloat = 0
         for result in results {
             switch result {
-            case .expanded(let source, let sourceVersion, let builtItems, let entries, let blockDrawn):
+            case .expanded(let source, let sourceVersion, let builtItems, let entries):
                 guard let index = layout.index(for: source.id), items.indices.contains(index),
                     items[index].id == source.id, itemVersions[index] == sourceVersion,
                     items[index].isContentEqual(to: source)
@@ -377,9 +373,8 @@ extension CanvasController {
                 newlyExpanded.append(
                     ExpandedBatchItem(
                         source: source, sourceVersion: sourceVersion, items: builtItems,
-                        entries: matchingEntries ? entries : nil,
-                        drawn: matchingEntries ? blockDrawn : []))
-            case .prepared(let entry, let drawn):
+                        entries: matchingEntries ? entries : nil))
+            case .prepared(let entry):
                 guard let index = layout.index(for: entry.itemID), entry.key == currentKey(forItemAt: index) else {
                     continue
                 }
@@ -387,9 +382,6 @@ extension CanvasController {
                 measuredItemHeights[entry.itemID] = entry.height
                 heightDeltaSum += abs(entry.height - layout.height(at: index))
                 storePreparedItem(entry)
-                if let drawn, host != nil {
-                    preDrawnBands[entry.itemID] = (entry, drawn)
-                }
             }
         }
         setHeights(heights)
@@ -433,7 +425,6 @@ extension CanvasController {
             var replacementItems: [any CanvasItem] = []
             var replacementHeights: [String: CGFloat] = [:]
             var prebuilt: [String: PreparedEntry] = [:]
-            var preDrawn: [String: DrawnBands] = [:]
             replacementItems.reserveCapacity(run.count * 4)
             for index in run {
                 guard let batch = byIndex[index] else { continue }
@@ -442,16 +433,13 @@ extension CanvasController {
                         let entry = entries[offset]
                         replacementHeights[child.id] = entry.height
                         prebuilt[child.id] = entry
-                        if offset < batch.drawn.count, let drawn = batch.drawn[offset] {
-                            preDrawn[child.id] = drawn
-                        }
                     }
                     replacementItems.append(child)
                 }
             }
             replaceItems(
                 run.lowerBound..<(run.upperBound + 1), with: replacementItems, heights: replacementHeights,
-                prebuilt: prebuilt, preDrawn: preDrawn, shouldSchedule: shouldSchedule)
+                prebuilt: prebuilt, shouldSchedule: shouldSchedule)
         }
     }
 

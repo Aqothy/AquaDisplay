@@ -26,23 +26,21 @@ public actor LayoutQueue {
     }
 
     public enum Work: Sendable {
-        case prepare(PrepareRequest, drawing: DrawnBands.Drawing? = nil)
+        case prepare(PrepareRequest)
         case expandAndPrepare(
             source: any ExpandableCanvasItem,
             sourceVersion: Int,
             width: CGFloat,
-            style: TextStyle,
-            drawing: DrawnBands.Drawing? = nil)
+            style: TextStyle)
     }
 
     public enum Result: Sendable {
-        case prepared(PreparedEntry, drawn: DrawnBands?)
+        case prepared(PreparedEntry)
         case expanded(
             source: any ExpandableCanvasItem,
             sourceVersion: Int,
             items: [any CanvasItem],
-            entries: [PreparedEntry],
-            drawn: [DrawnBands?])
+            entries: [PreparedEntry])
     }
 
     public struct Job: Sendable {
@@ -62,22 +60,12 @@ public actor LayoutQueue {
         case expand(sourceID: String, sourceVersion: Int, width: CGFloat, styleVersion: Int)
     }
 
-    // Checked inside workers before pre-rastering IOSurfaces so stale fling jobs skip wasted drawing.
-    private final class GenerationBox: Sendable {
-        private let value = Mutex<Int>(0)
-        var current: Int {
-            get { value.withLock { $0 } }
-            set { value.withLock { $0 = newValue } }
-        }
-    }
-
     private var urgent: [String: Job] = [:]
     // Sorted by descending priority so popLast() takes the nearest item in O(1).
     private var backfillStack: [Job] = []
     // Mutated synchronously on MainActor so rapid pause/resume toggles cannot reorder across actor hops.
     private let backfillPausedBox = Mutex<Bool>(false)
     private var latestUrgentGeneration = 0
-    private let generationBox = GenerationBox()
     private var running: [String: WorkKey] = [:]
     private var runningBackfillCount = 0
     private let concurrency: Int
@@ -94,9 +82,9 @@ public actor LayoutQueue {
 
     private static func workKey(for work: Work) -> WorkKey {
         switch work {
-        case .prepare(let request, _):
+        case .prepare(let request):
             .prepare(key: request.key, visualKey: request.visualKey)
-        case .expandAndPrepare(let source, let version, let width, let style, _):
+        case .expandAndPrepare(let source, let version, let width, let style):
             .expand(sourceID: source.id, sourceVersion: version, width: width, styleVersion: style.version)
         }
     }
@@ -105,7 +93,6 @@ public actor LayoutQueue {
         if generation < latestUrgentGeneration { return }
         if generation > latestUrgentGeneration {
             latestUrgentGeneration = generation
-            generationBox.current = generation
         }
         if replacingUrgent {
             urgent.removeAll(keepingCapacity: true)
@@ -129,7 +116,6 @@ public actor LayoutQueue {
 
     public func cancelAll() {
         latestUrgentGeneration &+= 1
-        generationBox.current = latestUrgentGeneration
         urgent.removeAll()
         backfillStack.removeAll()
     }
@@ -138,11 +124,9 @@ public actor LayoutQueue {
         while running.count < concurrency, let (job, isBackfill) = takeNext() {
             running[job.id] = Self.workKey(for: job.work)
             if isBackfill { runningBackfillCount += 1 }
-            let expectedGen = latestUrgentGeneration
-            let genBox = generationBox
             let taskPriority: TaskPriority = isBackfill ? .utility : .userInitiated
             Task.detached(priority: taskPriority) { [weak self] in
-                let result = Self.perform(job.work, expectedGen: expectedGen, genBox: genBox)
+                let result = Self.perform(job.work)
                 await self?.finish(job, isBackfill: isBackfill, result)
             }
         }
@@ -176,39 +160,21 @@ public actor LayoutQueue {
         pump()
     }
 
-    private nonisolated static func perform(_ work: Work, expectedGen: Int, genBox: GenerationBox) -> Result {
+    private nonisolated static func perform(_ work: Work) -> Result {
         switch work {
-        case .prepare(let request, let drawing):
+        case .prepare(let request):
             let prepared = request.item.prepare(
                 width: request.key.width, style: request.style, previous: request.previous)
             let entry = PreparedEntry(itemID: request.item.id, key: request.key, content: prepared)
-            let drawn =
-                drawing.flatMap { draw in
-                    genBox.current == expectedGen ? DrawnBands.drawInitial(entry, drawing: draw, maxBands: 2) : nil
-                }
-            return .prepared(entry, drawn: drawn)
-        case .expandAndPrepare(let source, let version, let width, let style, let drawing):
+            return .prepared(entry)
+        case .expandAndPrepare(let source, let version, let width, let style):
             let items = source.expand(style: style)
             let key = LayoutKey(contentVersion: 0, width: width, styleVersion: style.version)
             let entries = items.map { item in
                 PreparedEntry(
                     itemID: item.id, key: key, content: item.prepare(width: width, style: style, previous: nil))
             }
-            var preDrawn: [DrawnBands?] = []
-            if let drawing, genBox.current == expectedGen {
-                preDrawn.reserveCapacity(entries.count)
-                var remainingBands = 4
-                for entry in entries {
-                    guard remainingBands > 0, genBox.current == expectedGen else { break }
-                    if let bands = DrawnBands.drawInitial(entry, drawing: drawing, maxBands: 1) {
-                        remainingBands -= bands.bands.count + bands.regionBands.count
-                        preDrawn.append(bands)
-                    } else {
-                        preDrawn.append(nil)
-                    }
-                }
-            }
-            return .expanded(source: source, sourceVersion: version, items: items, entries: entries, drawn: preDrawn)
+            return .expanded(source: source, sourceVersion: version, items: items, entries: entries)
         }
     }
 }

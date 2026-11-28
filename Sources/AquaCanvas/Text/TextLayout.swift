@@ -116,15 +116,7 @@ public struct TextLayout: Sendable {
     }
 
     public func lines(overlapping minY: CGFloat, _ maxY: CGFloat) -> ArraySlice<TextLine> {
-        var low = 0
-        var high = lines.count
-        while low < high {
-            let middle = (low + high) / 2
-            if lines[middle].bottom <= minY { low = middle + 1 } else { high = middle }
-        }
-        var end = low
-        while end < lines.count, lines[end].top < maxY { end += 1 }
-        return lines[low..<end]
+        lines[lineIndices(overlapping: minY, maxY)]
     }
 
     public func lineIndices(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
@@ -204,11 +196,13 @@ public struct TextLayout: Sendable {
         return shapedLine(at: index).caretOffsets
     }
 
-    public func decorations(forLineAt index: Int) -> [TextDecoration] {
+    public func paragraphDecorations(forLineAt index: Int) -> [TextDecoration] {
+        guard prepared.hasParagraphDecorations else { return [] }
         let line = lines[index]
+        guard prepared.paragraphs.indices.contains(line.paragraphIndex) else { return [] }
+        let para = prepared.paragraphs[line.paragraphIndex].styled
         var result: [TextDecoration] = []
-        if prepared.hasParagraphDecorations, prepared.paragraphs.indices.contains(line.paragraphIndex) {
-            let para = prepared.paragraphs[line.paragraphIndex].styled
+        if !para.quoteBars.isEmpty {
             let prevBars: [CGFloat] =
                 if index > 0, prepared.paragraphs.indices.contains(lines[index - 1].paragraphIndex) {
                     prepared.paragraphs[lines[index - 1].paragraphIndex].styled.quoteBars
@@ -225,23 +219,29 @@ public struct TextLayout: Sendable {
                             width: prepared.options.quoteBarWidth,
                             height: line.height + (joinsAbove ? line.gapAbove : 0))))
             }
-            if line.isParagraphStart, let task = para.taskMarker {
-                let boxSize = min(14, max(11, (line.height * 0.68).rounded()))
-                let boxY = line.top + ((line.height - boxSize) / 2).rounded()
-                result.append(
-                    TextDecoration(
-                        kind: task.checked ? .taskChecked : .taskUnchecked,
-                        rect: CGRect(x: task.x, y: boxY, width: boxSize, height: boxSize)))
-            }
-            if para.isRule {
-                result.append(
-                    TextDecoration(
-                        kind: .rule,
-                        rect: CGRect(
-                            x: para.firstLineIndent, y: (line.top + line.height / 2).rounded(.down),
-                            width: max(0, availableWidth - para.firstLineIndent), height: 1)))
-            }
         }
+        if line.isParagraphStart, let task = para.taskMarker {
+            let boxSize = min(14, max(11, (line.height * 0.68).rounded()))
+            let boxY = line.top + ((line.height - boxSize) / 2).rounded()
+            result.append(
+                TextDecoration(
+                    kind: task.checked ? .taskChecked : .taskUnchecked,
+                    rect: CGRect(x: task.x, y: boxY, width: boxSize, height: boxSize)))
+        }
+        if para.isRule {
+            result.append(
+                TextDecoration(
+                    kind: .rule,
+                    rect: CGRect(
+                        x: para.firstLineIndent, y: (line.top + line.height / 2).rounded(.down),
+                        width: max(0, availableWidth - para.firstLineIndent), height: 1)))
+        }
+        return result
+    }
+
+    public func decorations(forLineAt index: Int) -> [TextDecoration] {
+        var result = paragraphDecorations(forLineAt: index)
+        let line = lines[index]
         if line.hasInlineDecorations {
             let ns = prepared.text as NSString
             let attr = StyledText.attributedSlice(

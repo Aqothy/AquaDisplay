@@ -36,50 +36,6 @@ public struct DrawnBands: Sendable {
         self.regionBands = regionBands
     }
 
-    public static func drawInitial(
-        _ entry: PreparedEntry, drawing: Drawing, maxBands: Int = 2
-    ) -> DrawnBands? {
-        guard maxBands > 0 else { return nil }
-        let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
-        let drawsRegion = region == nil
-        let bounds = entry.content.paintedBounds(
-            drawsScrollableRegion: drawsRegion, itemWidth: entry.key.width, itemHeight: entry.height)
-        let frames = CanvasItemLayer.bandFrames(in: bounds)
-        var bands: [(frame: CGRect, bitmap: BandBitmap?)] = []
-        for frame in frames.prefix(maxBands) {
-            let raster = BandRaster(
-                content: entry.content, palette: drawing.palette, drawsScrollableRegion: drawsRegion, rect: frame,
-                scale: drawing.scale, colorSpace: drawing.colorSpace)
-            bands.append((frame, BandRasterizer.bitmap(raster)))
-        }
-        var regionBands: [(frame: CGRect, bitmap: BandBitmap?)] = []
-        if let region {
-            let regionBounds = region.content.paintedBounds(
-                drawsScrollableRegion: true, itemWidth: region.contentWidth, itemHeight: region.frame.height)
-            if !regionBounds.isEmpty {
-                let rowCount = min(maxBands, Int(ceil(regionBounds.height / CanvasItemLayer.bandHeight)))
-                let colCount = min(maxPreDrawnWideColumns, Int(ceil(regionBounds.width / CanvasItemLayer.bandWidth)))
-                for row in 0..<rowCount {
-                    let top = regionBounds.minY + CGFloat(row) * CanvasItemLayer.bandHeight
-                    let h = min(CanvasItemLayer.bandHeight, regionBounds.maxY - top)
-                    for col in 0..<colCount {
-                        let left = regionBounds.minX + CGFloat(col) * CanvasItemLayer.bandWidth
-                        let frame = CGRect(
-                            x: left, y: top, width: min(CanvasItemLayer.bandWidth, regionBounds.maxX - left), height: h)
-                        let raster = BandRaster(
-                            content: region.content, palette: drawing.palette, drawsScrollableRegion: true, rect: frame,
-                            scale: drawing.scale, colorSpace: drawing.colorSpace)
-                        regionBands.append((frame, BandRasterizer.bitmap(raster)))
-                    }
-                }
-            }
-        }
-        guard !bands.isEmpty || !regionBands.isEmpty else { return nil }
-        return DrawnBands(
-            palette: drawing.palette, scale: drawing.scale, colorSpace: drawing.colorSpace,
-            bands: bands, regionBands: regionBands)
-    }
-
     public static func draw(
         _ entry: PreparedEntry, after previous: PreparedEntry?, palette: TextPalette, scale: CGFloat,
         colorSpace: CGColorSpace

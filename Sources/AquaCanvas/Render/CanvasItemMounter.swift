@@ -172,7 +172,7 @@ public final class CanvasItemMounter {
             }
             unmount(id, layer)
         }
-        controller.preDrawnBands.removeAll()
+        controller.clearPreDrawnBands()
     }
 
     public func showSelection(_ controller: CanvasController) {

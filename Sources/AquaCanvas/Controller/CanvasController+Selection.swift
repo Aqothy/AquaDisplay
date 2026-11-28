@@ -357,56 +357,32 @@ extension CanvasController {
         return startTail + middle + 1 + b.offset
     }
 
-    // isStart/isEnd are set strictly on the endpoint items so off-screen endpoints never attach
-    // UIKit grab handles to mid-selection visible items.
-    public func taggedSelectionRects(
+    public func selectionRects(
         from start: TextPosition, to end: TextPosition, columnX: CGFloat, scrollX: (String) -> CGFloat
-    ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
+    ) -> [CGRect] {
         guard let first = layout.index(for: start.itemID), let last = layout.index(for: end.itemID), first <= last
         else { return [] }
 
-        var result: [(rect: CGRect, isStart: Bool, isEnd: Bool)] = []
+        var result: [CGRect] = []
         for index in first...last where isItemSelectable(items[index]) {
             guard let entry = preparedItems[items[index].id],
                 let selectable = entry.content as? any SelectablePreparedItem,
                 let length = selectableLength(ofItemAt: index)
             else { continue }
+            let from = index == first ? min(start.offset, length) : 0
+            let to = index == last ? min(end.offset, length) : length
+            guard from < to else { continue }
             let top = layout.offset(at: index)
             let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
             let clip = region.map { $0.frame.offsetBy(dx: columnX, dy: top) }
-            let from = index == first ? min(start.offset, length) : 0
-            let to = index == last ? min(end.offset, length) : length
-            guard from < to else {
-                if first < last {
-                    let isStartEndpoint = index == first
-                    let endpoint = isStartEndpoint ? start : end
-                    if isStartEndpoint || index == last,
-                        let caret = caretRect(for: endpoint, columnX: columnX, scrollX: scrollX)
-                    {
-                        let handleRect = CGRect(x: caret.minX, y: caret.minY, width: 0, height: caret.height)
-                        if clip.map({ handleRect.minX >= $0.minX && handleRect.minX <= $0.maxX }) ?? true {
-                            result.append((rect: handleRect, isStart: isStartEndpoint, isEnd: !isStartEndpoint))
-                        }
-                    }
-                }
-                continue
-            }
             let dx = columnX - (region != nil ? scrollX(items[index].id) : 0)
-            var itemRects: [CGRect] = []
             for rect in selectable.selectionRects(for: from..<to) {
                 var shifted = rect.offsetBy(dx: dx, dy: top)
                 if let clip {
                     shifted = shifted.intersection(clip)
                     guard !shifted.isNull, shifted.width > 0 else { continue }
                 }
-                itemRects.append(shifted)
-            }
-            for (rectIndex, rect) in itemRects.enumerated() {
-                result.append((
-                    rect: rect,
-                    isStart: index == first && rectIndex == 0,
-                    isEnd: index == last && rectIndex == itemRects.count - 1
-                ))
+                result.append(shifted)
             }
         }
         return result
@@ -458,12 +434,6 @@ extension CanvasController {
             result.append((CGRect(x: x0, y: to.caret.minY, width: x1 - x0, height: to.caret.height), false, true))
         }
         return result
-    }
-
-    public func selectionRects(
-        from start: TextPosition, to end: TextPosition, columnX: CGFloat, scrollX: (String) -> CGFloat
-    ) -> [CGRect] {
-        taggedSelectionRects(from: start, to: end, columnX: columnX, scrollX: scrollX).map(\.rect)
     }
 
     public func currentSelectionRects(

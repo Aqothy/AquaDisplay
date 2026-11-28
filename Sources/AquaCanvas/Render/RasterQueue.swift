@@ -82,11 +82,18 @@ final class RasterQueue {
             defer { items.removeAll(keepingCapacity: true) }
             return items
         }
+        var dropped: [BandBitmap] = []
         for item in finished {
             guard let job = running.removeValue(forKey: item.token), let band = job.band,
                 band.wants(job.generation)
-            else { continue }
+            else {
+                if let bitmap = item.bitmap { dropped.append(bitmap) }
+                continue
+            }
             band.show(item.bitmap, generation: job.generation)
+        }
+        if !dropped.isEmpty {
+            Task.detached(priority: .userInitiated) { _ = dropped }
         }
         pump()
     }

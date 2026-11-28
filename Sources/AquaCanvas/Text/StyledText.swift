@@ -85,9 +85,6 @@ public struct StyledText: Sendable {
     ) -> NSAttributedString {
         guard !range.isEmpty else { return NSAttributedString() }
         let sub = text.substring(with: NSRange(location: range.lowerBound, length: range.count))
-        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-        let colorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
-        let paraKey = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
 
         var low = 0
         var high = runs.count
@@ -99,17 +96,11 @@ public struct StyledText: Sendable {
 
         let first = runs[low]
         if first.range.lowerBound <= range.lowerBound && first.range.upperBound >= range.upperBound {
-            var attrs: [NSAttributedString.Key: Any] = [fontKey: first.font.font]
-            if let palette, let cgColor = palette.color(first.style.color) {
-                attrs[colorKey] = cgColor
-            }
-            if includeStyleIndex {
-                attrs[Self.styleKey] = NSNumber(value: low)
-            }
-            if let pStyle = paragraphStyle(tabInterval: first.tabInterval, baseWritingDirection: baseWritingDirection) {
-                attrs[paraKey] = pStyle
-            }
-            return NSAttributedString(string: sub, attributes: attrs)
+            return NSAttributedString(
+                string: sub,
+                attributes: attributes(
+                    for: first, index: low, palette: palette, includeStyleIndex: includeStyleIndex,
+                    baseWritingDirection: baseWritingDirection))
         }
 
         let attributed = NSMutableAttributedString(string: sub)
@@ -119,21 +110,38 @@ public struct StyledText: Sendable {
             let segLo = max(run.range.lowerBound, range.lowerBound)
             let segHi = min(run.range.upperBound, range.upperBound)
             if segLo < segHi {
-                var attrs: [NSAttributedString.Key: Any] = [fontKey: run.font.font]
-                if let palette, let cgColor = palette.color(run.style.color) {
-                    attrs[colorKey] = cgColor
-                }
-                if includeStyleIndex {
-                    attrs[Self.styleKey] = NSNumber(value: idx)
-                }
-                if let pStyle = paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection) {
-                    attrs[paraKey] = pStyle
-                }
+                let attrs = attributes(
+                    for: run, index: idx, palette: palette, includeStyleIndex: includeStyleIndex,
+                    baseWritingDirection: baseWritingDirection)
                 attributed.addAttributes(attrs, range: NSRange(location: segLo - range.lowerBound, length: segHi - segLo))
             }
             idx += 1
         }
         return attributed
+    }
+
+    private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+    private static let colorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
+    private static let paraKey = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
+
+    private static func attributes(
+        for run: StyledRun,
+        index: Int,
+        palette: TextPalette?,
+        includeStyleIndex: Bool,
+        baseWritingDirection: CTWritingDirection?
+    ) -> [NSAttributedString.Key: Any] {
+        var attrs: [NSAttributedString.Key: Any] = [fontKey: run.font.font]
+        if let palette, let cgColor = palette.color(run.style.color) {
+            attrs[colorKey] = cgColor
+        }
+        if includeStyleIndex {
+            attrs[Self.styleKey] = NSNumber(value: index)
+        }
+        if let pStyle = paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection) {
+            attrs[paraKey] = pStyle
+        }
+        return attrs
     }
 
     private nonisolated(unsafe) static let ltrParagraphStyle: CTParagraphStyle = makeParagraphStyle(
@@ -182,7 +190,6 @@ public struct StyledText: Sendable {
                                 spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
                                 value: dirPtr))
                     }
-                    _ = dir
                     return CTParagraphStyleCreate(settings, settings.count)
                 }
             }

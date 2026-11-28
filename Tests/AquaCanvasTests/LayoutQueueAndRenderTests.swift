@@ -45,7 +45,7 @@ struct LayoutQueueAndRenderTests {
         let style = TextStyle.current()
         let delivered = Mutex<[LayoutKey]>([])
         let queue = LayoutQueue(concurrency: 2) { result, _ in
-            if case .prepared(let entry, _) = result {
+            if case .prepared(let entry) = result {
                 delivered.withLock { $0.append(entry.key) }
             }
         }

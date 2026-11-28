@@ -47,13 +47,6 @@ public final class FontWidthTable: @unchecked Sendable {
         let traits: UInt32
     }
 
-    private struct NonASCIICache {
-        var clusters: [String: (width: Float, metrics: LineFontMetrics)] = [:]
-        var pairKern: [String: Float] = [:]
-        var bmpClusters: [UInt16: (width: Float, metrics: LineFontMetrics)] = [:]
-        var bmpPairKern: [UInt32: Float] = [:]
-    }
-
     // Per-font lock so concurrent workers requesting the same uncached font build once.
     private final class Slot: @unchecked Sendable {
         let font: CTFont
@@ -76,10 +69,6 @@ public final class FontWidthTable: @unchecked Sendable {
     public let asciiKern: [Float]
     public let hasASCIIKerning: Bool
     public let hasASCIILigatures: Bool
-    // ASCII characters with 3-char contextual width shifts (e.g. SF Pro `:` between digits).
-    public let contextualASCIIChars: Set<UInt16>
-
-    private let nonASCII = Mutex<NonASCIICache>(NonASCIICache())
 
     public static func table(for font: CanvasFont) -> FontWidthTable {
         table(for: font.font)
@@ -144,7 +133,6 @@ public final class FontWidthTable: @unchecked Sendable {
                 self.asciiKern = kern
                 self.hasASCIIKerning = false
                 self.hasASCIILigatures = false
-                self.contextualASCIIChars = []
                 return
             }
         }
@@ -194,139 +182,16 @@ public final class FontWidthTable: @unchecked Sendable {
         }
         self.asciiKern = kern
         self.hasASCIIKerning = anyKern
-
-        // Use CTRunGetPositions + CTRunGetTypographicBounds so GPOS/calt shifts are caught.
-        var contextual: Set<UInt16> = []
-        let contexts: [(UInt16, UInt16)] = [(0x31, 0x32), (0x30, 0x30), (0x41, 0x41), (0x61, 0x61), (0x66, 0x69)]
-        var probeUnits: [UInt16] = []
-        probeUnits.reserveCapacity(contexts.count * count * 4)
-        var probeMeta: [(UInt16, UInt16, UInt16)] = []
-        probeMeta.reserveCapacity(contexts.count * count)
-        for (l, r) in contexts {
-            for c in ascii {
-                probeUnits.append(l)
-                probeUnits.append(c)
-                probeUnits.append(r)
-                probeUnits.append(0xFFFC)
-                probeMeta.append((l, c, r))
-            }
-        }
-        let probeStr = String(utf16CodeUnits: probeUnits, count: probeUnits.count)
-        let probeLine = CTLineCreateWithAttributedString(
-            NSAttributedString(string: probeStr, attributes: [Self.fontKey: font]))
-        var probeAdv = [Double](repeating: 0, count: probeUnits.count)
-        for run in (CTLineGetGlyphRuns(probeLine) as? [CTRun] ?? []) {
-            let gc = CTRunGetGlyphCount(run)
-            guard gc > 0 else { continue }
-            var pos = [CGPoint](repeating: .zero, count: gc)
-            var ridx = [CFIndex](repeating: 0, count: gc)
-            CTRunGetPositions(run, CFRange(), &pos)
-            CTRunGetStringIndices(run, CFRange(), &ridx)
-            let rw = CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)
-            let right = Double(pos[0].x) + rw
-            for m in 0..<gc {
-                probeAdv[ridx[m]] += (m + 1 < gc) ? Double(pos[m + 1].x - pos[m].x) : (right - Double(pos[m].x))
-            }
-        }
-        for (idx, (l, c, r)) in probeMeta.enumerated() {
-            let off = idx * 4
-            let actual = probeAdv[off] + probeAdv[off + 1] + probeAdv[off + 2]
-            let predicted =
-                Double(widths[Int(l)]) + Double(widths[Int(c)]) + Double(widths[Int(r)])
-                + Double(kern[Int(l) * 128 + Int(c)]) + Double(kern[Int(c) * 128 + Int(r)])
-            if abs(actual - predicted) > 0.005 {
-                contextual.insert(c)
-            }
-        }
-        self.contextualASCIIChars = contextual
         let ligProbe = "fi fl ff ffi ffl"
         let ligLine = CTLineCreateWithAttributedString(
             NSAttributedString(string: ligProbe, attributes: [Self.fontKey: font]))
         self.hasASCIILigatures = CTLineGetGlyphCount(ligLine) != ligProbe.utf16.count
     }
 
-    public func nonASCIICluster(_ s: String) -> (width: Float, metrics: LineFontMetrics) {
-        if let hit = nonASCII.withLock({ $0.clusters[s] }) {
-            return hit
-        }
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: s, attributes: [Self.fontKey: font]))
-        let w = Float(CTLineGetTypographicBounds(line, nil, nil, nil))
-        var m = LineFontMetrics.zero
-        for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
-            var a: CGFloat = 0
-            var d: CGFloat = 0
-            var l: CGFloat = 0
-            _ = CTRunGetTypographicBounds(run, CFRange(), &a, &d, &l)
-            m.formMax(LineFontMetrics(ascent: Float(a), descent: Float(d), leading: Float(l)))
-        }
-        let value = (w, m)
-        nonASCII.withLock { $0.clusters[s] = value }
-        return value
-    }
-
-    public func bmpCluster(
-        _ u: UInt16, local: inout [UInt16: (width: Float, metrics: LineFontMetrics)]
-    ) -> (width: Float, metrics: LineFontMetrics) {
-        if let hit = local[u] { return hit }
-        if let hit = nonASCII.withLock({ $0.bmpClusters[u] }) {
-            local[u] = hit
-            return hit
-        }
-        let s = String(utf16CodeUnits: [u], count: 1)
-        let value = nonASCIICluster(s)
-        nonASCII.withLock { $0.bmpClusters[u] = value }
-        local[u] = value
-        return value
-    }
-
-    public func bmpPairKern(
-        _ a: UInt16, _ b: UInt16, widthA: Float, widthB: Float, local: inout [UInt32: Float]
-    ) -> Float {
-        let key = (UInt32(a) << 16) | UInt32(b)
-        if let hit = local[key] { return hit }
-        if let hit = nonASCII.withLock({ $0.bmpPairKern[key] }) {
-            local[key] = hit
-            return hit
-        }
-        let s = String(utf16CodeUnits: [a, b], count: 2)
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: s, attributes: [Self.fontKey: font]))
-        let w = Float(CTLineGetTypographicBounds(line, nil, nil, nil))
-        let k = w - widthA - widthB
-        nonASCII.withLock { $0.bmpPairKern[key] = k }
-        local[key] = k
-        return k
-    }
-
-    public func nonASCIIPairKern(_ a: String, _ b: String, widthA: Float, widthB: Float) -> Float {
-        let key = a + "\u{0}" + b
-        if let hit = nonASCII.withLock({ $0.pairKern[key] }) {
-            return hit
-        }
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: a + b, attributes: [Self.fontKey: font]))
-        let w = Float(CTLineGetTypographicBounds(line, nil, nil, nil))
-        let k = w - widthA - widthB
-        nonASCII.withLock { $0.pairKern[key] = k }
-        return k
-    }
-
     @inline(__always)
     public static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat) -> CGFloat {
         guard tabInterval > 0 else { return x + fallbackAdvance }
         return (floor((x + 0.001) / tabInterval) + 1) * tabInterval
-    }
-
-    // Core Text's default paragraph style defines 12 stops at 28 pt (up to 336 pt) and zero advance beyond.
-    @inline(__always)
-    public static func coreTextTabStop(after x: Double, tabInterval: CGFloat) -> Double {
-        if tabInterval > 0 {
-            let interval = Double(tabInterval)
-            return (floor((x + 0.001) / interval) + 1) * interval
-        }
-        guard x < 336.0 - 1e-4 else { return x }
-        return (floor((x + 1e-4) / 28.0) + 1) * 28.0
     }
 
     @inline(__always)
@@ -345,25 +210,5 @@ public final class FontWidthTable: @unchecked Sendable {
     public static func isTrailingIgnorable(_ u: UInt16) -> Bool {
         u == 0x00AD || (u >= 0x200B && u <= 0x200F) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF
             || (u < 0x20 && u != 0x09) || (u >= 0x7F && u <= 0x9F)
-    }
-
-    @inline(__always)
-    public static func scalarNeedsInContextShaping(_ v: UInt32) -> Bool {
-        if v >= 0x0080 && v <= 0x009F { return true }
-        if v < 0x0300 { return false }
-        if v <= 0x036F { return true }
-        if v >= 0x0590 && v <= 0x109F { return true }
-        if v >= 0x1100 && v <= 0x11FF { return true }
-        if v >= 0x1700 && v <= 0x1CFF { return true }
-        if v >= 0x1DC0 && v <= 0x1DFF { return true }
-        if v >= 0x200B && v <= 0x206F { return true }
-        if v >= 0x20D0 && v <= 0x20FF { return true }
-        if v >= 0xA800 && v <= 0xABFF { return true }
-        if v >= 0xFB1D && v <= 0xFDFF { return true }
-        if v >= 0xFE00 && v <= 0xFEFF { return true }
-        if v >= 0x10800 && v <= 0x11FFF { return true }
-        if v >= 0x1E800 && v <= 0x1EDFF { return true }
-        if v >= 0xE0000 && v <= 0xE007F { return true }
-        return false
     }
 }
