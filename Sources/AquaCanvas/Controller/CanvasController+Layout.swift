@@ -12,25 +12,8 @@ extension CanvasController {
         preparedItems[entry.itemID] = entry
     }
 
-    public func setPreDrawnBands(_ drawn: DrawnBands, for entry: PreparedEntry) {
-        guard host != nil else { return }
-        if let old = preDrawnBands.updateValue((entry, drawn), forKey: entry.itemID) {
-            Task.detached(priority: .userInitiated) { _ = old }
-        }
-    }
-
-    func clearPreDrawnBands() {
-        guard !preDrawnBands.isEmpty else { return }
-        let dropped = preDrawnBands
-        preDrawnBands = [:]
-        Task.detached(priority: .userInitiated) { _ = dropped }
-    }
-
     public func removePreparedItem(for itemID: String) {
         preparedItems.removeValue(forKey: itemID)
-        if let old = preDrawnBands.removeValue(forKey: itemID) {
-            Task.detached(priority: .userInitiated) { _ = old }
-        }
     }
 
     func prepareRequest(forItemAt index: Int) -> LayoutQueue.PrepareRequest {
@@ -53,32 +36,27 @@ extension CanvasController {
 
     public func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, columnWidth > 0, !isAwaitingInitialAlignment,
-            let range = layout.indices(overlapping: max(0, visible.minY), visible.maxY)
+            let range = layout.indices(overlapping: max(0, visible.minY), visible.maxY), !isPrepared(range)
         else { return }
-        var hasMissing = false
-        for index in range {
-            let item = items[index]
-            if item is any ExpandableCanvasItem {
-                hasMissing = true
-                break
-            }
-            if preparedItems[item.id]?.key != currentKey(forItemAt: index) {
-                hasMissing = true
-                break
-            }
-        }
-        guard hasMissing else { return }
 
-        var expandedBatch: [ExpandedBatchItem] = []
+        var expandables: [(index: Int, source: any ExpandableCanvasItem, version: Int)] = []
         for index in range {
-            guard let expandable = items[index] as? any ExpandableCanvasItem else { continue }
-            let builtItems = expandable.expand(style: style)
-            onExpanded?(expandable, builtItems)
-            expandedBatch.append(
-                ExpandedBatchItem(
-                    source: expandable, sourceVersion: itemVersions[index], items: builtItems, entries: nil))
+            if let expandable = items[index] as? any ExpandableCanvasItem {
+                expandables.append((index, expandable, itemVersions[index]))
+            }
         }
-        if !expandedBatch.isEmpty {
+        if !expandables.isEmpty {
+            let style = self.style
+            let expandedItems = concurrentMap(expandables.map(\.source)) { $0.expand(style: style) }
+            var expandedBatch: [ExpandedBatchItem] = []
+            expandedBatch.reserveCapacity(expandables.count)
+            for (offset, item) in expandables.enumerated() {
+                let builtItems = expandedItems[offset]
+                onExpanded?(item.source, builtItems)
+                expandedBatch.append(
+                    ExpandedBatchItem(
+                        source: item.source, sourceVersion: item.version, items: builtItems, entries: nil))
+            }
             applyExpandedItems(expandedBatch, shouldSchedule: false)
         }
 
@@ -86,22 +64,32 @@ extension CanvasController {
         guard let visibleRange = layout.indices(overlapping: max(0, currentMinY), currentMinY + visible.height) else {
             return
         }
-        var syncHeights: [String: CGFloat] = [:]
-        for index in visibleRange {
+        prepareNow(visibleRange)
+    }
+
+    // Lays out the stale items here (spread over cores), for rows that must show this frame.
+    private func prepareNow(_ range: ClosedRange<Int>) {
+        let requests = range.compactMap { index -> LayoutQueue.PrepareRequest? in
             let item = items[index]
-            if item is any ExpandableCanvasItem { continue }
-            let key = currentKey(forItemAt: index)
-            guard preparedItems[item.id]?.key != key else { continue }
-            let req = prepareRequest(forItemAt: index)
-            let prepared = item.prepare(width: key.width, style: style, previous: req.previous)
-            let entry = PreparedEntry(itemID: item.id, key: key, content: prepared)
+            guard !(item is any ExpandableCanvasItem), preparedItems[item.id]?.key != currentKey(forItemAt: index)
+            else { return nil }
+            return prepareRequest(forItemAt: index)
+        }
+        guard !requests.isEmpty else { return }
+        var heights: [String: CGFloat] = [:]
+        heights.reserveCapacity(requests.count)
+        for entry in concurrentMap(requests, Self.prepare) {
             storePreparedItem(entry)
-            syncHeights[item.id] = entry.height
-            measuredItemHeights[item.id] = entry.height
+            heights[entry.itemID] = entry.height
+            measuredItemHeights[entry.itemID] = entry.height
         }
-        if !syncHeights.isEmpty {
-            setHeights(syncHeights)
-        }
+        setHeights(heights)
+    }
+
+    private nonisolated static func prepare(_ request: LayoutQueue.PrepareRequest) -> PreparedEntry {
+        PreparedEntry(
+            itemID: request.item.id, key: request.key,
+            content: request.item.prepare(width: request.key.width, style: request.style, previous: request.previous))
     }
 
     private func viewportDistance(ofItemAt index: Int, top: CGFloat, screen: CGFloat) -> Int {
@@ -158,26 +146,20 @@ extension CanvasController {
         } else {
             measuredItemHeights.removeAll()
             pauseBackfillBriefly(rebuildAfter: true)
+            isResizing = true
+            resizeSettleTask?.cancel()
+            resizeSettleTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                self.isResizing = false
+                self.host?.setNeedsItemPlacement()
+            }
             if configuration.laysOutItems, !isAwaitingInitialAlignment,
-                let viewport = host?.viewport ?? lastViewport
+                let viewport = host?.viewport ?? lastViewport,
+                let range = layout.indices(
+                    overlapping: max(0, viewportTop - viewport.topInset), viewportTop + viewport.visibleHeight)
             {
-                let visTop = max(0, viewportTop - viewport.topInset)
-                if let range = layout.indices(overlapping: visTop, viewportTop + viewport.visibleHeight) {
-                    var resizedHeights: [String: CGFloat] = [:]
-                    for index in range {
-                        let item = items[index]
-                        if item is any ExpandableCanvasItem { continue }
-                        let req = prepareRequest(forItemAt: index)
-                        let prepared = item.prepare(width: req.key.width, style: style, previous: req.previous)
-                        let entry = PreparedEntry(itemID: item.id, key: req.key, content: prepared)
-                        storePreparedItem(entry)
-                        resizedHeights[item.id] = entry.height
-                        measuredItemHeights[item.id] = entry.height
-                    }
-                    if !resizedHeights.isEmpty {
-                        setHeights(resizedHeights)
-                    }
-                }
+                prepareNow(range)
             }
         }
         scheduleWork()
@@ -423,23 +405,17 @@ extension CanvasController {
 
         for run in runs.reversed() {
             var replacementItems: [any CanvasItem] = []
-            var replacementHeights: [String: CGFloat] = [:]
             var prebuilt: [String: PreparedEntry] = [:]
-            replacementItems.reserveCapacity(run.count * 4)
             for index in run {
                 guard let batch = byIndex[index] else { continue }
-                for (offset, child) in batch.items.enumerated() {
-                    if let entries = batch.entries, offset < entries.count {
-                        let entry = entries[offset]
-                        replacementHeights[child.id] = entry.height
-                        prebuilt[child.id] = entry
-                    }
-                    replacementItems.append(child)
-                }
+                replacementItems.append(contentsOf: batch.items)
+                guard let entries = batch.entries else { continue }
+                prebuilt.reserveCapacity(prebuilt.count + entries.count)
+                for (child, entry) in zip(batch.items, entries) { prebuilt[child.id] = entry }
             }
             replaceItems(
-                run.lowerBound..<(run.upperBound + 1), with: replacementItems, heights: replacementHeights,
-                prebuilt: prebuilt, shouldSchedule: shouldSchedule)
+                run.lowerBound..<(run.upperBound + 1), with: replacementItems, prebuilt: prebuilt,
+                shouldSchedule: shouldSchedule)
         }
     }
 
@@ -448,17 +424,18 @@ extension CanvasController {
         guard columnWidth > 0 else { return false }
         if openStarted.duration(to: .now) > .seconds(1) { return true }
         if isInitialAlignmentBlocked?() == true { return false }
-        let target = initialTargetTop(viewport).top
-        let top = max(0, target - viewport.topInset)
-        guard let range = layout.indices(overlapping: top, target + viewport.visibleHeight) else {
-            return true
+        return isPrepared(top: initialTargetTop(viewport).top, viewport)
+    }
+
+    // Whether every item on the screen at `top` is laid out for the current width and style.
+    private func isPrepared(top: CGFloat, _ viewport: CanvasViewport) -> Bool {
+        layout.indices(overlapping: max(0, top - viewport.topInset), top + viewport.visibleHeight).map(isPrepared) ?? true
+    }
+
+    private func isPrepared(_ range: ClosedRange<Int>) -> Bool {
+        range.allSatisfy { index in
+            !(items[index] is any ExpandableCanvasItem) && preparedItems[items[index].id]?.key == currentKey(forItemAt: index)
         }
-        for index in range {
-            let item = items[index]
-            if item is any ExpandableCanvasItem { return false }
-            if preparedItems[item.id]?.key != currentKey(forItemAt: index) { return false }
-        }
-        return true
     }
 
     func canvasDidShow() {
@@ -472,14 +449,6 @@ extension CanvasController {
         guard configuration.laysOutItems, !items.isEmpty, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport
         else { return }
-        let top = max(0, viewportTop - viewport.topInset)
-        if let range = layout.indices(overlapping: top, viewportTop + viewport.visibleHeight) {
-            for index in range {
-                let item = items[index]
-                if item is any ExpandableCanvasItem { return }
-                if preparedItems[item.id]?.key != currentKey(forItemAt: index) { return }
-            }
-        }
-        onWarm?()
+        if isPrepared(top: viewportTop, viewport) { onWarm?() }
     }
 }

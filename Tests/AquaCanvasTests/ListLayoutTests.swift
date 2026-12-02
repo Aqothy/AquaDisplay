@@ -4,33 +4,6 @@ import Testing
 @testable import AquaCanvas
 
 struct ListLayoutTests {
-    @Test func parsingMidHistoryStaysOnShiftLog() throws {
-        var layout = ListLayout()
-        layout.replace(
-            ids: (0..<1_000).map { "m\($0)#pending" }, groups: (0..<1_000).map { "m\($0)" }
-        ) { _ in 60 }
-        for idx in [500, 400, 300] {
-            let pos = try #require(layout.index(for: "m\(idx)#pending"))
-            layout.replaceItems(
-                pos..<(pos + 1), ids: ["m\(idx)#0", "m\(idx)#1"],
-                groups: ["m\(idx)", "m\(idx)"], heights: [30, 40])
-            #expect(!layout.hasScatteredGroups)
-        }
-        #expect(layout.pendingEditCount == 3)
-    }
-
-    @Test func sameSizeSplicesDoNotAppendToShiftLog() {
-        let ids = (0..<200).map { "r\($0)" }
-        var layout = ListLayout()
-        layout.replace(ids: ids, groups: ids) { _ in 40 }
-        for step in 0..<80 {
-            layout.replaceItems(100..<101, ids: ["s\(step)"], groups: ["s\(step)"], heights: [42])
-        }
-        #expect(layout.pendingEditCount == 0)
-        #expect(layout.index(for: "s79") == 100)
-        #expect(layout.index(for: "r199") == 199)
-    }
-
     @Test(arguments: 0..<8)
     func randomSplicesAndHeightsMatchFreshRebuild(seed: Int) {
         var rng = TestRNG(seed: 0x6E0_5EED &+ UInt64(seed))

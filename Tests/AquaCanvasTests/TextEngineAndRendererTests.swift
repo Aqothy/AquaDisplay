@@ -63,7 +63,7 @@ struct TextEngineAndRendererTests {
                 data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            )?.makeImage())
+            )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
         ours.draw(band, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -120,7 +120,7 @@ struct TextEngineAndRendererTests {
                 data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            )?.makeImage())
+            )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
         ours.draw(band, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -211,5 +211,99 @@ struct TextEngineAndRendererTests {
         #expect(narrow.prepared === wide.prepared)
         #expect(narrow.lines.count > wide.lines.count)
         #expect(narrow.size.height > wide.size.height)
+    }
+
+    @Test func clippedRunsReuseUnchangedPrefixParagraphs() {
+        let style = TextStyle.current()
+        let opts = TextLayoutEngine.Options(lineSpacing: 2)
+        func build(_ texts: [String]) -> StyledText {
+            var st = StyledText()
+            for (idx, t) in texts.enumerated() {
+                st.paragraphs.append(StyledParagraph(start: st.length, spacingBefore: idx == 0 ? 0 : 6))
+                st.append(idx + 1 < texts.count ? t + "\n" : t, font: style.font(.body), style: TextRunStyle())
+            }
+            return st
+        }
+        let paras = (0..<12).map { "Paragraph \($0) — café note with merged run." }
+        let p1 = PreparedText(build(paras), options: opts)
+        var grown = paras
+        grown[grown.count - 1] += " appended tail!"
+        let p2 = PreparedText(build(grown), options: opts, previous: p1)
+        let p2Fresh = PreparedText(build(grown), options: opts)
+
+        #expect(p2.paragraphs.count == p1.paragraphs.count)
+        for i in 0..<(paras.count - 1) {
+            #expect(p2.paragraphs[i].segments == p1.paragraphs[i].segments)
+        }
+        #expect(p2.fit(width: 320).lines == p2Fresh.fit(width: 320).lines)
+    }
+
+    @Test func mixedNonASCIIMatchesCoreTextLineBreaks() {
+        let style = TextStyle.current()
+        let opts = TextLayoutEngine.Options(lineSpacing: 2)
+        let samples = [
+            "\u{FEFF}Performance analysis across documents with AVToWaVe kerning and clean wrapping.",
+            "“The quick brown fox”—said the engineer—can’t beat 12:34 café naïve résumé über Straße! "
+                + String(repeating: "Pure ASCII words between sparse — Unicode tokens like 🧪 and café. ", count: 6),
+            "English prose mixing 한국어 and 日本語 words with ASCII spacing and emoji 👩🏽‍💻 flags 🇨🇦 in one paragraph.",
+        ]
+        for sample in samples {
+            var st = StyledText()
+            st.append(sample, font: style.font(.body), style: TextRunStyle())
+            let prepared = PreparedText(st, options: opts)
+            let ns = st.text as NSString
+            let attr = StyledText.attributedSlice(of: ns, range: 0..<st.length, runs: st.runs)
+            let ts = CTTypesetterCreateWithAttributedString(attr)
+            for width: CGFloat in [220, 358, 600] {
+                let layout = prepared.fit(width: width)
+                var ctRanges: [Range<Int>] = []
+                var start = 0
+                while start < st.length {
+                    let count = max(1, CTTypesetterSuggestLineBreak(ts, start, Double(width)))
+                    ctRanges.append(start..<(start + count))
+                    start += count
+                }
+                #expect(layout.lines.map(\.range) == ctRanges)
+            }
+        }
+    }
+
+    @Test func recycledSurfacePoolDrawsCleanPixelsWithoutGhosting() throws {
+        BandRasterizer.drainSurfacePool()
+        let style = TextStyle.current()
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let palette = TextPalette.testPalette
+        let bandRect = CGRect(x: 0, y: 0, width: 320, height: 120)
+
+        func makeRaster(_ text: String) -> BandRaster {
+            var st = StyledText()
+            st.append(text, font: style.font(.body), style: TextRunStyle())
+            let layout = TextLayoutEngine.layout(st, width: 300, options: .init(lineSpacing: 2))
+            return BandRaster(
+                content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 8, y: 8)),
+                palette: palette, drawsScrollableRegion: true, rect: bandRect, scale: 2, colorSpace: sRGB)
+        }
+
+        func readBytes(_ surface: IOSurface) -> [UInt8] {
+            surface.lock(options: .readOnly, seed: nil)
+            defer { surface.unlock(options: .readOnly, seed: nil) }
+            let count = surface.bytesPerRow * surface.height
+            return Array(UnsafeBufferPointer(start: surface.baseAddress.assumingMemoryBound(to: UInt8.self), count: count))
+        }
+
+        // First draw dense multi-line text, then recycle the bitmap back into the pool.
+        let dense = try #require(
+            BandRasterizer.bitmap(makeRaster(String(repeating: "Dense filled text across every line. ", count: 12))))
+        let recycledID = dense.surface.surfaceID
+        BandRasterizer.recycle([dense])
+
+        // Next draw short text at the exact same size: must reuse the surface and match a fresh draw byte-for-byte.
+        let shortRaster = makeRaster("Hi")
+        let reused = try #require(BandRasterizer.bitmap(shortRaster))
+        #expect(reused.surface.surfaceID == recycledID)
+
+        BandRasterizer.drainSurfacePool()
+        let fresh = try #require(BandRasterizer.bitmap(shortRaster))
+        #expect(readBytes(reused.surface) == readBytes(fresh.surface))
     }
 }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Dispatch
 import Foundation
+import QuartzCore
 import Synchronization
 import Testing
 @testable import AquaCanvas
@@ -111,23 +112,45 @@ struct LayoutQueueAndRenderTests {
         }
         #expect(backfillDelivered.withLock { $0 } == 1)
     }
+}
 
-    @Test func drawnBandsSkipsUnchangedPrefixOnGrowth() {
-        let style = TextStyle.current()
-        let key1 = LayoutKey(contentVersion: 0, width: 400, styleVersion: style.version)
-        let key2 = LayoutKey(contentVersion: 1, width: 400, styleVersion: style.version)
-        let base = String(repeating: "Line of text for band caching verification.\n", count: 80)
-        let item1 = TestTextItem(id: "t", text: base)
-        let item2 = TestTextItem(id: "t", text: base + "Appended tail line.")
-        let p1 = PreparedEntry(itemID: "t", key: key1, content: item1.prepare(width: 400, style: style, previous: nil))
-        let p2 = PreparedEntry(itemID: "t", key: key2, content: item2.prepare(width: 400, style: style, previous: p1.content))
+private struct TopRowFill: CanvasPreparedItem {
+    let height: CGFloat
+    func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
+    }
+}
 
-        let allFrames = CanvasItemLayer.bandFrames(
-            in: p2.content.paintedBounds(drawsScrollableRegion: true, itemWidth: 400, itemHeight: p2.height))
-        let diffDrawn = DrawnBands.draw(
-            p2, after: p1, palette: .testPalette, scale: 2, colorSpace: CanvasItemLayer.colorSpace)
-        #expect(allFrames.count >= 3)
-        #expect(diffDrawn.bands.count < allFrames.count)
-        #expect(!diffDrawn.bands.isEmpty)
+@MainActor
+struct BandPlacementTests {
+    // Pooled surfaces are rounded up to size buckets, so a band's bitmap is often taller than the band:
+    // its top-left corner must sit at the band's top-left corner or the band's first rows are clipped.
+    @Test func aBitmapTallerThanItsBandShowsFromItsTopRow() throws {
+        let rect = CGRect(x: 0, y: 0, width: 40, height: 37)
+        let bitmap = try #require(
+            BandRasterizer.bitmap(
+                BandRaster(
+                    content: TopRowFill(height: 37), palette: .fallback, drawsScrollableRegion: true, rect: rect,
+                    scale: 1, colorSpace: CanvasItemLayer.colorSpace)))
+        #expect(bitmap.surface.height > 37)
+        let band = CanvasBandLayer()
+        band.frame = rect
+        band.show(bitmap, generation: band.generation)
+        let root = CALayer()
+        #if os(macOS)
+            root.isGeometryFlipped = true
+        #endif
+        root.frame = rect
+        root.addSublayer(band)
+        let context = try #require(
+            CGContext(
+                data: nil, width: 40, height: 37, bitsPerComponent: 8, bytesPerRow: 160,
+                space: CanvasItemLayer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        root.render(in: context)
+        let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+        // CGContext rows run bottom-up in memory: the band's top row is the last row.
+        let topRow = (37 - 1) * 160
+        #expect(pixels[topRow] > 200, "top row red \(pixels[topRow]), bottom-row red \(pixels[0])")
     }
 }

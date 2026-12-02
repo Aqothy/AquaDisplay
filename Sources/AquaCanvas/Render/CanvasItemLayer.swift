@@ -6,6 +6,7 @@ public final class CanvasBandLayer: CALayer {
     public private(set) var shownGeneration: Int?
     public var pendingGeneration: Int?
     private var oldestWanted = 0
+    private var shownColorSpaceName: String?
 
     public var isCurrent: Bool { shownGeneration == generation }
     public var isPending: Bool { pendingGeneration == generation }
@@ -14,12 +15,10 @@ public final class CanvasBandLayer: CALayer {
         super.init()
         needsDisplayOnBoundsChange = false
         isOpaque = false
-        // In a flipped macOS superlayer, .bottomLeft anchors unscaled stale bitmaps to visual top-left.
-        #if os(macOS)
-            contentsGravity = .bottomLeft
-        #else
-            contentsGravity = .topLeft
-        #endif
+        // Bitmaps can be larger than the band (pooled surface sizes) or stale after a resize: pin their
+        // top-left corner and clip. Gravity "bottom" is minimum Y, the visual top in UIKit and in the
+        // flipped AppKit layer tree.
+        contentsGravity = .bottomLeft
         masksToBounds = true
     }
 
@@ -44,7 +43,7 @@ public final class CanvasBandLayer: CALayer {
 
     @MainActor
     public func show(_ bitmap: BandBitmap?, generation: Int) {
-        replaceContents(with: bitmap?.surface)
+        replaceContents(with: bitmap)
         shownGeneration = generation
         if pendingGeneration == generation { pendingGeneration = nil }
     }
@@ -58,18 +57,34 @@ public final class CanvasBandLayer: CALayer {
         oldestWanted = generation
     }
 
-    // Release old IOSurfaces off the main thread to avoid VM teardown stalls during flings.
-    // Drain the ObjC autorelease from reading `contents` while `old` still retains the surface,
-    // so the background task is guaranteed to hold the final reference.
+    // Batch retired IOSurfaces on MainActor and recycle/release them off-main on the next runloop turn,
+    // after CA::Transaction::commit() has dropped its own reference so the background thread holds
+    // the final reference and VM teardown never stalls the main thread.
+    @MainActor private static var retiredSurfaces: [BandBitmap] = []
+    @MainActor private static var isSurfaceDrainScheduled = false
+
     @MainActor
-    private func replaceContents(with surface: IOSurface?) {
+    private func replaceContents(with bitmap: BandBitmap?) {
+        let previousColorSpace = shownColorSpaceName
+        shownColorSpaceName = bitmap?.colorSpaceName
         let old: BandBitmap? = autoreleasepool {
-            let previous = (contents as? IOSurface).map(BandBitmap.init(surface:))
-            contents = surface
+            let previous = (contents as? IOSurface).map {
+                BandBitmap(surface: $0, colorSpaceName: previousColorSpace)
+            }
+            contents = bitmap?.surface
             return previous
         }
         guard let old else { return }
-        Task.detached(priority: .userInitiated) { withExtendedLifetime(old) {} }
+        Self.retiredSurfaces.append(old)
+        guard !Self.isSurfaceDrainScheduled else { return }
+        Self.isSurfaceDrainScheduled = true
+        Task { @MainActor in
+            Self.isSurfaceDrainScheduled = false
+            guard !Self.retiredSurfaces.isEmpty else { return }
+            let batch = Self.retiredSurfaces
+            Self.retiredSurfaces.removeAll(keepingCapacity: true)
+            Task.detached(priority: .utility) { BandRasterizer.recycle(batch) }
+        }
     }
 }
 
@@ -103,15 +118,15 @@ public final class CanvasItemLayer: CALayer {
     public private(set) var layoutKey: LayoutKey?
     public private(set) var content: any CanvasPreparedItem = EmptyPreparedItem()
     public private(set) var drawsScrollableRegion = true
-    private var linearBands: [CanvasBandLayer] = []
-    private var isSparseGrid = false
+    // The painted bounds split into a grid of bands (768 × 512 pt), created only where drawn.
     private var tiles: [TileKey: CanvasBandLayer] = [:]
     private var tilePool: [CanvasBandLayer] = []
     private var paintedRect: CGRect = .zero
     private var colCount = 0
     private var rowCount = 0
-    private let shape = CALayer()
-    private let selectionLayer = CAShapeLayer()
+    // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
+    private var shape: CALayer?
+    private var selectionLayer: CAShapeLayer?
     private var selectedRange: Range<Int>?
     private var selectionColor: CGColor?
     private var palette: TextPalette?
@@ -123,32 +138,12 @@ public final class CanvasItemLayer: CALayer {
     var accessoriesKey: LayoutKey?
     var accessoriesOrigin: CGPoint?
 
-    public override init() {
-        super.init()
-        shape.isHidden = true
-        selectionLayer.isHidden = true
-        selectionLayer.actions = [
-            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(), "fillColor": NSNull(),
-        ]
-        addSublayer(shape)
-        addSublayer(selectionLayer)
-    }
-
-    public override init(layer: Any) {
-        super.init(layer: layer)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
     public override func action(forKey event: String) -> (any CAAction)? { nil }
 
     @MainActor
     public func show(
         itemID: String, entry: PreparedEntry, palette: TextPalette, drawsScrollableRegion: Bool, scale: CGFloat,
-        colorSpace: CGColorSpace = CanvasItemLayer.colorSpace, drawn: DrawnBands? = nil
+        colorSpace: CGColorSpace = CanvasItemLayer.colorSpace
     ) {
         let sameItem =
             self.itemID == itemID && self.palette === palette
@@ -166,14 +161,10 @@ public final class CanvasItemLayer: CALayer {
         bandColorSpace = colorSpace
         content = entry.content
         configureShape(palette: palette)
-        let bitmaps =
-            drawn.flatMap {
-                $0.palette === palette && $0.scale == scale && $0.colorSpace == colorSpace ? $0.bands : nil
-            } ?? []
         configureBands(
             bounds: entry.content.paintedBounds(
                 drawsScrollableRegion: drawsScrollableRegion, itemWidth: bounds.width, itemHeight: entry.height),
-            scale: scale, unchangedHeight: unchanged, drawn: bitmaps)
+            scale: scale, unchangedHeight: unchanged)
         if selectedRange != nil { drawSelection() }
     }
 
@@ -189,16 +180,17 @@ public final class CanvasItemLayer: CALayer {
         guard let range = selectedRange, let color = selectionColor, drawsScrollableRegion || !hasRegion,
             let selectable = content as? any SelectablePreparedItem
         else {
-            selectionLayer.isHidden = true
-            selectionLayer.path = nil
+            selectionLayer?.isHidden = true
+            selectionLayer?.path = nil
             return
         }
         let path = CGMutablePath()
         for rect in selectable.selectionRects(for: range) { path.addRect(rect) }
-        selectionLayer.frame = bounds
-        selectionLayer.fillColor = color
-        selectionLayer.path = path
-        selectionLayer.isHidden = false
+        let layer = selectionLayer ?? makeSelectionLayer()
+        layer.frame = bounds
+        layer.fillColor = color
+        layer.path = path
+        layer.isHidden = false
     }
 
     public static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -213,12 +205,6 @@ public final class CanvasItemLayer: CALayer {
         guard let palette, colCount > 0, rowCount > 0, !rect.isNull, !rect.isEmpty else { return }
         let draws = frameDraws ?? FrameBandDraws()
         defer { if frameDraws == nil { draws.draw() } }
-        if !isSparseGrid {
-            for band in linearBands where !band.isCurrent && band.frame.intersects(rect) {
-                submitBand(band, palette: palette, visible: visible, is2D: false, draws: draws)
-            }
-            return
-        }
         let minCol = max(0, Int(floor((rect.minX - paintedRect.minX) / Self.bandWidth)))
         let maxCol = min(colCount - 1, Int(floor((rect.maxX - paintedRect.minX - 0.001) / Self.bandWidth)))
         let minRow = max(0, Int(floor((rect.minY - paintedRect.minY) / Self.bandHeight)))
@@ -228,16 +214,13 @@ public final class CanvasItemLayer: CALayer {
             for col in minCol...maxCol {
                 let frame = tileFrame(col: col, row: row)
                 guard frame.intersects(rect) else { continue }
-                let band = acquireTile(for: TileKey(col: col, row: row), frame: frame, scale: contentsScale)
-                submitBand(band, palette: palette, visible: visible, is2D: true, draws: draws)
+                submitBand(tile(TileKey(col: col, row: row), frame: frame), palette: palette, visible: visible, draws: draws)
             }
         }
     }
 
     @MainActor
-    private func submitBand(
-        _ band: CanvasBandLayer, palette: TextPalette, visible: CGRect, is2D: Bool, draws: FrameBandDraws
-    ) {
+    private func submitBand(_ band: CanvasBandLayer, palette: TextPalette, visible: CGRect, draws: FrameBandDraws) {
         guard !band.isCurrent else { return }
         let syncForVisible = !visible.isNull && band.frame.intersects(visible)
         guard syncForVisible || !band.isPending else { return }
@@ -253,7 +236,7 @@ public final class CanvasItemLayer: CALayer {
             distance = 0
         } else {
             let dy = max(0, band.frame.minY - visible.maxY, visible.minY - band.frame.maxY)
-            let dx = is2D ? max(0, band.frame.minX - visible.maxX, visible.minX - band.frame.maxX) : 0
+            let dx = max(0, band.frame.minX - visible.maxX, visible.minX - band.frame.maxX)
             distance = dx + dy
         }
         RasterQueue.shared.submit(band, raster: raster, priority: distance)
@@ -261,17 +244,7 @@ public final class CanvasItemLayer: CALayer {
 
     @MainActor
     public func releaseBands(outside rect: CGRect) {
-        if !isSparseGrid {
-            for band in linearBands where (band.contents != nil || band.isPending) && !band.frame.intersects(rect) {
-                band.release()
-            }
-            return
-        }
-        var toRecycle: [(TileKey, CanvasBandLayer)] = []
-        for (key, band) in tiles where !band.frame.intersects(rect) {
-            toRecycle.append((key, band))
-        }
-        for (key, band) in toRecycle { recycleTile(key, band) }
+        for (key, band) in tiles where !band.frame.intersects(rect) { recycle(key, band) }
     }
 
     @MainActor
@@ -286,19 +259,13 @@ public final class CanvasItemLayer: CALayer {
         accessoriesKey = nil
         accessoriesOrigin = nil
         selectedRange = nil
-        selectionLayer.isHidden = true
-        selectionLayer.path = nil
+        selectionLayer?.isHidden = true
+        selectionLayer?.path = nil
         paintedRect = .zero
         colCount = 0
         rowCount = 0
-        for band in linearBands { band.release() }
-        if !tiles.isEmpty {
-            let oldTiles = Array(tiles)
-            for (key, band) in oldTiles { recycleTile(key, band) }
-        }
-        isSparseGrid = false
-        shape.isHidden = true
-        masksToBounds = false
+        for (key, band) in tiles { recycle(key, band) }
+        shape?.isHidden = true
     }
 
     private func tileFrame(col: Int, row: Int) -> CGRect {
@@ -311,11 +278,11 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    private func acquireTile(for key: TileKey, frame: CGRect, scale: CGFloat) -> CanvasBandLayer {
+    private func tile(_ key: TileKey, frame: CGRect) -> CanvasBandLayer {
         if let existing = tiles[key] { return existing }
         let band = tilePool.popLast() ?? CanvasBandLayer()
         band.frame = frame
-        band.contentsScale = scale
+        band.contentsScale = contentsScale
         band.invalidate()
         tiles[key] = band
         addSublayer(band)
@@ -323,7 +290,7 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    private func recycleTile(_ key: TileKey, _ band: CanvasBandLayer) {
+    private func recycle(_ key: TileKey, _ band: CanvasBandLayer) {
         tiles[key] = nil
         band.release()
         band.removeFromSuperlayer()
@@ -331,122 +298,61 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    private func configureBands(
-        bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat,
-        drawn: [(frame: CGRect, bitmap: BandBitmap?)]
-    ) {
-        if !bounds.isNull, bounds.width > 0, bounds.height > 0 {
-            paintedRect = bounds
-            rowCount = Int(ceil(bounds.height / Self.bandHeight))
-            colCount = Int(ceil(bounds.width / Self.bandWidth))
-        } else {
-            paintedRect = .zero
-            rowCount = 0
-            colCount = 0
-        }
-        let useSparse = colCount > 1 || rowCount > 16
-        if useSparse != isSparseGrid {
-            if useSparse {
-                while let band = linearBands.popLast() {
-                    band.release()
-                    band.removeFromSuperlayer()
-                    if tilePool.count < 16 { tilePool.append(band) }
-                }
-            } else if !tiles.isEmpty {
-                let oldTiles = Array(tiles)
-                for (key, band) in oldTiles { recycleTile(key, band) }
-            }
-            isSparseGrid = useSparse
-        }
-
-        if !useSparse {
-            let count = rowCount
-            while linearBands.count < count {
-                let band = tilePool.popLast() ?? CanvasBandLayer()
-                linearBands.append(band)
-                addSublayer(band)
-            }
-            while linearBands.count > count {
-                let band = linearBands.removeLast()
-                band.release()
-                band.removeFromSuperlayer()
-                if tilePool.count < 16 { tilePool.append(band) }
-            }
-            for row in 0..<count {
-                updateBand(
-                    linearBands[row], frame: tileFrame(col: 0, row: row), scale: scale,
-                    unchangedHeight: unchangedHeight, drawn: drawn, requiresExactWidth: false)
-            }
-            return
-        }
-
-        var staleTiles: [(TileKey, CanvasBandLayer)] = []
+    private func configureBands(bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat) {
+        let hasPaint = !bounds.isNull && bounds.width > 0 && bounds.height > 0
+        paintedRect = hasPaint ? bounds : .zero
+        rowCount = hasPaint ? Int(ceil(bounds.height / Self.bandHeight)) : 0
+        colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0
         for (key, band) in tiles {
             guard key.row < rowCount, key.col < colCount else {
-                staleTiles.append((key, band))
+                recycle(key, band)
                 continue
             }
-            updateBand(
-                band, frame: tileFrame(col: key.col, row: key.row), scale: scale,
-                unchangedHeight: unchangedHeight, drawn: drawn, requiresExactWidth: true)
-        }
-        for (key, band) in staleTiles { recycleTile(key, band) }
-        for item in drawn {
-            guard let bitmap = item.bitmap else { continue }
-            let col = Int(((item.frame.minX - paintedRect.minX) / Self.bandWidth).rounded())
-            let row = Int(((item.frame.minY - paintedRect.minY) / Self.bandHeight).rounded())
-            guard col >= 0, col < colCount, row >= 0, row < rowCount else { continue }
-            let expected = tileFrame(col: col, row: row)
-            guard expected == item.frame else { continue }
-            let key = TileKey(col: col, row: row)
-            if tiles[key] == nil {
-                let band = acquireTile(for: key, frame: expected, scale: scale)
-                band.show(bitmap, generation: band.generation)
+            let frame = tileFrame(col: key.col, row: key.row)
+            // A single-column band keeps its bitmap when only the painted width changed: its lines did not.
+            let widthMatches = colCount == 1 || band.frame.width == frame.width
+            if band.isCurrent || band.isPending, band.frame.origin == frame.origin, band.frame.height == frame.height,
+                widthMatches, frame.maxY <= unchangedHeight
+            {
+                if band.frame.width != frame.width { band.frame = frame }
+                continue
             }
-        }
-    }
-
-    @MainActor
-    private func updateBand(
-        _ band: CanvasBandLayer, frame: CGRect, scale: CGFloat, unchangedHeight: CGFloat,
-        drawn: [(frame: CGRect, bitmap: BandBitmap?)], requiresExactWidth: Bool
-    ) {
-        if let bitmap = drawn.first(where: { $0.frame == frame })?.bitmap {
-            band.frame = frame
+            if band.frame != frame { band.frame = frame }
             band.contentsScale = scale
             band.invalidate()
-            band.show(bitmap, generation: band.generation)
-            return
         }
-        let widthMatches = !requiresExactWidth || band.frame.width == frame.width
-        if band.isCurrent || band.isPending, band.frame.origin == frame.origin,
-            band.frame.height == frame.height, widthMatches, frame.maxY <= unchangedHeight
-        {
-            if band.frame.width != frame.width { band.frame = frame }
-            return
-        }
-        if band.frame != frame { band.frame = frame }
-        band.contentsScale = scale
-        band.invalidate()
     }
 
     private func configureShape(palette: TextPalette) {
         guard let bg = content.backgroundShape else {
-            shape.isHidden = true
-            masksToBounds = false
+            shape?.isHidden = true
             return
         }
+        let shape = self.shape ?? makeShape()
         shape.isHidden = false
         shape.frame = bg.frame
         shape.backgroundColor = bg.fill.resolve(with: palette)
         shape.cornerRadius = bg.cornerRadius
-        shape.maskedCorners = Self.allCorners
         shape.borderWidth = bg.borderWidth
         shape.borderColor = bg.borderColor?.resolve(with: palette)
-        masksToBounds = false
     }
 
-    private static let allCorners: CACornerMask = [
-        .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
-    ]
+    // Below the selection and the bands.
+    private func makeShape() -> CALayer {
+        let layer = CALayer()
+        insertSublayer(layer, at: 0)
+        shape = layer
+        return layer
+    }
+
+    // Above the background shape, below the bands so text draws over the highlight.
+    private func makeSelectionLayer() -> CAShapeLayer {
+        let layer = CAShapeLayer()
+        layer.actions = [
+            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(), "fillColor": NSNull(),
+        ]
+        if let shape { insertSublayer(layer, above: shape) } else { insertSublayer(layer, at: 0) }
+        selectionLayer = layer
+        return layer
+    }
 }

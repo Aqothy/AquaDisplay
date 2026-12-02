@@ -10,18 +10,18 @@ public final class CanvasController {
     nonisolated deinit {
         // Free large layout and item graphs off the main thread so switching views never stalls UI.
         let retained = (
-            preparedItems, deferredBackfillResults, preDrawnBands,
-            items, itemVersions, layout, measuredItemHeights, rememberedSizes
+            preparedItems, deferredBackfillResults,
+            items, itemVersions, itemSelectionGroups, layout, measuredItemHeights, rememberedSizes
         )
         preparedItems = [:]
         deferredBackfillResults = []
-        preDrawnBands = [:]
         items = []
         itemVersions = []
+        itemSelectionGroups = []
         layout = ListLayout()
         measuredItemHeights = [:]
         rememberedSizes = nil
-        Task.detached(priority: .userInitiated) { _ = retained }
+        Task.detached(priority: .utility) { withExtendedLifetime(retained) {} }
     }
 
     final class LayoutInbox: Sendable {
@@ -39,8 +39,11 @@ public final class CanvasController {
     @ObservationIgnored public private(set) weak var host: (any CanvasViewportHost)?
     @ObservationIgnored public private(set) var items: [any CanvasItem] = []
     @ObservationIgnored public private(set) var itemVersions: [Int] = []
+    // Mirrors `items[i].selectionGroupID`: select-in-group over a long chat reads it per item, and the
+    // existential call per item is 19× slower (0.45 vs 0.024 ms for 10k items; 31–37 ms hangs on an iPhone 14).
+    @ObservationIgnored var itemSelectionGroups: [String?] = []
     @ObservationIgnored public internal(set) var layout = ListLayout()
-    @ObservationIgnored private var follow: FollowState
+    @ObservationIgnored var follow: FollowState
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private var updateDepth = 0
     @ObservationIgnored private var baselineTop: CGFloat = 0
@@ -50,7 +53,6 @@ public final class CanvasController {
     @ObservationIgnored private var detachedTop: CGFloat = 0
     @ObservationIgnored public var pendingRestorePlace: CanvasSavedPlace?
     @ObservationIgnored public private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
-    @ObservationIgnored var preDrawnBands: [String: (entry: PreparedEntry, drawn: DrawnBands)] = [:]
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
     @ObservationIgnored private var revealTimeoutTask: Task<Void, Never>?
@@ -67,6 +69,10 @@ public final class CanvasController {
     @ObservationIgnored public var isScrollingDown = true
     @ObservationIgnored public var openStarted = ContinuousClock.now
     @ObservationIgnored var backfillResumeTask: Task<Void, Never>?
+    // Set while the column width keeps changing (live resize): every off-screen band drawn in that time is
+    // redrawn at the next width, so placement draws only what is visible until the width settles.
+    @ObservationIgnored var isResizing = false
+    @ObservationIgnored var resizeSettleTask: Task<Void, Never>?
     @ObservationIgnored var isBackfillTemporarilyPaused = false
     @ObservationIgnored var needsBackfillRebuild = false
     @ObservationIgnored var deferredBackfillResults: [LayoutQueue.Result] = []
@@ -167,14 +173,16 @@ public final class CanvasController {
         detachedPlace = layout.readingPlace(atViewportTop: detachedTop)
         let saved = isAwaitingInitialAlignment ? nil : savedPlace()
         onDetach?(saved)
-        let stale = (preDrawnBands, deferredBackfillResults)
-        preDrawnBands = [:]
+        let stale = deferredBackfillResults
         deferredBackfillResults = []
-        if !stale.0.isEmpty || !stale.1.isEmpty {
-            Task.detached(priority: .userInitiated) { _ = stale }
+        if !stale.isEmpty {
+            Task.detached(priority: .utility) { withExtendedLifetime(stale) {} }
         }
         backfillResumeTask?.cancel()
         backfillResumeTask = nil
+        resizeSettleTask?.cancel()
+        resizeSettleTask = nil
+        isResizing = false
         revealTimeoutTask?.cancel()
         revealTimeoutTask = nil
         isBackfillTemporarilyPaused = false
@@ -293,6 +301,7 @@ public final class CanvasController {
         changeGeometry {
             items = newItems
             itemVersions = versions
+            itemSelectionGroups = newItems.map(\.selectionGroupID)
             let width = columnWidth > 0 ? columnWidth : 600
             let spans = newItems.map { selectableSpan(for: $0) }
             layout.replace(
@@ -319,7 +328,6 @@ public final class CanvasController {
         with replacement: [any CanvasItem],
         heights: [String: CGFloat] = [:],
         prebuilt: [String: PreparedEntry] = [:],
-        preDrawn: [String: DrawnBands] = [:],
         shouldSchedule: Bool = true
     ) {
         var old: [String: (item: any CanvasItem, version: Int, height: CGFloat)] = [:]
@@ -345,17 +353,15 @@ public final class CanvasController {
             }
             newVersions.append(version)
 
-            if let entry = prebuilt[id] {
+            let entry = prebuilt[id]
+            if let entry {
                 storePreparedItem(entry)
                 measuredItemHeights[id] = entry.height
-                if let drawn = preDrawn[id], host != nil {
-                    preDrawnBands[id] = (entry, drawn)
-                }
             }
             let reusedHeight: CGFloat? =
                 if let explicit = heights[id] {
                     explicit
-                } else if let entry = prebuilt[id] {
+                } else if let entry {
                     entry.height
                 } else if let previous {
                     sameContent ? previous.height : nil
@@ -383,6 +389,7 @@ public final class CanvasController {
         changeGeometry(replacingRange: range) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
+            itemSelectionGroups.replaceSubrange(range, with: replacement.map(\.selectionGroupID))
             layout.replaceItems(
                 range, ids: replacement.map(\.id), groups: replacement.map(\.groupID), heights: newHeights,
                 selectableSpans: replacement.map { selectableSpan(for: $0) })
@@ -430,8 +437,7 @@ public final class CanvasController {
     public func updateItems(
         _ updates: [(index: Int, item: any CanvasItem)],
         heights: [String: CGFloat] = [:],
-        prebuilt: [String: PreparedEntry] = [:],
-        preDrawn: [String: DrawnBands] = [:]
+        prebuilt: [String: PreparedEntry] = [:]
     ) {
         var resolvedHeights = heights
         changeGeometry(preservesIDs: true) {
@@ -444,13 +450,11 @@ public final class CanvasController {
                     }
                 }
                 items[index] = item
+                itemSelectionGroups[index] = item.selectionGroupID
                 if let entry = prebuilt[item.id] {
                     storePreparedItem(entry)
                     measuredItemHeights[item.id] = entry.height
                     resolvedHeights[item.id] = entry.height
-                    if let drawn = preDrawn[item.id], host != nil {
-                        preDrawnBands[item.id] = (entry, drawn)
-                    }
                 }
                 if changed { layout.setSelectableSpan(selectableSpan(for: item), at: index) }
             }
@@ -596,10 +600,6 @@ public final class CanvasController {
         } else {
             didNotifyLeadingEdge = false
         }
-    }
-
-    public func resetEdgeNotifications() {
-        didNotifyLeadingEdge = false
     }
 
     // MARK: Saved place & measured sizes

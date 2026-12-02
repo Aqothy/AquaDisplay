@@ -2,69 +2,33 @@ import CoreGraphics
 import Foundation
 
 // Fenwick trees over whole-point item heights and selectable UTF-16 spans give O(log n)
-// offset/hit/span queries, while a bounded splice shift log avoids O(n) dictionary rehashes.
+// offset/hit/span queries.
 public struct ListLayout: Sendable {
     public private(set) var ids: [String] = []
     public private(set) var groups: [String] = []
     public private(set) var heights: [CGFloat] = []
     public private(set) var totalHeight: CGFloat = 0
 
-    private struct Edit: Sendable {
-        let oldEnd: Int
-        let delta: Int
-    }
-
-    private struct IndexEntry: Sendable {
-        let index: Int
-        let epoch: Int
-    }
-
-    private static let maxPendingEdits = 64
-
     private var tree: [CGFloat] = [0]
     private var selectableSpans: [Int] = []
     private var selectableTree: [Int] = [0]
-    private var indices: [String: IndexEntry] = [:]
-    private var groupStarts: [String: IndexEntry] = [:]
-    private var edits: [Edit] = []
-    private var hasDuplicateIDs = false
-    private var hasNonContiguousGroups = false
+    private var indices: [String: Int] = [:]
+    private var groupStarts: [String: Int] = [:]
 
     public init() {}
 
     public var count: Int { ids.count }
     public var isEmpty: Bool { ids.isEmpty }
 
-    var pendingEditCount: Int { edits.count }
-    var hasScatteredGroups: Bool { hasNonContiguousGroups }
-
     public func id(at index: Int) -> String { ids[index] }
     public func height(at index: Int) -> CGFloat { heights[index] }
 
-    public func index(for id: String) -> Int? {
-        guard let entry = indices[id] else { return nil }
-        return resolve(entry)
-    }
-
-    private func groupStart(for group: String) -> Int? {
-        guard let entry = groupStarts[group] else { return nil }
-        return resolve(entry)
-    }
-
     @inline(__always)
-    private func resolve(_ entry: IndexEntry) -> Int {
-        var idx = entry.index
-        var epoch = entry.epoch
-        let count = edits.count
-        while epoch < count {
-            let edit = edits[epoch]
-            if idx >= edit.oldEnd {
-                idx += edit.delta
-            }
-            epoch += 1
-        }
-        return idx
-    }
+    public func isSelectable(at index: Int) -> Bool { selectableSpans[index] > 0 }
+
+    public func index(for id: String) -> Int? { indices[id] }
+
+    private func groupStart(for group: String) -> Int? { groupStarts[group] }
 
     public mutating func replace(
         ids: [String],
@@ -74,11 +38,7 @@ public struct ListLayout: Sendable {
         estimate: (Int) -> CGFloat
     ) {
         let oldHeights = heights
-        var previous: [String: Int] = [:]
-        previous.reserveCapacity(self.ids.count)
-        for (id, entry) in indices {
-            previous[id] = resolve(entry)
-        }
+        let previous = indices
         self.ids = ids
         self.groups = groups.count == ids.count ? groups : ids
         heights = []
@@ -107,21 +67,8 @@ public struct ListLayout: Sendable {
         selectableSpans newSpans: [Int]? = nil
     ) {
         let start = range.lowerBound
-        let oldEnd = range.upperBound
         let delta = newIDs.count - range.count
-        let newEnd = start + newIDs.count
         let clampedHeights = newHeights.map(Self.clamped)
-        let mustRebuild = hasDuplicateIDs || hasNonContiguousGroups || edits.count >= Self.maxPendingEdits
-
-        if !mustRebuild {
-            for index in range {
-                indices[ids[index]] = nil
-                let group = groups[index]
-                if let existing = groupStart(for: group), range.contains(existing) {
-                    groupStarts[group] = nil
-                }
-            }
-        }
 
         ids.replaceSubrange(range, with: newIDs)
         groups.replaceSubrange(range, with: newGroups)
@@ -138,49 +85,7 @@ public struct ListLayout: Sendable {
             rebuildTree()
             rebuildSelectableTree()
         }
-
-        if mustRebuild {
-            rebuildIndex()
-            return
-        }
-
-        if delta != 0 {
-            edits.append(Edit(oldEnd: oldEnd, delta: delta))
-        }
-        let epoch = edits.count
-
-        for index in start..<newEnd {
-            let id = ids[index]
-            if let existing = self.index(for: id) {
-                hasDuplicateIDs = true
-                if index < existing { indices[id] = IndexEntry(index: index, epoch: epoch) }
-            } else {
-                indices[id] = IndexEntry(index: index, epoch: epoch)
-            }
-            let group = groups[index]
-            if let existing = groupStart(for: group) {
-                if index < existing {
-                    hasNonContiguousGroups = true
-                    groupStarts[group] = IndexEntry(index: index, epoch: epoch)
-                } else if index > 0, groups[index - 1] != group {
-                    hasNonContiguousGroups = true
-                }
-            } else {
-                groupStarts[group] = IndexEntry(index: index, epoch: epoch)
-            }
-        }
-        // Only the item immediately after the splice can be the surviving tail of a contiguous group
-        // whose first item was removed.
-        if newEnd < groups.count {
-            let tailGroup = groups[newEnd]
-            if let existing = groupStart(for: tailGroup) {
-                if existing < newEnd, newEnd > 0, groups[newEnd - 1] != tailGroup {
-                    hasNonContiguousGroups = true
-                }
-            } else {
-                groupStarts[tailGroup] = IndexEntry(index: newEnd, epoch: epoch)
-            }
-        }
+        rebuildIndex()
     }
 
     public mutating func setHeights(_ updates: [String: CGFloat]) {
@@ -316,25 +221,17 @@ public struct ListLayout: Sendable {
     }
 
     private mutating func rebuildIndex() {
-        edits.removeAll(keepingCapacity: true)
         indices.removeAll(keepingCapacity: true)
         indices.reserveCapacity(ids.count)
         groupStarts.removeAll(keepingCapacity: true)
-        groupStarts.reserveCapacity(groups.count)
-        hasDuplicateIDs = false
-        hasNonContiguousGroups = false
+        var lastGroup: String?
         for index in ids.indices {
             let id = ids[index]
-            if indices[id] == nil {
-                indices[id] = IndexEntry(index: index, epoch: 0)
-            } else {
-                hasDuplicateIDs = true
-            }
+            if indices[id] == nil { indices[id] = index }
             let group = groups[index]
-            if groupStarts[group] == nil {
-                groupStarts[group] = IndexEntry(index: index, epoch: 0)
-            } else if index > 0, groups[index - 1] != group {
-                hasNonContiguousGroups = true
+            if group != lastGroup {
+                lastGroup = group
+                if groupStarts[group] == nil { groupStarts[group] = index }
             }
         }
     }

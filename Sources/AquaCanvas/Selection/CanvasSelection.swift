@@ -24,7 +24,7 @@ public struct TextSegment: Sendable {
         self.hitRect = hitRect
     }
 
-    public var end: Int { start + layout.string.utf16.count }
+    public var end: Int { start + layout.length }
 }
 
 public struct CanvasSelection: Hashable, Sendable {

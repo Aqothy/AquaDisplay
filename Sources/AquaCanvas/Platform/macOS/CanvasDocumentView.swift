@@ -115,8 +115,11 @@
                 displayLink?.invalidate()
                 displayLink = nil
                 mounter.releaseOffscreen(keeping: .null)
+                for scroller in wideBlockPool { scroller.removeFromSuperview() }
                 wideBlockPool.removeAll()
+                for button in accessoryPool { button.removeFromSuperview() }
                 accessoryPool.removeAll()
+                BandRasterizer.drainSurfacePool()
                 return
             }
             clip.postsBoundsChangedNotifications = true
@@ -298,7 +301,7 @@
 
         public func showScrollableRegion(
             itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
-            visible: CGRect, streamed: DrawnBands?
+            visible: CGRect
         ) {
             let scroller = wideBlocks[itemID] ?? wideBlockPool.popLast() ?? CanvasWideBlockScrollView()
             if wideBlocks[itemID] == nil {
@@ -316,7 +319,7 @@
             scroller.show(
                 itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0, region: region, key: key,
                 palette: palette, scale: scale, colorSpace: colorSpace,
-                drawn: localDrawn, visible: localVisible, streamed: streamed)
+                drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
 
         private func wideBlockDidScroll(_ scroller: CanvasWideBlockScrollView) {

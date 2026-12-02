@@ -8,20 +8,12 @@ public actor LayoutQueue {
         public let key: LayoutKey
         public let style: TextStyle
         public let previous: (any CanvasPreparedItem)?
-        public let visualKey: Int
 
-        public init(
-            item: any CanvasItem,
-            key: LayoutKey,
-            style: TextStyle,
-            previous: (any CanvasPreparedItem)? = nil,
-            visualKey: Int = 0
-        ) {
+        public init(item: any CanvasItem, key: LayoutKey, style: TextStyle, previous: (any CanvasPreparedItem)? = nil) {
             self.item = item
             self.key = key
             self.style = style
             self.previous = previous
-            self.visualKey = visualKey
         }
     }
 
@@ -56,7 +48,7 @@ public actor LayoutQueue {
     }
 
     private enum WorkKey: Equatable {
-        case prepare(key: LayoutKey, visualKey: Int)
+        case prepare(LayoutKey)
         case expand(sourceID: String, sourceVersion: Int, width: CGFloat, styleVersion: Int)
     }
 
@@ -83,7 +75,7 @@ public actor LayoutQueue {
     private static func workKey(for work: Work) -> WorkKey {
         switch work {
         case .prepare(let request):
-            .prepare(key: request.key, visualKey: request.visualKey)
+            .prepare(request.key)
         case .expandAndPrepare(let source, let version, let width, let style):
             .expand(sourceID: source.id, sourceVersion: version, width: width, styleVersion: style.version)
         }

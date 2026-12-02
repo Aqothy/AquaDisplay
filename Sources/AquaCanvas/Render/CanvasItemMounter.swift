@@ -4,7 +4,7 @@ import QuartzCore
 public protocol CanvasItemMounterDelegate: AnyObject {
     func showScrollableRegion(
         itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
-        visible: CGRect, streamed: DrawnBands?)
+        visible: CGRect)
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
     func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint)
@@ -30,6 +30,9 @@ public final class CanvasItemMounter {
     public var drawsSelection = true
     public var tracksPlacementMetrics = false
     public private(set) var placementMetrics = CanvasPlacementMetrics()
+    // Shared parallel visible-band draw batch active during `place(...)` so scrollable regions
+    // (code blocks, tables) join the same concurrentPerform pass as regular item bands.
+    var activeFrameDraws: FrameBandDraws?
 
     public init(container: CALayer) {
         self.container = container
@@ -89,7 +92,11 @@ public final class CanvasItemMounter {
         var drawn = CGRect(
             x: 0, y: visible.minY - (downward ? 0.5 : 1.5) * screen, width: documentWidth,
             height: visible.height + 2 * screen)
-        if !preparedRect.isNull, preparedRect.height > 0 { drawn = drawn.union(preparedRect) }
+        if controller.isResizing {
+            drawn = CGRect(x: 0, y: visible.minY, width: documentWidth, height: visible.height)
+        } else if !preparedRect.isNull, preparedRect.height > 0 {
+            drawn = drawn.union(preparedRect)
+        }
         placedDrawn = drawn
         placedWidth = visible.width
         let kept = drawn.insetBy(dx: 0, dy: -screen)
@@ -99,6 +106,7 @@ public final class CanvasItemMounter {
         var spanBottom = drawn.maxY
         var missingLayouts: [Int] = []
         let frameDraws = FrameBandDraws()
+        activeFrameDraws = frameDraws
         let trackMetrics = tracksPlacementMetrics
         var staleVisibleItems = 0
         var visibleWidthLag: CGFloat = 0
@@ -133,6 +141,7 @@ public final class CanvasItemMounter {
                     colorSpace: space, showsContent: showsContent, frameDraws: frameDraws)
             }
         }
+        activeFrameDraws = nil
         frameDraws.draw()
         readySpan = spanTop <= spanBottom ? spanTop...spanBottom : nil
         if trackMetrics {
@@ -164,7 +173,7 @@ public final class CanvasItemMounter {
                         {
                             delegate?.showScrollableRegion(
                                 itemID: id, region: region, key: entry.key, origin: origin, drawn: drawn,
-                                visible: visible, streamed: nil)
+                                visible: visible)
                         }
                     }
                     continue
@@ -172,7 +181,6 @@ public final class CanvasItemMounter {
             }
             unmount(id, layer)
         }
-        controller.clearPreDrawnBands()
     }
 
     public func showSelection(_ controller: CanvasController) {
@@ -211,13 +219,9 @@ public final class CanvasItemMounter {
             layer.frame = target
         }
         let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
-        let preDrawn = controller.preDrawnBands[item.id].flatMap { cached in
-            cached.entry.key == entry.key && cached.entry.content.visualRevision == entry.content.visualRevision
-                ? cached.drawn : nil
-        }
         layer.show(
             itemID: item.id, entry: entry, palette: palette, drawsScrollableRegion: region == nil, scale: scale,
-            colorSpace: colorSpace, drawn: preDrawn)
+            colorSpace: colorSpace)
         layer.showSelection(hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
         let local = drawn.offsetBy(dx: -x, dy: -frame.minY)
         let localVisible = showsContent ? visible.offsetBy(dx: -x, dy: -frame.minY) : .null
@@ -240,7 +244,7 @@ public final class CanvasItemMounter {
             layer.hasScrollableRegion = true
             delegate?.showScrollableRegion(
                 itemID: item.id, region: region, key: entry.key, origin: origin, drawn: drawn,
-                visible: showsContent ? visible : .null, streamed: preDrawn?.regionDrawn)
+                visible: showsContent ? visible : .null)
             delegate?.showScrollableRegionSelection(
                 itemID: item.id, range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
                 color: selectionColor)

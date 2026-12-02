@@ -85,7 +85,7 @@ public struct TextDecoration: Sendable {
     }
 }
 
-public struct StyledParagraph: Sendable {
+public struct StyledParagraph: Equatable, Sendable {
     public struct TaskMarker: Equatable, Sendable {
         public var x: CGFloat
         public var checked: Bool
@@ -123,22 +123,39 @@ public struct StyledParagraph: Sendable {
     }
 }
 
+// Packed to 64 bytes: a 1 MB paragraph has ~26k lines, rebuilt every frame of a live resize. Geometry that
+// feeds glyph positions stays CGFloat; heights and gaps are whole or small values that Float holds exactly.
 public struct TextLine: Equatable, Sendable {
     public let top: CGFloat
     public let baseline: CGFloat
-    public let height: CGFloat
     public let x: CGFloat
     public let width: CGFloat
-    public let range: Range<Int>
-    public let paragraphIndex: Int
-    public let gapAbove: CGFloat
-    public let isParagraphStart: Bool
-    public let endsWithNewline: Bool
-    public let hasInlineDecorations: Bool
-    public let fastASCIIByteRange: Range<Int>?
-    public let hasTabs: Bool
+    private let packedHeight: Float
+    private let packedGapAbove: Float
+    private let start: Int32
+    private let end: Int32
+    private let packedParagraphIndex: Int32
+    private let byteStart: Int32
+    private let byteEnd: Int32  // -1 when the line has no ASCII byte range
+    private let flags: UInt8
+
+    private static let paragraphStartFlag: UInt8 = 1
+    private static let newlineFlag: UInt8 = 2
+    private static let inlineDecorationsFlag: UInt8 = 4
+    private static let tabsFlag: UInt8 = 8
+    private static let rtlFlag: UInt8 = 16
+
+    public var height: CGFloat { CGFloat(packedHeight) }
+    public var gapAbove: CGFloat { CGFloat(packedGapAbove) }
+    public var range: Range<Int> { Int(start)..<Int(end) }
+    public var paragraphIndex: Int { Int(packedParagraphIndex) }
+    public var isParagraphStart: Bool { flags & Self.paragraphStartFlag != 0 }
+    public var endsWithNewline: Bool { flags & Self.newlineFlag != 0 }
+    public var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
+    public var hasTabs: Bool { flags & Self.tabsFlag != 0 }
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
-    public let bidiIsRTL: Bool
+    public var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
+    public var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
 
     public init(
         top: CGFloat,
@@ -158,18 +175,19 @@ public struct TextLine: Equatable, Sendable {
     ) {
         self.top = top
         self.baseline = baseline
-        self.height = height
         self.x = x
         self.width = width
-        self.range = range
-        self.paragraphIndex = paragraphIndex
-        self.gapAbove = gapAbove
-        self.isParagraphStart = isParagraphStart
-        self.endsWithNewline = endsWithNewline
-        self.hasInlineDecorations = hasInlineDecorations
-        self.fastASCIIByteRange = fastASCIIByteRange
-        self.hasTabs = hasTabs
-        self.bidiIsRTL = bidiIsRTL
+        packedHeight = Float(height)
+        packedGapAbove = Float(gapAbove)
+        start = Int32(truncatingIfNeeded: range.lowerBound)
+        end = Int32(truncatingIfNeeded: range.upperBound)
+        packedParagraphIndex = Int32(truncatingIfNeeded: paragraphIndex)
+        byteStart = Int32(truncatingIfNeeded: fastASCIIByteRange?.lowerBound ?? 0)
+        byteEnd = fastASCIIByteRange.map { Int32(truncatingIfNeeded: $0.upperBound) } ?? -1
+        flags =
+            (isParagraphStart ? Self.paragraphStartFlag : 0) | (endsWithNewline ? Self.newlineFlag : 0)
+            | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0) | (hasTabs ? Self.tabsFlag : 0)
+            | (bidiIsRTL ? Self.rtlFlag : 0)
     }
 
     public var bottom: CGFloat { top + height }

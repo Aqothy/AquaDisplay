@@ -338,7 +338,7 @@
             }
             if selectable.link(at: local) != nil {
                 NSCursor.pointingHand.set()
-            } else if controller.isItemSelectable(item), selectable.containsSelectablePoint(local) {
+            } else if geometry.isSelectable(at: index), selectable.containsSelectablePoint(local) {
                 NSCursor.iBeam.set()
             } else {
                 NSCursor.arrow.set()
@@ -393,12 +393,11 @@
         }
 
         private func isSelected(_ position: TextPosition) -> Bool {
-            guard let selection = controller.selection, !selection.isEmpty,
-                let anchorFirst = controller.isBefore(selection.anchor, selection.focus)
+            guard let ends = controller.orderedSelection(),
+                let index = controller.layout.index(for: position.itemID)
             else { return false }
-            let start = anchorFirst ? selection.anchor : selection.focus
-            let end = anchorFirst ? selection.focus : selection.anchor
-            return controller.isBefore(position, start) == false && controller.isBefore(position, end) == true
+            let pos = (index, position.offset)
+            return pos >= ends.start && pos < ends.end
         }
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {

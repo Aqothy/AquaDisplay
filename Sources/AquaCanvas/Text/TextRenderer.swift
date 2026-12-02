@@ -15,6 +15,7 @@ public enum TextRenderer {
 
         let prepared = layout.prepared
         let ns = prepared.text as NSString
+        let runs = prepared.runs
         let hasParaDec = prepared.hasParagraphDecorations
         var cachedFont: CTFont?
         var cachedTable: FontWidthTable?
@@ -53,7 +54,7 @@ public enum TextRenderer {
                 guard firstCol < lastCol else { continue }
                 let sliceRange = (line.range.lowerBound + firstCol)..<(line.range.lowerBound + lastCol)
                 let attr = StyledText.attributedSlice(
-                    of: ns, range: sliceRange, runs: prepared.runs, palette: palette)
+                    of: ns, range: sliceRange, runs: runs, palette: palette)
                 let ctLine = CTLineCreateWithAttributedString(attr)
                 context.saveGState()
                 context.scaleBy(x: 1, y: -1)
@@ -64,11 +65,9 @@ public enum TextRenderer {
                 continue
             }
 
-            if paraModel?.isPureASCII == true, !line.hasInlineDecorations, !line.bidiIsRTL,
-                !line.range.isEmpty,
-                drawFastASCIIProseLine(
-                    ns: ns, line: line, runs: prepared.runs, palette: palette,
-                    tableFor: tableFor, in: context)
+            if let paraModel, !paraModel.hasBiDiUnits, !line.hasInlineDecorations, !line.bidiIsRTL, !line.hasTabs,
+                !line.range.isEmpty, line.range.count <= 1_024,
+                drawFastASCIIProseLine(ns: ns, line: line, runs: runs, palette: palette, tableFor: tableFor, in: context)
             {
                 continue
             }
@@ -80,14 +79,14 @@ public enum TextRenderer {
                     nil
                 }
             let attr = StyledText.attributedSlice(
-                of: ns, range: line.range, runs: prepared.runs, palette: palette,
+                of: ns, range: line.range, runs: runs, palette: palette,
                 includeStyleIndex: line.hasInlineDecorations, baseWritingDirection: baseDir)
             let ctLine = CTLineCreateWithAttributedString(attr)
 
             var inlineDecorations: [TextDecoration] = []
             if line.hasInlineDecorations {
                 appendInlineDecorations(
-                    of: ctLine, runs: prepared.runs, lineX: line.x, baseline: line.baseline, into: &inlineDecorations)
+                    of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline, into: &inlineDecorations)
                 for dec in inlineDecorations where dec.isBehindText && dec.rect.intersects(local) {
                     drawDecoration(dec, palette: palette, in: context)
                 }
@@ -111,6 +110,8 @@ public enum TextRenderer {
         context.restoreGState()
     }
 
+    // Pure-ASCII lines without ligatures draw their glyphs straight from the width table: the same glyphs and
+    // positions as CTLineDraw without shaping the line (1.6–2.3× faster bands on E-cores).
     private static func drawFastASCIIProseLine(
         ns: NSString, line: TextLine, runs: [StyledRun], palette: TextPalette,
         tableFor: (CTFont) -> FontWidthTable, in context: CGContext
@@ -174,27 +175,19 @@ public enum TextRenderer {
         var positions: [CGPoint] = []
         glyphs.reserveCapacity(len)
         positions.reserveCapacity(len)
-
         for dr in drawRuns {
             glyphs.removeAll(keepingCapacity: true)
             positions.removeAll(keepingCapacity: true)
             let tbl = dr.table
-            let gTable = tbl.asciiGlyphs
-            let widths = tbl.asciiWidths
-            let kern = tbl.asciiKern
-            let hasKern = tbl.hasASCIIKerning
             for i in dr.start..<dr.end {
                 let b = Int(units[i])
-                if b > 0x20 {
-                    let g = gTable[b]
-                    if g != 0 {
-                        glyphs.append(g)
-                        positions.append(CGPoint(x: x, y: negBaseline))
-                    }
+                if b > 0x20, tbl.asciiGlyphs[b] != 0 {
+                    glyphs.append(tbl.asciiGlyphs[b])
+                    positions.append(CGPoint(x: x, y: negBaseline))
                 }
-                var adv = CGFloat(widths[b])
-                if hasKern, i + 1 < dr.end {
-                    adv += CGFloat(kern[b * 128 + Int(units[i + 1])])
+                var adv = CGFloat(tbl.asciiWidths[b])
+                if tbl.hasASCIIKerning, i + 1 < dr.end {
+                    adv += CGFloat(tbl.asciiKern[b &* 128 &+ Int(units[i + 1])])
                 }
                 x += adv
             }

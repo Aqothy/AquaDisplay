@@ -198,4 +198,37 @@ struct CanvasControllerTests {
         host.simulateReaderScroll(to: 50, controller: controller)
         #expect(leadingHits == 2)
     }
+
+    @Test func selectingTextStopsBottomFollowingUntilReaderReturnsToEnd() {
+        let config = CanvasConfiguration(
+            laysOutItems: false,
+            scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
+        let controller = CanvasController(configuration: config)
+        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
+        controller.setItems(initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
+        controller.attach(host)
+
+        #expect(controller.isFollowing)
+        #expect(host.viewportTop == 700)
+
+        // Selecting text stops bottom following so streaming growth below does not move the viewport.
+        controller.setSelection(
+            CanvasSelection(
+                anchor: TextPosition(itemID: "m18", offset: 0),
+                focus: TextPosition(itemID: "m18", offset: 7)))
+        #expect(!controller.isFollowing)
+
+        // Growing the last item simulates incoming streamed lines.
+        controller.setHeights(["m19": 250])
+        #expect(host.viewportTop == 700)
+        #expect(!controller.isEndVisible)
+
+        // Clearing selection keeps the reader where they were; scrolling to the end resumes following.
+        controller.setSelection(nil)
+        #expect(!controller.isFollowing)
+        #expect(host.viewportTop == 700)
+        host.simulateReaderScroll(to: 900, controller: controller)
+        #expect(controller.isFollowing)
+    }
 }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import Synchronization
 
 public struct TextColorSpan: Equatable, Sendable {
     public let range: Range<Int>
@@ -99,10 +100,6 @@ public final class PreparedText: Sendable {
             return
         }
 
-        let ns = styled.text as NSString
-        let cf = ns as CFString
-        var reusableTokenizer: CFStringTokenizer?
-        var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
         let styledParagraphs =
             styled.paragraphs.isEmpty
             ? [StyledParagraph(start: 0, firstLineIndent: 0, headIndent: 0, spacingBefore: 0, quoteBars: [])]
@@ -122,54 +119,80 @@ public final class PreparedText: Sendable {
                     && $0.codeLines == nil
             } ?? false
 
-        var runCursor = 0
-        for pIdx in 0..<styledParagraphs.count {
-            let sp = styledParagraphs[pIdx]
-            let pStart = sp.start
-            let pEnd = pIdx + 1 < styledParagraphs.count ? styledParagraphs[pIdx + 1].start : styled.length
-            guard pEnd > pStart else { continue }
-            let pRange = pStart..<pEnd
+        // Compute the shared UTF-16 prefix once via SIMD memcmp so unchanged paragraphs reuse in O(1).
+        let sharedTextUTF16Prefix =
+            canReuseFromPrevious ? previous.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0 : 0
 
-            while runCursor < styled.runs.count, styled.runs[runCursor].range.upperBound <= pStart {
-                runCursor += 1
-            }
-            var runEnd = runCursor
-            while runEnd < styled.runs.count, styled.runs[runEnd].range.lowerBound < pEnd {
-                runEnd += 1
-            }
-            let runSlice = runCursor..<runEnd
+        var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
+        let anyRunHasTabs = styled.runs.contains { $0.tabInterval > 0 }
+        let wholePureASCII =
+            options.wraps && !anyRunHasTabs
+            && (styled.text.utf8.withContiguousStorageIfAvailable { Self.isPurePrintableASCIIOrLF($0) } ?? false)
 
-            if !sp.quoteBars.isEmpty || sp.isRule || sp.taskMarker != nil {
-                anyParaDec = true
-            }
+        func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
+            var runCursor = 0
+            for pIdx in 0..<styledParagraphs.count {
+                let sp = styledParagraphs[pIdx]
+                let pStart = sp.start
+                let pEnd = pIdx + 1 < styledParagraphs.count ? styledParagraphs[pIdx + 1].start : styled.length
+                guard pEnd > pStart else { continue }
+                let pRange = pStart..<pEnd
 
-            if canReuseFromPrevious, let prev = previous, pIdx < prev.paragraphs.count {
-                let prevP = prev.paragraphs[pIdx]
-                if prevP.range == pRange,
-                    Self.sameStyledParagraph(prevP.styled, sp),
-                    Self.sameRuns(prev.runs, prevP.runSlice, styled.runs, runSlice),
-                    Self.sameTextSlice(prev.text, styled.text, utf16Range: pRange)
-                {
-                    builtParagraphs.append(prevP)
-                    if prevP.hasBiDiUnits { anyBiDi = true }
-                    bytes += Self.paragraphBytes(prevP)
-                    continue
+                while runCursor < styled.runs.count, styled.runs[runCursor].range.upperBound <= pStart {
+                    runCursor += 1
+                }
+                var runEnd = runCursor
+                while runEnd < styled.runs.count, styled.runs[runEnd].range.lowerBound < pEnd {
+                    runEnd += 1
+                }
+                let runSlice = runCursor..<runEnd
+
+                if !sp.quoteBars.isEmpty || sp.isRule || sp.taskMarker != nil {
+                    anyParaDec = true
+                }
+
+                if canReuseFromPrevious, let prev = previous, pIdx < prev.paragraphs.count {
+                    let prevP = prev.paragraphs[pIdx]
+                    if prevP.range == pRange,
+                        pRange.upperBound <= sharedTextUTF16Prefix,
+                        prevP.styled == sp,
+                        Self.sameRuns(prev.runs, prevP.runSlice, styled.runs, runSlice, clippedTo: pRange)
+                    {
+                        builtParagraphs.append(prevP)
+                        if prevP.hasBiDiUnits { anyBiDi = true }
+                        bytes += Self.paragraphBytes(prevP)
+                        continue
+                    }
+                }
+
+                let para = prepareOne(sp, pRange, runSlice)
+                if para.hasBiDiUnits { anyBiDi = true }
+                bytes += Self.paragraphBytes(para)
+                builtParagraphs.append(para)
+            }
+        }
+
+        if wholePureASCII {
+            styled.text.utf8.withContiguousStorageIfAvailable { fullBytes in
+                buildAll { sp, pRange, runSlice in
+                    let slicePtr = UnsafeBufferPointer(
+                        start: fullBytes.baseAddress.map { $0 + pRange.lowerBound }, count: pRange.count)
+                    return Self.preparePureASCIIParagraph(
+                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs, units: slicePtr,
+                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache))
                 }
             }
-
-            let para = Self.prepareParagraph(
-                styled: sp,
-                range: pRange,
-                runSlice: runSlice,
-                allRuns: styled.runs,
-                nsString: ns,
-                cfString: cf,
-                options: options,
-                reusableTokenizer: &reusableTokenizer,
-                fontTableCache: &fontTableCache)
-            if para.hasBiDiUnits { anyBiDi = true }
-            bytes += Self.paragraphBytes(para)
-            builtParagraphs.append(para)
+        } else {
+            let ns = styled.text as NSString
+            let cf = ns as CFString
+            var reusableTokenizer: CFStringTokenizer?
+            buildAll { sp, pRange, runSlice in
+                Self.prepareParagraph(
+                    styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
+                    nsString: ns, cfString: cf, options: options,
+                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
+            }
+            if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
         }
 
         self.paragraphs = builtParagraphs
@@ -331,391 +354,186 @@ public final class PreparedText: Sendable {
     // MARK: - Arithmetic Fit
 
     public func fit(width: CGFloat) -> TextLayout {
+        fit(width: width, expectedLineCount: 0)
+    }
+
+    // `expectedLineCount` (from the layout at another width) sizes the line array once instead of regrowing
+    // it: a live resize re-fits every visible item each frame.
+    func fit(width: CGFloat, expectedLineCount: Int) -> TextLayout {
         guard length > 0 else { return .empty }
-
-        if let codeLines {
-            let lineHeight = options.fixedLineHeight ?? (codeFontTable?.baseMetrics.lineHeight ?? 16)
-            let metrics = codeFontTable?.baseMetrics ?? LineFontMetrics(ascent: 12, descent: 3, leading: 0)
-            let baselineShift = (lineHeight - CGFloat(metrics.ascent) - CGFloat(metrics.descent)) / 2 + CGFloat(metrics.ascent)
-            let hasSyntaxColors = runs.count > 1 || (runs.first?.style.color != .primary)
-            var outLines: [TextLine] = []
-            outLines.reserveCapacity(codeLines.count)
-            var maxW: CGFloat = 0
-            for (idx, cl) in codeLines.enumerated() {
-                let top = CGFloat(idx) * lineHeight
-                if cl.width > maxW { maxW = cl.width }
-                let fastBytes: Range<Int>? =
-                    (cl.isPureASCII && !hasSyntaxColors && (codeFontTable?.uniformASCIIAdvance ?? 0) > 0)
-                    ? cl.byteRange : nil
-                outLines.append(
-                    TextLine(
-                        top: top,
-                        baseline: top + baselineShift,
-                        height: lineHeight,
-                        x: 0,
-                        width: cl.width,
-                        range: cl.utf16Range,
-                        paragraphIndex: 0,
-                        gapAbove: 0,
-                        isParagraphStart: idx == 0,
-                        endsWithNewline: cl.endsWithNewline,
-                        hasInlineDecorations: false,
-                        fastASCIIByteRange: fastBytes,
-                        hasTabs: cl.hasTabs))
-            }
-            let totalH = CGFloat(max(1, codeLines.count)) * lineHeight
-            return TextLayout(
-                prepared: self,
-                availableWidth: width,
-                size: CGSize(width: ceil(maxW), height: ceil(totalH)),
-                lines: outLines,
-                hasComplexBiDi: hasComplexBiDi)
+        if let codeLines { return fitCode(codeLines, width: width) }
+        var fitter = LineFitter(prepared: self, width: width, expectedLineCount: expectedLineCount)
+        for index in paragraphs.indices where !paragraphs[index].range.isEmpty {
+            fitter.fit(paragraphAt: index)
         }
-
-        var outLines: [TextLine] = []
-        outLines.reserveCapacity(max(8, paragraphs.count * 2))
-        var y: CGFloat = 0
-        var maxWidth: CGFloat = 0
-        let ns = text as NSString
-        let wraps = options.wraps
-        let lineSpacing = options.lineSpacing
-        let fixedLineHeight = options.fixedLineHeight
-        let alignsRTL = wraps && options.alignsRTLToWidth && width.isFinite
-
-        for (pIdx, para) in paragraphs.enumerated() {
-            let pStart = para.range.lowerBound
-            let pLen = para.range.count
-            guard pLen > 0 else { continue }
-            let isRTL = alignsRTL && para.isRTL
-            let defM = para.defaultMetrics
-            var isFirstLineOfPara = true
-            var curBidiIsRTL =
-                para.hasBiDiUnits ? TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: pStart) : false
-
-            var paraUnits: [UInt16]?
-            func unitsBuffer() -> [UInt16] {
-                if let existing = paraUnits { return existing }
-                var buf = [UInt16](repeating: 0, count: pLen)
-                ns.getCharacters(&buf, range: NSRange(location: pStart, length: pLen))
-                paraUnits = buf
-                return buf
-            }
-
-            func emitLine(localStart: Int, localEnd: Int, visibleWidth: CGFloat, metrics: LineFontMetrics, isHardBreak: Bool) {
-                let indent = isFirstLineOfPara ? para.styled.firstLineIndent : para.styled.headIndent
-                let gapAbove: CGFloat =
-                    outLines.isEmpty
-                    ? 0
-                    : (lineSpacing + (isFirstLineOfPara ? para.styled.spacingBefore : 0))
-                y += gapAbove
-                let m = metrics.isZero ? defM : metrics
-                let lineH = fixedLineHeight ?? m.lineHeight
-                let asc = CGFloat(m.ascent)
-                let desc = CGFloat(m.descent)
-                let baseline = y + (fixedLineHeight.map { ($0 - asc - desc) / 2 } ?? 0) + asc
-                let visW = max(0, visibleWidth)
-                let lineX = TextLayoutEngine.lineOriginX(
-                    indent: indent, lineWidth: visW, availableWidth: width, isRTL: isRTL)
-                let globalRange = (pStart + localStart)..<(pStart + localEnd)
-                outLines.append(
-                    TextLine(
-                        top: y,
-                        baseline: baseline,
-                        height: lineH,
-                        x: lineX,
-                        width: visW,
-                        range: globalRange,
-                        paragraphIndex: pIdx,
-                        gapAbove: gapAbove,
-                        isParagraphStart: isFirstLineOfPara,
-                        endsWithNewline: isHardBreak,
-                        hasInlineDecorations: para.hasInlineDecorations,
-                        bidiIsRTL: curBidiIsRTL))
-                maxWidth = max(maxWidth, lineX + visW)
-                y += lineH
-                isFirstLineOfPara = false
-                if isHardBreak && para.hasBiDiUnits && localEnd < pLen && localEnd > localStart {
-                    let uBuf = unitsBuffer()
-                    if TextLayoutEngine.isBiDiParagraphSeparator(uBuf[localEnd - 1]) {
-                        curBidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: pStart + localEnd)
-                    }
-                }
-            }
-
-            if para.usesCoreText {
-                let uBuf = unitsBuffer()
-                var pos = 0
-                while pos < pLen {
-                    var hardEnd = pos
-                    while hardEnd < pLen && !TextLayoutEngine.endsLine(uBuf[hardEnd]) { hardEnd += 1 }
-                    if hardEnd < pLen {
-                        hardEnd =
-                            (uBuf[hardEnd] == 0x0D && hardEnd + 1 < pLen && uBuf[hardEnd + 1] == 0x0A)
-                            ? hardEnd + 2 : hardEnd + 1
-                    }
-                    let baseDir: CTWritingDirection? =
-                        para.hasBiDiUnits ? (curBidiIsRTL ? .rightToLeft : .leftToRight) : nil
-                    var chunkStart = pos
-                    while chunkStart < hardEnd {
-                        var chunkEnd = min(hardEnd, chunkStart + 4_096)
-                        if chunkEnd < hardEnd {
-                            var cut = chunkEnd
-                            while cut > chunkStart + 2_048 {
-                                if uBuf[cut - 1] == 0x20 { break }
-                                cut -= 1
-                            }
-                            if cut > chunkStart + 2_048 { chunkEnd = cut }
-                            if chunkEnd < hardEnd && uBuf[chunkEnd - 1] >= 0xD800 && uBuf[chunkEnd - 1] <= 0xDBFF {
-                                chunkEnd += 1
-                            }
-                        }
-                        let subAttr = StyledText.attributedSlice(
-                            of: ns, range: (pStart + chunkStart)..<(pStart + chunkEnd), runs: runs,
-                            baseWritingDirection: baseDir)
-                        let ts = CTTypesetterCreateWithAttributedString(subAttr)
-                        let chunkLen = chunkEnd - chunkStart
-                        var local = 0
-                        while local < chunkLen {
-                            let indent = isFirstLineOfPara ? para.styled.firstLineIndent : para.styled.headIndent
-                            let availW = wraps ? Double(max(1, width - indent)) : Double.greatestFiniteMagnitude
-                            let count = max(
-                                1, min(CTTypesetterSuggestLineBreak(ts, local, availW), chunkLen - local))
-                            let ctLine = CTTypesetterCreateLine(ts, CFRange(location: local, length: count))
-                            let visW = max(
-                                0,
-                                CTLineGetTypographicBounds(ctLine, nil, nil, nil)
-                                    - CTLineGetTrailingWhitespaceWidth(ctLine))
-                            var metrics = LineFontMetrics.zero
-                            for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
-                                var ra: CGFloat = 0
-                                var rd: CGFloat = 0
-                                var rl: CGFloat = 0
-                                _ = CTRunGetTypographicBounds(run, CFRange(), &ra, &rd, &rl)
-                                metrics.formMax(
-                                    LineFontMetrics(ascent: Float(ra), descent: Float(rd), leading: Float(rl)))
-                            }
-                            let lineStartLocal = chunkStart + local
-                            let lineEndLocal = lineStartLocal + count
-                            let hitHard = lineEndLocal > lineStartLocal && TextLayoutEngine.endsLine(uBuf[lineEndLocal - 1])
-                            emitLine(
-                                localStart: lineStartLocal, localEnd: lineEndLocal,
-                                visibleWidth: CGFloat(visW), metrics: metrics, isHardBreak: hitHard)
-                            local += count
-                        }
-                        chunkStart = chunkEnd
-                    }
-                    pos = hardEnd
-                }
-                continue
-            }
-
-            let segs = para.segments
-            let segCount = segs.count
-            guard segCount > 0 else { continue }
-            var segIdx = 0
-            var lineStart = 0
-            var partialActive = false
-
-            @inline(__always)
-            func segMetrics(_ seg: PreparedSegment) -> LineFontMetrics {
-                let idx = seg.metricsIndex
-                if idx == 0 { return .zero }
-                if idx == 1 { return defM }
-                return para.extraMetrics[idx - 2]
-            }
-
-            segs.withUnsafeBufferPointer { sBuf in
-                while segIdx < segCount {
-                    let indent = isFirstLineOfPara ? para.styled.firstLineIndent : para.styled.headIndent
-                    let availW = wraps ? Double(max(1, width - indent)) : Double.greatestFiniteMagnitude
-                    var k = segIdx
-                    var lineW: Double = 0
-                    var lineVisW: Double = 0
-                    var lastPrimarySeg = -1
-                    var lastPrimaryVisW: Double = 0
-                    var lastPrimaryMetrics = LineFontMetrics.zero
-                    var curMetrics = LineFontMetrics.zero
-                    var broke = false
-
-                    if partialActive {
-                        let segEnd = Int(sBuf[segIdx].end)
-                        if para.isPureASCII {
-                            let res = Self.breakOverwideASCII(
-                                para: para, from: lineStart, to: segEnd, maxWidth: availW,
-                                units: unitsBuffer(), allRuns: runs)
-                            if res.fitsWhole {
-                                if sBuf[segIdx].isHardBreak {
-                                    emitLine(
-                                        localStart: lineStart, localEnd: segEnd, visibleWidth: CGFloat(res.visW),
-                                        metrics: res.metrics, isHardBreak: true)
-                                    lineStart = segEnd
-                                    segIdx += 1
-                                    partialActive = false
-                                    continue
-                                }
-                                curMetrics = res.metrics
-                                if res.visW > 0 { lineVisW = res.visW }
-                                if sBuf[segIdx].isPrimaryOpp {
-                                    lastPrimarySeg = segIdx
-                                    lastPrimaryVisW = lineVisW
-                                    lastPrimaryMetrics = curMetrics
-                                }
-                                lineW = res.totW
-                                k = segIdx + 1
-                                partialActive = false
-                            } else {
-                                emitLine(
-                                    localStart: lineStart, localEnd: res.end, visibleWidth: CGFloat(res.visW),
-                                    metrics: res.metrics, isHardBreak: res.hitHardBreak)
-                                lineStart = res.end
-                                if res.end >= segEnd {
-                                    segIdx += 1
-                                    partialActive = false
-                                }
-                                continue
-                            }
-                        } else {
-                            let baseDir: CTWritingDirection? =
-                                para.hasBiDiUnits ? (curBidiIsRTL ? .rightToLeft : .leftToRight) : nil
-                            let em = Self.ctLineBreak(
-                                para: para, from: lineStart, maxWidth: availW, baseDir: baseDir,
-                                units: unitsBuffer(), ns: ns, allRuns: runs)
-                            emitLine(
-                                localStart: lineStart, localEnd: em.end, visibleWidth: CGFloat(em.visW),
-                                metrics: em.metrics, isHardBreak: em.hitHardBreak)
-                            lineStart = em.end
-                            while segIdx < segCount && Int(sBuf[segIdx].end) <= em.end { segIdx += 1 }
-                            partialActive = segIdx < segCount && lineStart < Int(sBuf[segIdx].end)
-                            continue
-                        }
-                    }
-
-                    while k < segCount {
-                        let seg = sBuf[k]
-                        let sm = segMetrics(seg)
-                        let segTot = Double(seg.totalWidth)
-                        let segVis = Double(seg.visibleWidth)
-                        let candVisW = segVis > 0 ? (lineW + segVis) : lineVisW
-
-                        if seg.isHardBreak {
-                            if candVisW <= availW || segVis == 0 {
-                                curMetrics.formMax(sm)
-                                emitLine(
-                                    localStart: lineStart, localEnd: Int(seg.end),
-                                    visibleWidth: CGFloat(candVisW),
-                                    metrics: curMetrics, isHardBreak: true)
-                                lineStart = Int(seg.end)
-                                segIdx = k + 1
-                                broke = true
-                                break
-                            }
-                        }
-
-                        let nextTotal = lineW + segTot
-                        if nextTotal <= availW {
-                            curMetrics.formMax(sm)
-                            lineVisW = candVisW
-                            if seg.isPrimaryOpp {
-                                lastPrimarySeg = k
-                                lastPrimaryVisW = lineVisW
-                                lastPrimaryMetrics = curMetrics
-                            }
-                            lineW = nextTotal
-                            k += 1
-                            continue
-                        }
-
-                        // CoreText space shortcut: overflow landed inside trailing whitespace of segment k.
-                        if seg.hasTrailingSpace && (candVisW <= availW) {
-                            curMetrics.formMax(sm)
-                            var endSeg = k
-                            while endSeg + 1 < segCount && !sBuf[endSeg + 1].isHardBreak
-                                && sBuf[endSeg + 1].hasTrailingSpace && sBuf[endSeg + 1].visibleWidth == 0
-                            {
-                                endSeg += 1
-                                curMetrics.formMax(segMetrics(sBuf[endSeg]))
-                            }
-                            let endOff = Int(sBuf[endSeg].end)
-                            emitLine(
-                                localStart: lineStart, localEnd: endOff,
-                                visibleWidth: CGFloat(candVisW),
-                                metrics: curMetrics, isHardBreak: false)
-                            lineStart = endOff
-                            segIdx = endSeg + 1
-                            broke = true
-                            break
-                        }
-
-                        if lastPrimarySeg >= segIdx {
-                            let endOff = Int(sBuf[lastPrimarySeg].end)
-                            emitLine(
-                                localStart: lineStart, localEnd: endOff,
-                                visibleWidth: CGFloat(lastPrimaryVisW),
-                                metrics: lastPrimaryMetrics, isHardBreak: false)
-                            lineStart = endOff
-                            segIdx = lastPrimarySeg + 1
-                            broke = true
-                            break
-                        }
-
-                        let segEnd = Int(seg.end)
-                        if para.isPureASCII {
-                            let res = Self.breakOverwideASCII(
-                                para: para, from: lineStart, to: segEnd, maxWidth: availW,
-                                units: unitsBuffer(), allRuns: runs)
-                            emitLine(
-                                localStart: lineStart, localEnd: res.end, visibleWidth: CGFloat(res.visW),
-                                metrics: res.metrics, isHardBreak: res.hitHardBreak)
-                            lineStart = res.end
-                            while segIdx < segCount && Int(sBuf[segIdx].end) <= res.end { segIdx += 1 }
-                            if segIdx < segCount && lineStart < Int(sBuf[segIdx].end) { partialActive = true }
-                        } else {
-                            let baseDir: CTWritingDirection? =
-                                para.hasBiDiUnits ? (curBidiIsRTL ? .rightToLeft : .leftToRight) : nil
-                            let em = Self.ctLineBreak(
-                                para: para, from: lineStart, maxWidth: availW, baseDir: baseDir,
-                                units: unitsBuffer(), ns: ns, allRuns: runs)
-                            emitLine(
-                                localStart: lineStart, localEnd: em.end, visibleWidth: CGFloat(em.visW),
-                                metrics: em.metrics, isHardBreak: em.hitHardBreak)
-                            lineStart = em.end
-                            while segIdx < segCount && Int(sBuf[segIdx].end) <= em.end { segIdx += 1 }
-                            if segIdx < segCount && lineStart < Int(sBuf[segIdx].end) { partialActive = true }
-                        }
-                        broke = true
-                        break
-                    }
-
-                    if !broke {
-                        emitLine(
-                            localStart: lineStart, localEnd: pLen, visibleWidth: CGFloat(lineVisW),
-                            metrics: curMetrics, isHardBreak: false)
-                        segIdx = segCount
-                    }
-                }
-            }
-        }
-
         return TextLayout(
-            prepared: self,
-            availableWidth: width,
-            size: CGSize(width: ceil(maxWidth), height: ceil(y)),
-            lines: outLines,
+            prepared: self, availableWidth: width,
+            size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)), lines: fitter.lines,
             hasComplexBiDi: hasComplexBiDi)
+    }
+
+    private func fitCode(_ codeLines: [CodeLine], width: CGFloat) -> TextLayout {
+        let lineHeight = options.fixedLineHeight ?? (codeFontTable?.baseMetrics.lineHeight ?? 16)
+        let metrics = codeFontTable?.baseMetrics ?? LineFontMetrics(ascent: 12, descent: 3, leading: 0)
+        let baselineShift = (lineHeight - CGFloat(metrics.ascent) - CGFloat(metrics.descent)) / 2 + CGFloat(metrics.ascent)
+        let hasSyntaxColors = runs.count > 1 || (runs.first?.style.color != .primary)
+        let usesFastBytes = !hasSyntaxColors && (codeFontTable?.uniformASCIIAdvance ?? 0) > 0
+        var lines: [TextLine] = []
+        lines.reserveCapacity(codeLines.count)
+        var maxWidth: CGFloat = 0
+        for (index, line) in codeLines.enumerated() {
+            let top = CGFloat(index) * lineHeight
+            maxWidth = max(maxWidth, line.width)
+            lines.append(
+                TextLine(
+                    top: top, baseline: top + baselineShift, height: lineHeight, x: 0, width: line.width,
+                    range: line.utf16Range, isParagraphStart: index == 0, endsWithNewline: line.endsWithNewline,
+                    fastASCIIByteRange: line.isPureASCII && usesFastBytes ? line.byteRange : nil,
+                    hasTabs: line.hasTabs))
+        }
+        return TextLayout(
+            prepared: self, availableWidth: width,
+            size: CGSize(width: ceil(maxWidth), height: ceil(CGFloat(max(1, codeLines.count)) * lineHeight)),
+            lines: lines, hasComplexBiDi: hasComplexBiDi)
     }
 
     // MARK: - Paragraph Preparation
 
-    private static func lookupFontTableIndex(
-        _ font: CTFont,
-        cache: inout [(font: CTFont, table: FontWidthTable)]
-    ) -> Int {
-        for idx in cache.indices where cache[idx].font === font || CFEqual(cache[idx].font, font) {
-            return idx
+    private static func fontTable(_ font: CTFont, cache: inout [(font: CTFont, table: FontWidthTable)]) -> FontWidthTable {
+        for index in cache.indices where cache[index].font === font || CFEqual(cache[index].font, font) {
+            return cache[index].table
         }
-        let idx = cache.count
-        cache.append((font, FontWidthTable.table(for: font)))
-        return idx
+        let table = FontWidthTable.table(for: font)
+        cache.append((font, table))
+        return table
+    }
+
+    // Width tables and flags of one paragraph's runs.
+    private struct RunFonts {
+        var tables: [FontWidthTable] = []
+        var hasInlineDecorations = false
+        var hasTabs = false
+
+        init(_ runSlice: Range<Int>, of runs: [StyledRun], cache: inout [(font: CTFont, table: FontWidthTable)]) {
+            tables.reserveCapacity(runSlice.count)
+            for run in runs[runSlice] {
+                let style = run.style
+                if style.isInlineCode || style.isUnderlined || style.isStruck || style.linkIndex != nil {
+                    hasInlineDecorations = true
+                }
+                if run.tabInterval > 0 { hasTabs = true }
+                tables.append(PreparedText.fontTable(run.font.font, cache: &cache))
+            }
+        }
+
+        var defaultMetrics: LineFontMetrics {
+            tables.first?.baseMetrics ?? LineFontMetrics(ascent: 12, descent: 3, leading: 0)
+        }
+    }
+
+    private static func isPurePrintableASCIIOrLF(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        let count = bytes.count
+        guard let base = bytes.baseAddress else { return true }
+        var i = 0
+        let hiMask = SIMD16<UInt8>(repeating: 0x80)
+        let spVec = SIMD16<UInt8>(repeating: 0x20)
+        let lfVec = SIMD16<UInt8>(repeating: 0x0A)
+        let delVec = SIMD16<UInt8>(repeating: 0x7F)
+        let zeroVec = SIMD16<UInt8>(repeating: 0)
+        while i + 16 <= count {
+            var v = SIMD16<UInt8>()
+            withUnsafeMutableBytes(of: &v) { dst in
+                dst.copyMemory(from: UnsafeRawBufferPointer(start: base + i, count: 16))
+            }
+            let nonASCII = (v & hiMask) .!= zeroVec
+            let control = (v .< spVec) .& (v .!= lfVec)
+            let del = v .== delVec
+            if any(nonASCII .| control .| del) { return false }
+            i += 16
+        }
+        while i < count {
+            let b = base[i]
+            if b >= 0x80 || (b < 0x20 && b != 0x0A) || b == 0x7F { return false }
+            i += 1
+        }
+        return true
+    }
+
+    private static func preparePureASCIIParagraph<Unit: UnsignedInteger>(
+        styled: StyledParagraph,
+        range: Range<Int>,
+        runSlice: Range<Int>,
+        allRuns: [StyledRun],
+        units: UnsafeBufferPointer<Unit>,
+        fonts: RunFonts
+    ) -> Paragraph {
+        let pStart = range.lowerBound
+        let pLen = range.count
+        let runCount = runSlice.count
+        var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
+        var segs: [PreparedSegment] = []
+
+        if runCount > 0 {
+            let primaryOpps = fastASCIITokenizeBuffer(units)
+            segs.reserveCapacity(primaryOpps.count + 4)
+            var spanIdx = 0
+            var curRunUpper = allRuns[runSlice.lowerBound].range.upperBound
+            var curTbl = fonts.tables[0]
+            var curMetrics = curTbl.baseMetrics
+            var curHasKern = curTbl.hasASCIIKerning
+
+            emitSegments(
+                units: units, isASCIIOnly: true, primaryOpps: primaryOpps, metrics: &segmentMetrics, out: &segs
+            ) { segStart, segEnd, isHard in
+                var visEnd = segEnd
+                while visEnd > segStart {
+                    let u = units[visEnd - 1]
+                    if u == 0x20 || u == 0x0A { visEnd -= 1 } else { break }
+                }
+                var tot: Double = 0
+                var vis: Double = 0
+                var m = LineFontMetrics.zero
+                var i = segStart
+                while i < segEnd {
+                    if pStart + i >= curRunUpper && spanIdx + 1 < runCount {
+                        while spanIdx + 1 < runCount, pStart + i >= curRunUpper {
+                            spanIdx += 1
+                            curRunUpper = allRuns[runSlice.lowerBound + spanIdx].range.upperBound
+                        }
+                        curTbl = fonts.tables[spanIdx]
+                        curMetrics = curTbl.baseMetrics
+                        curHasKern = curTbl.hasASCIIKerning
+                    }
+                    let chunkEnd = min(segEnd, max(i + 1, curRunUpper - pStart))
+                    m.formMax(curMetrics)
+                    let hasKern = curHasKern
+                    let runUpper = curRunUpper
+                    curTbl.asciiWidths.withUnsafeBufferPointer { wBuf in
+                        curTbl.asciiKern.withUnsafeBufferPointer { kBuf in
+                            for j in i..<chunkEnd {
+                                let u = Int(units[j])
+                                if u == 0x0A { continue }
+                                var w = Double(wBuf[u])
+                                if hasKern, j + 1 < pLen, pStart + j + 1 < runUpper {
+                                    let nu = Int(units[j + 1])
+                                    if nu != 0x0A && nu < 128 { w += Double(kBuf[u &* 128 &+ nu]) }
+                                }
+                                tot += w
+                                if j < visEnd { vis = tot }
+                            }
+                        }
+                    }
+                    i = chunkEnd
+                }
+                return SegmentWidth(total: tot, visible: vis, metrics: m, hasTrailingSpace: visEnd < segEnd && !isHard)
+            }
+        }
+
+        return Paragraph(
+            styled: styled, range: range, runSlice: runSlice, isRTL: false,
+            defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras, segments: segs,
+            usesCoreText: false, isPureASCII: true,
+            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: false)
     }
 
     private static func prepareParagraph(
@@ -731,33 +549,15 @@ public final class PreparedText: Sendable {
     ) -> Paragraph {
         let pStart = range.lowerBound
         let pLen = range.count
-
-        var hasInlineDec = false
-        var hasTabs = false
-        let runCount = runSlice.count
-        var runTableIndices = [Int](repeating: 0, count: runCount)
-        for offset in 0..<runCount {
-            let run = allRuns[runSlice.lowerBound + offset]
-            let st = run.style
-            if st.isInlineCode || st.isUnderlined || st.isStruck || st.linkIndex != nil {
-                hasInlineDec = true
-            }
-            if run.tabInterval > 0 { hasTabs = true }
-            runTableIndices[offset] = lookupFontTableIndex(run.font.font, cache: &fontTableCache)
-        }
-        let defaultMetrics =
-            runCount > 0
-            ? fontTableCache[runTableIndices[0]].table.baseMetrics
-            : LineFontMetrics(ascent: 12, descent: 3, leading: 0)
+        let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
 
         var units = [UInt16](repeating: 0, count: pLen)
         nsString.getCharacters(&units, range: NSRange(location: pStart, length: pLen))
 
         var nonASCIICount = 0
         var hasBiDiUnits = false
-        var hasControlOrTab = !options.wraps || hasTabs
-        for i in 0..<pLen {
-            let u = units[i]
+        var hasControlOrTab = !options.wraps || fonts.hasTabs
+        for u in units {
             if u >= 0x80 {
                 nonASCIICount += 1
                 if TextLayoutEngine.isBiDiCodeUnit(u) { hasBiDiUnits = true }
@@ -773,218 +573,57 @@ public final class PreparedText: Sendable {
         if hasControlOrTab {
             return Paragraph(
                 styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
-                defaultMetrics: defaultMetrics, extraMetrics: [], segments: [],
+                defaultMetrics: fonts.defaultMetrics, extraMetrics: [], segments: [],
                 usesCoreText: true, isPureASCII: false,
-                hasInlineDecorations: hasInlineDec, hasBiDiUnits: hasBiDiUnits)
+                hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
         }
 
-        let pureASCII = nonASCIICount == 0
-        let primaryOpps: [Int] =
-            if pureASCII {
-                fastASCIITokenize(units)
-            } else {
-                tokenizeRange(
-                    cf: cfString, range: CFRange(location: pStart, length: pLen), baseOffset: pStart,
-                    reusable: &reusableTokenizer)
+        if nonASCIICount == 0 {
+            return units.withUnsafeBufferPointer { uBuf in
+                preparePureASCIIParagraph(
+                    styled: styled, range: range, runSlice: runSlice, allRuns: allRuns, units: uBuf, fonts: fonts)
             }
+        }
 
+        let primaryOpps = tokenizeRange(
+            cf: cfString, range: CFRange(location: pStart, length: pLen), baseOffset: pStart,
+            reusable: &reusableTokenizer)
+
+        var measurer = ParagraphMeasurer(
+            units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice, tables: fonts.tables)
+        measurer.measure(hasBiDi: hasBiDiUnits)
+        let unitW = measurer.widths
+        let unitMetrics = measurer.metrics
+
+        var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
         var segs: [PreparedSegment] = []
         segs.reserveCapacity(primaryOpps.count + 4)
-        var extras: [LineFontMetrics] = []
-        var extraMap: [LineFontMetrics: UInt16] = [:]
-
-        @inline(__always)
-        func packFlags(metrics m: LineFontMetrics, isPrimary: Bool, isHard: Bool, hasTrail: Bool) -> UInt16 {
-            let mIdx: UInt16
-            if m.isZero {
-                mIdx = 0
-            } else if m == defaultMetrics {
-                mIdx = 1
-            } else if let existing = extraMap[m] {
-                mIdx = existing
-            } else {
-                extras.append(m)
-                let idx = UInt16(extras.count + 1)
-                extraMap[m] = idx
-                mIdx = idx
-            }
-            var v = mIdx & 0x1FFF
-            if isPrimary { v |= 0x2000 }
-            if isHard { v |= 0x4000 }
-            if hasTrail { v |= 0x8000 }
-            return v
-        }
-
-        // Fast path 1: 100% pure ASCII paragraphs use the per-font width/kern table directly.
-        if pureASCII {
-            var spanIdx = 0
-            units.withUnsafeBufferPointer { uBuf in
-                emitSegments(units: units, startOffset: 0, primaryOpps: primaryOpps, out: &segs) {
-                    segStart, segEnd, isPrimary, isHard in
-                    var visEnd = segEnd
-                    while visEnd > segStart && (uBuf[visEnd - 1] == 0x20 || uBuf[visEnd - 1] == 0x0A) {
-                        visEnd -= 1
-                    }
-                    var tot: Double = 0
-                    var vis: Double = 0
-                    var m = LineFontMetrics.zero
-                    for i in segStart..<segEnd {
-                        let globalI = pStart + i
-                        while spanIdx + 1 < runCount, globalI >= allRuns[runSlice.lowerBound + spanIdx].range.upperBound {
-                            spanIdx += 1
-                        }
-                        let run = allRuns[runSlice.lowerBound + spanIdx]
-                        let tbl = fontTableCache[runTableIndices[spanIdx]].table
-                        m.formMax(tbl.baseMetrics)
-                        let u = Int(uBuf[i])
-                        if u == 0x0A { continue }
-                        var w = Double(tbl.asciiWidths[u])
-                        if tbl.hasASCIIKerning, globalI + 1 < run.range.upperBound, i + 1 < pLen {
-                            let nu = Int(uBuf[i + 1])
-                            if nu != 0x0A && nu < 128 { w += Double(tbl.asciiKern[u * 128 + nu]) }
-                        }
-                        tot += w
+        units.withUnsafeBufferPointer { uBuf in
+            emitSegments(
+                units: uBuf, isASCIIOnly: false, primaryOpps: primaryOpps, metrics: &segmentMetrics, out: &segs
+            ) { segStart, segEnd, isHard in
+                let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
+                var tot: Double = 0
+                var vis: Double = 0
+                var m = LineFontMetrics.zero
+                for i in segStart..<segEnd {
+                    m.formMax(unitMetrics[i])
+                    if !TextLayoutEngine.endsLine(units[i]) {
+                        tot += Double(unitW[i])
                         if i < visEnd { vis = tot }
                     }
-                    return PreparedSegment(
-                        end: UInt32(segEnd), totalWidth: Float(tot), visibleWidth: Float(vis),
-                        metricsAndFlags: packFlags(
-                            metrics: m, isPrimary: isPrimary, isHard: isHard, hasTrail: visEnd < segEnd && !isHard))
                 }
+                let hasBreakSpace =
+                    visEnd < segEnd && !isHard && FontWidthTable.isBreakableWhitespace(units[visEnd])
+                return SegmentWidth(total: tot, visible: vis, metrics: m, hasTrailingSpace: hasBreakSpace)
             }
-            return Paragraph(
-                styled: styled, range: range, runSlice: runSlice, isRTL: false,
-                defaultMetrics: defaultMetrics, extraMetrics: extras, segments: segs,
-                usesCoreText: false, isPureASCII: true,
-                hasInlineDecorations: hasInlineDec, hasBiDiUnits: false)
-        }
-
-        // Path 2: Any paragraph containing non-ASCII or BiDi (including sparse BOM + 1 MB ASCII).
-        // Shape in bounded 2 KB windows (using FontWidthTable for pure-ASCII chunks and CTLine for
-        // non-ASCII chunks), extract compact PreparedSegments for 0.01 ms resize, then discard unit arrays.
-        var unitW = [Float](repeating: 0, count: pLen)
-        var unitMetrics = [LineFontMetrics](repeating: .zero, count: pLen)
-        var chunkDir: CTWritingDirection? =
-            hasBiDiUnits
-            ? (TextLayoutEngine.bidiParagraphIsRTL(nsString, startingAt: pStart) ? .rightToLeft : .leftToRight)
-            : nil
-        var s = 0
-        var asciiRunIdx = 0
-        while s < pLen {
-            var e = min(pLen, s + 2_048)
-            for k in s..<e where TextLayoutEngine.endsLine(units[k]) {
-                e = k + 1
-                break
-            }
-            let lo = (s > 0 && !TextLayoutEngine.endsLine(units[s - 1])) ? max(0, s - 64) : s
-            var hi = min(pLen, e + 64)
-            for k in e..<hi where TextLayoutEngine.endsLine(units[k]) {
-                hi = k
-                break
-            }
-            var chunkPureASCII = !hasBiDiUnits
-            if chunkPureASCII {
-                for k in lo..<hi {
-                    let u = units[k]
-                    if u >= 0x80 || (u < 0x20 && u != 0x0A) || u == 0x7F {
-                        chunkPureASCII = false
-                        break
-                    }
-                }
-            }
-            if chunkPureASCII {
-                for u in s..<e {
-                    let globalU = pStart + u
-                    while asciiRunIdx + 1 < runCount,
-                        globalU >= allRuns[runSlice.lowerBound + asciiRunIdx].range.upperBound
-                    {
-                        asciiRunIdx += 1
-                    }
-                    let run = allRuns[runSlice.lowerBound + asciiRunIdx]
-                    let tbl = fontTableCache[runTableIndices[asciiRunIdx]].table
-                    unitMetrics[u] = tbl.baseMetrics
-                    let cu = Int(units[u])
-                    if cu == 0x0A { continue }
-                    var w = tbl.asciiWidths[cu]
-                    if tbl.hasASCIIKerning, globalU + 1 < run.range.upperBound, u + 1 < pLen {
-                        let nu = Int(units[u + 1])
-                        if nu != 0x0A && nu < 128 { w += tbl.asciiKern[cu * 128 + nu] }
-                    }
-                    unitW[u] = w
-                }
-                s = e
-                continue
-            }
-            let subAttr = StyledText.attributedSlice(
-                of: nsString, range: (pStart + lo)..<(pStart + hi), runs: allRuns,
-                baseWritingDirection: chunkDir)
-            let line = CTLineCreateWithAttributedString(subAttr)
-            for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
-                let gc = CTRunGetGlyphCount(run)
-                guard gc > 0 else { continue }
-                var pos = [CGPoint](repeating: .zero, count: gc)
-                var idx = [CFIndex](repeating: 0, count: gc)
-                CTRunGetPositions(run, CFRange(), &pos)
-                CTRunGetStringIndices(run, CFRange(), &idx)
-                var ra: CGFloat = 0
-                var rd: CGFloat = 0
-                var rl: CGFloat = 0
-                let rw = CTRunGetTypographicBounds(run, CFRange(), &ra, &rd, &rl)
-                let rm = LineFontMetrics(ascent: Float(ra), descent: Float(rd), leading: Float(rl))
-                let runRight = Double(pos[0].x) + rw
-                let isRTLRun = CTRunGetStatus(run).contains(.rightToLeft)
-                for m in 0..<gc {
-                    var u = lo + idx[m]
-                    let w = (m + 1 < gc) ? Double(pos[m + 1].x - pos[m].x) : (runRight - Double(pos[m].x))
-                    if isRTLRun && w < 0 && m > 0 && idx[m - 1] > idx[m] {
-                        u = lo + idx[m - 1]
-                    }
-                    guard u >= s && u < e else { continue }
-                    unitW[u] += Float(w)
-                    unitMetrics[u].formMax(rm)
-                }
-            }
-            var rIdx = runSlice.lowerBound
-            for u in s..<e where unitMetrics[u].isZero && units[u] != 0x2060
-                && TextLayoutEngine.startsCluster(nsString, at: pStart + u)
-            {
-                let gU = pStart + u
-                while rIdx + 1 < runSlice.upperBound, gU >= allRuns[rIdx].range.upperBound { rIdx += 1 }
-                unitMetrics[u] = fontTableCache[runTableIndices[rIdx - runSlice.lowerBound]].table.baseMetrics
-            }
-            if hasBiDiUnits && e < pLen && e > s && TextLayoutEngine.isBiDiParagraphSeparator(units[e - 1]) {
-                chunkDir =
-                    TextLayoutEngine.bidiParagraphIsRTL(nsString, startingAt: pStart + e)
-                    ? .rightToLeft : .leftToRight
-            }
-            s = e
-        }
-
-        emitSegments(units: units, startOffset: 0, primaryOpps: primaryOpps, out: &segs) {
-            segStart, segEnd, isPrimary, isHard in
-            let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
-            var tot: Double = 0
-            var vis: Double = 0
-            var m = LineFontMetrics.zero
-            for i in segStart..<segEnd {
-                m.formMax(unitMetrics[i])
-                if !TextLayoutEngine.endsLine(units[i]) {
-                    tot += Double(unitW[i])
-                    if i < visEnd { vis = tot }
-                }
-            }
-            let hasBreakSpace =
-                visEnd < segEnd && !isHard && FontWidthTable.isBreakableWhitespace(units[visEnd])
-            return PreparedSegment(
-                end: UInt32(segEnd), totalWidth: Float(tot), visibleWidth: Float(vis),
-                metricsAndFlags: packFlags(metrics: m, isPrimary: isPrimary, isHard: isHard, hasTrail: hasBreakSpace))
         }
 
         return Paragraph(
             styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
-            defaultMetrics: defaultMetrics, extraMetrics: extras, segments: segs,
+            defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras, segments: segs,
             usesCoreText: false, isPureASCII: false,
-            hasInlineDecorations: hasInlineDec, hasBiDiUnits: hasBiDiUnits)
+            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
     }
 
     // MARK: - Tokenizer & Segment Emission
@@ -1010,7 +649,11 @@ public final class PreparedText: Sendable {
 
     // Pure-Swift UAX #14 ASCII line-break tokenizer matching Apple's ICU/CFStringTokenizer.
     public static func fastASCIITokenize(_ units: [UInt16]) -> [Int] {
-        let n = units.count
+        units.withUnsafeBufferPointer { fastASCIITokenizeBuffer($0) }
+    }
+
+    private static func fastASCIITokenizeBuffer<Unit: UnsignedInteger>(_ uBuf: UnsafeBufferPointer<Unit>) -> [Int] {
+        let n = uBuf.count
         guard n > 0 else { return [] }
         var out: [Int] = []
         out.reserveCapacity(max(8, n / 5))
@@ -1018,107 +661,105 @@ public final class PreparedText: Sendable {
         var inNumeric = false
         var numClosed = false
 
-        units.withUnsafeBufferPointer { uBuf in
-            asciiLBClass.withUnsafeBufferPointer { cBuf in
-                var i = 0
-                while i < n {
-                    let c = cBuf[Int(uBuf[i])]
-                    if c == 0 {
-                        out.append(i + 1)
-                        nonSPBefore = 255
-                        inNumeric = false
-                        numClosed = false
-                        i += 1
-                        continue
-                    }
-                    let prevNonSP = nonSPBefore
-                    let prevInNum = inNumeric
-                    if c != 1 {
-                        nonSPBefore = c
-                        if c == 13 {
-                            inNumeric = true
-                            numClosed = false
-                        } else if (c == 7 || c == 8) && prevInNum {
-                            inNumeric = true
-                            numClosed = false
-                        } else if (c == 3 || c == 4) && prevInNum {
-                            inNumeric = false
-                            numClosed = true
-                        } else {
-                            inNumeric = false
-                            numClosed = false
-                        }
-                    } else {
-                        inNumeric = false
-                        numClosed = false
-                    }
-
-                    let nextIdx = i + 1
-                    if nextIdx >= n {
-                        out.append(n)
-                        break
-                    }
-                    let nc = cBuf[Int(uBuf[nextIdx])]
-                    if nc == 0 || nc == 1 {
-                        i += 1
-                        continue
-                    }
-
-                    var allow = false
-                    if c == 1 {
-                        if prevNonSP == 2 {
-                            allow = false
-                        } else if nc == 3 || nc == 4 || nc == 6 || nc == 7 {
-                            allow = false
-                        } else if nc == 8 {
-                            allow = nextIdx + 1 < n && cBuf[Int(uBuf[nextIdx + 1])] == 13
-                        } else {
-                            allow = true
-                        }
-                    } else {
-                        switch c {
-                        case 6, 10:
-                            allow = nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2
-                        case 7:
-                            allow =
-                                (prevInNum && (nc == 13 || nc == 11 || nc == 12))
-                                ? false
-                                : (nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2)
-                        case 4:
-                            allow =
-                                (numClosed && (nc == 11 || nc == 12))
-                                ? false
-                                : (nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2)
-                        case 3:
-                            allow = (numClosed && (nc == 11 || nc == 12)) ? false : (nc == 11 || nc == 12 || nc == 2)
-                        case 8:
-                            allow = (prevInNum && (nc == 11 || nc == 12)) ? false : (nc == 11 || nc == 12 || nc == 2)
-                        case 9:
-                            if nc == 11 || nc == 12 || nc == 2 {
-                                allow = true
-                            } else if nc == 14 {
-                                allow = i > 0 && cBuf[Int(uBuf[i - 1])] != 1 && cBuf[Int(uBuf[i - 1])] != 0
-                            }
-                        case 11, 12:
-                            if nc == 11 || nc == 12 {
-                                allow = true
-                            } else if nc == 2 {
-                                let afterOP = nextIdx + 1 < n ? cBuf[Int(uBuf[nextIdx + 1])] : 255
-                                if afterOP == 13 {
-                                    allow = false
-                                } else if afterOP == 8 && nextIdx + 2 < n && cBuf[Int(uBuf[nextIdx + 2])] == 13 {
-                                    allow = false
-                                } else {
-                                    allow = true
-                                }
-                            }
-                        default:
-                            allow = false
-                        }
-                    }
-                    if allow { out.append(nextIdx) }
+        asciiLBClass.withUnsafeBufferPointer { cBuf in
+            var i = 0
+            while i < n {
+                let c = cBuf[Int(uBuf[i])]
+                if c == 0 {
+                    out.append(i + 1)
+                    nonSPBefore = 255
+                    inNumeric = false
+                    numClosed = false
                     i += 1
+                    continue
                 }
+                let prevNonSP = nonSPBefore
+                let prevInNum = inNumeric
+                if c != 1 {
+                    nonSPBefore = c
+                    if c == 13 {
+                        inNumeric = true
+                        numClosed = false
+                    } else if (c == 7 || c == 8) && prevInNum {
+                        inNumeric = true
+                        numClosed = false
+                    } else if (c == 3 || c == 4) && prevInNum {
+                        inNumeric = false
+                        numClosed = true
+                    } else {
+                        inNumeric = false
+                        numClosed = false
+                    }
+                } else {
+                    inNumeric = false
+                    numClosed = false
+                }
+
+                let nextIdx = i + 1
+                if nextIdx >= n {
+                    out.append(n)
+                    break
+                }
+                let nc = cBuf[Int(uBuf[nextIdx])]
+                if nc == 0 || nc == 1 {
+                    i += 1
+                    continue
+                }
+
+                var allow = false
+                if c == 1 {
+                    if prevNonSP == 2 {
+                        allow = false
+                    } else if nc == 3 || nc == 4 || nc == 6 || nc == 7 {
+                        allow = false
+                    } else if nc == 8 {
+                        allow = nextIdx + 1 < n && cBuf[Int(uBuf[nextIdx + 1])] == 13
+                    } else {
+                        allow = true
+                    }
+                } else {
+                    switch c {
+                    case 6, 10:
+                        allow = nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2
+                    case 7:
+                        allow =
+                            (prevInNum && (nc == 13 || nc == 11 || nc == 12))
+                            ? false
+                            : (nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2)
+                    case 4:
+                        allow =
+                            (numClosed && (nc == 11 || nc == 12))
+                            ? false
+                            : (nc == 14 || nc == 13 || nc == 11 || nc == 12 || nc == 2)
+                    case 3:
+                        allow = (numClosed && (nc == 11 || nc == 12)) ? false : (nc == 11 || nc == 12 || nc == 2)
+                    case 8:
+                        allow = (prevInNum && (nc == 11 || nc == 12)) ? false : (nc == 11 || nc == 12 || nc == 2)
+                    case 9:
+                        if nc == 11 || nc == 12 || nc == 2 {
+                            allow = true
+                        } else if nc == 14 {
+                            allow = i > 0 && cBuf[Int(uBuf[i - 1])] != 1 && cBuf[Int(uBuf[i - 1])] != 0
+                        }
+                    case 11, 12:
+                        if nc == 11 || nc == 12 {
+                            allow = true
+                        } else if nc == 2 {
+                            let afterOP = nextIdx + 1 < n ? cBuf[Int(uBuf[nextIdx + 1])] : 255
+                            if afterOP == 13 {
+                                allow = false
+                            } else if afterOP == 8 && nextIdx + 2 < n && cBuf[Int(uBuf[nextIdx + 2])] == 13 {
+                                allow = false
+                            } else {
+                                allow = true
+                            }
+                        }
+                    default:
+                        allow = false
+                    }
+                }
+                if allow { out.append(nextIdx) }
+                i += 1
             }
         }
         return out
@@ -1128,8 +769,9 @@ public final class PreparedText: Sendable {
         cf: CFString, range: CFRange, baseOffset: Int, reusable: inout CFStringTokenizer?
     ) -> [Int] {
         let tok: CFStringTokenizer
-        if let existing = reusable {
+        if let existing = reusable ?? tokenizers.checkOut() {
             CFStringTokenizerSetString(existing, cf, range)
+            reusable = existing
             tok = existing
         } else if let created = CFStringTokenizerCreate(nil, cf, range, kCFStringTokenizerUnitLineBreak, nil) {
             reusable = created
@@ -1149,32 +791,111 @@ public final class PreparedText: Sendable {
         return out
     }
 
-    private static func emitSegments(
-        units: [UInt16],
-        startOffset: Int,
+    // Creating a line-break tokenizer sets up NL/ICU state, reads locale preferences and logs: ~0.5 ms on an
+    // iPhone 14, which every prepared text with non-ASCII paragraphs would otherwise pay.
+    private final class TokenizerPool: Sendable {
+        // A checked-out tokenizer is used by one thread at a time.
+        private struct Idle: @unchecked Sendable { let tokenizer: CFStringTokenizer }
+        private let idle = Mutex<[Idle]>([])
+
+        func checkOut() -> CFStringTokenizer? {
+            idle.withLock { $0.popLast() }?.tokenizer
+        }
+
+        func checkIn(_ tokenizer: CFStringTokenizer) {
+            // Drop the text so a pooled tokenizer does not keep a large string alive.
+            CFStringTokenizerSetString(tokenizer, "" as CFString, CFRange(location: 0, length: 0))
+            let entry = Idle(tokenizer: tokenizer)
+            idle.withLock { if $0.count < 8 { $0.append(entry) } }
+        }
+    }
+
+    private static let tokenizers = TokenizerPool()
+
+    private struct SegmentWidth {
+        var total: Double
+        var visible: Double
+        var metrics: LineFontMetrics
+        var hasTrailingSpace: Bool
+    }
+
+    // A segment's metrics index: 0 = zero, 1 = the paragraph default, 2+ = `extras[index - 2]`.
+    private struct SegmentMetrics {
+        let defaultMetrics: LineFontMetrics
+        private(set) var extras: [LineFontMetrics] = []
+        private var indices: [LineFontMetrics: UInt16] = [:]
+
+        init(defaultMetrics: LineFontMetrics) { self.defaultMetrics = defaultMetrics }
+
+        mutating func index(of metrics: LineFontMetrics) -> UInt16 {
+            if metrics.isZero { return 0 }
+            if metrics == defaultMetrics { return 1 }
+            if let existing = indices[metrics] { return existing }
+            extras.append(metrics)
+            let index = UInt16(extras.count + 1)
+            indices[metrics] = index
+            return index
+        }
+    }
+
+    private static func emitSegments<Unit: UnsignedInteger>(
+        units: UnsafeBufferPointer<Unit>,
+        isASCIIOnly: Bool,
         primaryOpps: [Int],
+        metrics: inout SegmentMetrics,
         out: inout [PreparedSegment],
-        build: (_ start: Int, _ end: Int, _ isPrimary: Bool, _ isHardBreak: Bool) -> PreparedSegment
+        measure: (_ start: Int, _ end: Int, _ isHardBreak: Bool) -> SegmentWidth
     ) {
-        var prev = startOffset
+        func build(_ start: Int, _ end: Int, _ isPrimary: Bool, _ isHard: Bool) -> PreparedSegment {
+            let width = measure(start, end, isHard)
+            var flags = metrics.index(of: width.metrics) & 0x1FFF
+            if isPrimary { flags |= 0x2000 }
+            if isHard { flags |= 0x4000 }
+            if width.hasTrailingSpace { flags |= 0x8000 }
+            return PreparedSegment(
+                end: UInt32(end), totalWidth: Float(width.total), visibleWidth: Float(width.visible),
+                metricsAndFlags: flags)
+        }
+
+        var prev = 0
         for opp in primaryOpps where opp > prev {
             var segStart = prev
             var i = prev
             while i < opp {
                 let u = units[i]
-                if TextLayoutEngine.endsLine(u) {
-                    let breakEnd = (u == 0x0D && i + 1 < opp && units[i + 1] == 0x0A) ? i + 2 : i + 1
-                    out.append(build(segStart, breakEnd, true, true))
-                    segStart = breakEnd
-                    i = breakEnd
-                } else if FontWidthTable.isBreakableWhitespace(u) {
-                    while i < opp && FontWidthTable.isBreakableWhitespace(units[i]) { i += 1 }
-                    if i < opp && !TextLayoutEngine.endsLine(units[i]) {
-                        out.append(build(segStart, i, false, false))
-                        segStart = i
+                if isASCIIOnly {
+                    if u == 0x0A {
+                        out.append(build(segStart, i + 1, true, true))
+                        segStart = i + 1
+                        i = segStart
+                    } else if u == 0x20 {
+                        while i < opp && units[i] == 0x20 { i += 1 }
+                        if i < opp && units[i] != 0x0A {
+                            out.append(build(segStart, i, false, false))
+                            segStart = i
+                        }
+                    } else {
+                        i += 1
                     }
                 } else {
-                    i += 1
+                    let u16 = UInt16(truncatingIfNeeded: u)
+                    if TextLayoutEngine.endsLine(u16) {
+                        let breakEnd = (u16 == 0x0D && i + 1 < opp && UInt16(truncatingIfNeeded: units[i + 1]) == 0x0A)
+                            ? i + 2 : i + 1
+                        out.append(build(segStart, breakEnd, true, true))
+                        segStart = breakEnd
+                        i = breakEnd
+                    } else if FontWidthTable.isBreakableWhitespace(u16) {
+                        while i < opp && FontWidthTable.isBreakableWhitespace(UInt16(truncatingIfNeeded: units[i])) {
+                            i += 1
+                        }
+                        if i < opp && !TextLayoutEngine.endsLine(UInt16(truncatingIfNeeded: units[i])) {
+                            out.append(build(segStart, i, false, false))
+                            segStart = i
+                        }
+                    } else {
+                        i += 1
+                    }
                 }
             }
             if segStart < opp {
@@ -1186,8 +907,7 @@ public final class PreparedText: Sendable {
 
     // MARK: - Emergency Breaks
 
-    @inline(__always)
-    private static func visibleEnd(in units: [UInt16], from start: Int, to end: Int) -> Int {
+    static func visibleEnd(in units: [UInt16], from start: Int, to end: Int) -> Int {
         var v = end
         while v > start {
             let u = units[v - 1]
@@ -1200,101 +920,6 @@ public final class PreparedText: Sendable {
             }
         }
         return v
-    }
-
-    private static func breakOverwideASCII(
-        para: Paragraph, from start: Int, to end: Int, maxWidth: Double,
-        units: [UInt16], allRuns: [StyledRun]
-    ) -> (end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, hitHardBreak: Bool, fitsWhole: Bool) {
-        let pStart = para.range.lowerBound
-        let pLen = para.range.count
-        let visEnd = visibleEnd(in: units, from: start, to: end)
-        var rIdx = para.runSlice.lowerBound
-        while rIdx + 1 < para.runSlice.upperBound, pStart + start >= allRuns[rIdx].range.upperBound { rIdx += 1 }
-        var curTbl = FontWidthTable.table(for: allRuns[rIdx].font)
-        var tot: Double = 0
-        var vis: Double = 0
-        var m = LineFontMetrics.zero
-        var i = start
-        while i < end {
-            let globalI = pStart + i
-            if globalI >= allRuns[rIdx].range.upperBound, rIdx + 1 < para.runSlice.upperBound {
-                while rIdx + 1 < para.runSlice.upperBound, globalI >= allRuns[rIdx].range.upperBound { rIdx += 1 }
-                curTbl = FontWidthTable.table(for: allRuns[rIdx].font)
-            }
-            let u = Int(units[i])
-            m.formMax(curTbl.baseMetrics)
-            if u == 0x0A { return (i + 1, tot, vis, m, true, i + 1 >= end) }
-            var w = Double(curTbl.asciiWidths[u])
-            if curTbl.hasASCIIKerning && globalI + 1 < allRuns[rIdx].range.upperBound && i + 1 < pLen {
-                let nu = Int(units[i + 1])
-                if nu != 0x0A && nu < 128 { w += Double(curTbl.asciiKern[u * 128 + nu]) }
-            }
-            if tot + w > maxWidth {
-                if i >= visEnd && vis <= maxWidth {
-                    return (end, tot, vis, m, false, false)
-                }
-                if i > start {
-                    if u == 0x20 || u == 0x09 {
-                        var e = i
-                        while e < end && (units[e] == 0x20 || units[e] == 0x09) { e += 1 }
-                        return (e, tot, vis, m, false, false)
-                    }
-                    return (i, tot, vis, m, false, false)
-                }
-                return (i + 1, w, i < visEnd ? w : 0, m, false, false)
-            }
-            tot += w
-            if i < visEnd { vis = tot }
-            i += 1
-        }
-        return (end, tot, vis, m, false, true)
-    }
-
-    private static func ctLineBreak(
-        para: Paragraph, from start: Int, maxWidth: Double, baseDir: CTWritingDirection?,
-        units: [UInt16], ns: NSString, allRuns: [StyledRun]
-    ) -> (end: Int, visW: Double, metrics: LineFontMetrics, hitHardBreak: Bool) {
-        let pStart = para.range.lowerBound
-        let pLen = para.range.count
-        var ctxStart = max(0, start - 64)
-        for k in stride(from: start - 1, through: ctxStart, by: -1) where TextLayoutEngine.endsLine(units[k]) {
-            ctxStart = k + 1
-            break
-        }
-        while ctxStart < start && units[ctxStart] >= 0xDC00 && units[ctxStart] <= 0xDFFF {
-            ctxStart += 1
-        }
-        var windowEnd = min(pLen, start + 2_048)
-        for k in start..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
-            windowEnd = (units[k] == 0x0D && k + 1 < pLen && units[k + 1] == 0x0A) ? k + 2 : k + 1
-            break
-        }
-        if windowEnd < pLen && windowEnd > start && units[windowEnd - 1] >= 0xD800 && units[windowEnd - 1] <= 0xDBFF {
-            windowEnd += 1
-        }
-        let subAttr = StyledText.attributedSlice(
-            of: ns, range: (pStart + ctxStart)..<(pStart + windowEnd), runs: allRuns,
-            baseWritingDirection: baseDir)
-        let typesetter = CTTypesetterCreateWithAttributedString(subAttr)
-        let localStart = start - ctxStart
-        let count = max(1, min(CTTypesetterSuggestLineBreak(typesetter, localStart, maxWidth), windowEnd - start))
-        let ctLine = CTTypesetterCreateLine(typesetter, CFRange(location: localStart, length: count))
-        let visW = max(
-            0,
-            CTLineGetTypographicBounds(ctLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(ctLine))
-        var metrics = LineFontMetrics.zero
-        for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
-            var ra: CGFloat = 0
-            var rd: CGFloat = 0
-            var rl: CGFloat = 0
-            _ = CTRunGetTypographicBounds(run, CFRange(), &ra, &rd, &rl)
-            metrics.formMax(LineFontMetrics(ascent: Float(ra), descent: Float(rd), leading: Float(rl)))
-        }
-        if metrics.isZero { metrics = para.defaultMetrics }
-        let end = start + count
-        let hitHard = end > start && TextLayoutEngine.endsLine(units[end - 1])
-        return (end, visW, metrics, hitHard)
     }
 
     // MARK: - Code Non-ASCII Measurement
@@ -1325,29 +950,22 @@ public final class PreparedText: Sendable {
 
     // MARK: - Helpers
 
-    private static func sameStyledParagraph(_ a: StyledParagraph, _ b: StyledParagraph) -> Bool {
-        a.start == b.start && a.firstLineIndent == b.firstLineIndent && a.headIndent == b.headIndent
-            && a.spacingBefore == b.spacingBefore && a.quoteBars == b.quoteBars && a.isRule == b.isRule
-            && a.taskMarker?.x == b.taskMarker?.x && a.taskMarker?.checked == b.taskMarker?.checked
-    }
-
     private static func sameRuns(
-        _ a: [StyledRun], _ aRange: Range<Int>, _ b: [StyledRun], _ bRange: Range<Int>
+        _ a: [StyledRun], _ aRange: Range<Int>, _ b: [StyledRun], _ bRange: Range<Int>, clippedTo pRange: Range<Int>
     ) -> Bool {
         guard aRange.count == bRange.count else { return false }
-        for (i, j) in zip(aRange, bRange) where a[i] != b[j] { return false }
+        for (i, j) in zip(aRange, bRange) {
+            let x = a[i]
+            let y = b[j]
+            let xLo = max(x.range.lowerBound, pRange.lowerBound)
+            let xHi = min(x.range.upperBound, pRange.upperBound)
+            let yLo = max(y.range.lowerBound, pRange.lowerBound)
+            let yHi = min(y.range.upperBound, pRange.upperBound)
+            guard xLo == yLo, xHi == yHi, x.style == y.style, x.tabInterval == y.tabInterval,
+                x.font.font === y.font.font || CFEqual(x.font.font, y.font.font)
+            else { return false }
+        }
         return true
-    }
-
-    private static func sameTextSlice(_ a: String, _ b: String, utf16Range: Range<Int>) -> Bool {
-        let aUTF16 = a.utf16
-        let bUTF16 = b.utf16
-        guard utf16Range.upperBound <= aUTF16.count, utf16Range.upperBound <= bUTF16.count else { return false }
-        let aLo = aUTF16.index(aUTF16.startIndex, offsetBy: utf16Range.lowerBound)
-        let aHi = aUTF16.index(aLo, offsetBy: utf16Range.count)
-        let bLo = bUTF16.index(bUTF16.startIndex, offsetBy: utf16Range.lowerBound)
-        let bHi = bUTF16.index(bLo, offsetBy: utf16Range.count)
-        return a[aLo..<aHi] == b[bLo..<bHi]
     }
 
     private static func paragraphBytes(_ p: Paragraph) -> Int {

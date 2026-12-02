@@ -112,7 +112,8 @@ public struct TextLayout: Sendable {
                 prepared: prepared, availableWidth: width, size: size, lines: lines,
                 hasComplexBiDi: hasComplexBiDi)
         }
-        return prepared.fit(width: width)
+        let expected = width > 0 ? Int((Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up)) : 0
+        return prepared.fit(width: width, expectedLineCount: min(expected, prepared.length + 1))
     }
 
     public func lines(overlapping minY: CGFloat, _ maxY: CGFloat) -> ArraySlice<TextLine> {

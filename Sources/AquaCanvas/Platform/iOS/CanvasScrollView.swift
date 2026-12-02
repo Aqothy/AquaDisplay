@@ -122,6 +122,7 @@
             wideBlockPool.removeAll()
             for button in accessoryPool { button.removeFromSuperview() }
             accessoryPool.removeAll()
+            BandRasterizer.drainSurfacePool()
         }
 
         private func updatePalette() {
@@ -324,7 +325,7 @@
 
         public func showScrollableRegion(
             itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
-            visible: CGRect, streamed: DrawnBands?
+            visible: CGRect
         ) {
             let scroller = wideBlocks[itemID] ?? wideBlockPool.popLast() ?? makeWideBlockScroller()
             if wideBlocks[itemID] == nil {
@@ -341,7 +342,7 @@
             scroller.show(
                 itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0, region: region, key: key,
                 palette: palette, scale: scale, colorSpace: colorSpace,
-                drawn: localDrawn, visible: localVisible, streamed: streamed)
+                drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
 
         // UIKit's text interaction claims touches only when the hit view is contentView or above it,

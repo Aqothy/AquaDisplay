@@ -57,8 +57,13 @@ public final class FontWidthTable: @unchecked Sendable {
         }
     }
 
+    private struct CacheState {
+        var byPointer: [ObjectIdentifier: FontWidthTable] = [:]
+        var slots: [CacheKey: [Slot]] = [:]
+    }
+
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-    private static let tableCache = Mutex<[CacheKey: [Slot]]>([:])
+    private static let tableCache = Mutex<CacheState>(CacheState())
 
     public let font: CTFont
     public let baseMetrics: LineFontMetrics
@@ -75,22 +80,31 @@ public final class FontWidthTable: @unchecked Sendable {
     }
 
     public static func table(for font: CTFont) -> FontWidthTable {
+        let ptrID = ObjectIdentifier(font)
+        if let hit = tableCache.withLock({ $0.byPointer[ptrID] }) {
+            return hit
+        }
         let name = CTFontCopyPostScriptName(font) as String
         let size = CTFontGetSize(font)
         let traits = CTFontGetSymbolicTraits(font).rawValue
         let key = CacheKey(name: name, sizeBits: Double(size).bitPattern, traits: traits)
-        let slot = tableCache.withLock { entries in
-            if let slot = entries[key]?.first(where: { CFEqual($0.font, font) }) { return slot }
+        let slot = tableCache.withLock { state -> Slot in
+            if let existing = state.slots[key]?.first(where: { CFEqual($0.font, font) }) { return existing }
             let slot = Slot(font: font)
-            entries[key, default: []].append(slot)
+            state.slots[key, default: []].append(slot)
             return slot
         }
-        return slot.table.withLock { table in
-            if let table { return table }
+        let table = slot.table.withLock { cached in
+            if let cached { return cached }
             let built = FontWidthTable(font: font)
-            table = built
+            cached = built
             return built
         }
+        // Slot.font is retained for process lifetime, so ObjectIdentifier(slot.font) never suffers ABA reuse.
+        if slot.font === font {
+            tableCache.withLock { $0.byPointer[ptrID] = table }
+        }
+        return table
     }
 
     private init(font: CTFont) {
@@ -159,11 +173,15 @@ public final class FontWidthTable: @unchecked Sendable {
             for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
                 let gc = CTRunGetGlyphCount(run)
                 guard gc > 0 else { continue }
-                var ra = [CGSize](repeating: .zero, count: gc)
-                var ridx = [CFIndex](repeating: 0, count: gc)
-                CTRunGetAdvances(run, CFRange(), &ra)
-                CTRunGetStringIndices(run, CFRange(), &ridx)
-                for m in 0..<gc { unitAdv[ridx[m]] += Double(ra[m].width) }
+                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run) {
+                    for m in 0..<gc { unitAdv[idxPtr[m]] += Double(advPtr[m].width) }
+                } else {
+                    var ra = [CGSize](repeating: .zero, count: gc)
+                    var ridx = [CFIndex](repeating: 0, count: gc)
+                    CTRunGetAdvances(run, CFRange(), &ra)
+                    CTRunGetStringIndices(run, CFRange(), &ridx)
+                    for m in 0..<gc { unitAdv[ridx[m]] += Double(ra[m].width) }
+                }
             }
             var off = 0
             for ri in rowStart..<rowEnd {

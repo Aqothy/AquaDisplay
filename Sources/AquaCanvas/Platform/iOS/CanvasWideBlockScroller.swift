@@ -3,13 +3,8 @@
 
     public final class CanvasWideBlockScroller: UIScrollView, UIScrollViewDelegate {
         private let body = UIView()
-        private let itemLayer = CanvasItemLayer()
+        private let tiles = ScrollableRegionTiles()
         public private(set) var itemID: String?
-        private var lastDrawnY: CGRect = .null
-        private var lastVisibleY: CGRect = .null
-        private var lastContentWidth: CGFloat = 0
-        private var lastHorizontalDrawnX: CGFloat = .nan
-        private var lastHorizontalDrawnSpan: ClosedRange<CGFloat>?
         var onHorizontalScroll: (() -> Void)?
         var onReaderScroll: ((CanvasWideBlockScroller) -> Void)?
         private var isSettingOffset = false
@@ -24,7 +19,7 @@
             scrollsToTop = false
             backgroundColor = .clear
             body.isUserInteractionEnabled = false
-            body.layer.addSublayer(itemLayer)
+            body.layer.addSublayer(tiles.layer)
             addSubview(body)
         }
 
@@ -51,7 +46,7 @@
         }
 
         public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            updateHorizontalTilesIfNeeded()
+            tiles.scrolled(to: visibleColumns)
             if !isSettingOffset {
                 onHorizontalScroll?()
                 onReaderScroll?(self)
@@ -69,7 +64,7 @@
         func show(
             itemID: String, offset: CGFloat, region: CanvasScrollableRegion, key: LayoutKey,
             palette: TextPalette, scale: CGFloat, colorSpace: CGColorSpace, drawn: CGRect,
-            visible: CGRect, streamed: DrawnBands?
+            visible: CGRect, frameDraws: FrameBandDraws? = nil
         ) {
             let isNewItem = self.itemID != itemID
             self.itemID = itemID
@@ -80,68 +75,26 @@
                 body.frame = CGRect(origin: .zero, size: targetSize)
             }
             if isNewItem { scroll(toX: offset) }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let layerFrame = CGRect(x: 0, y: 0, width: region.contentWidth, height: height)
-            if itemLayer.frame != layerFrame { itemLayer.frame = layerFrame }
-            itemLayer.show(
-                itemID: itemID, entry: PreparedEntry(itemID: itemID, key: key, content: region.content),
-                palette: palette, drawsScrollableRegion: true, scale: scale, colorSpace: colorSpace, drawn: streamed)
-            lastDrawnY = drawn
-            lastVisibleY = visible
-            lastContentWidth = region.contentWidth
-            updateTiles()
-            CATransaction.commit()
+            tiles.show(
+                itemID: itemID, region: region, key: key, palette: palette, scale: scale, colorSpace: colorSpace,
+                drawn: drawn, visible: visible, columns: visibleColumns, frameDraws: frameDraws)
         }
 
-        private func updateHorizontalTilesIfNeeded() {
-            guard lastContentWidth > 0, !lastDrawnY.isNull else { return }
-            let visMinX = max(0, contentOffset.x)
-            let visMaxX = visMinX + bounds.width
-            let needsUpdate: Bool
-            if let span = lastHorizontalDrawnSpan {
-                needsUpdate =
-                    visMinX < span.lowerBound || visMaxX > span.upperBound
-                    || abs(visMinX - lastHorizontalDrawnX) > CanvasItemLayer.bandWidth / 4
-            } else {
-                needsUpdate = true
-            }
-            guard needsUpdate else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            updateTiles()
-            CATransaction.commit()
-        }
-
-        private func updateTiles() {
-            let visMinX = max(0, contentOffset.x)
-            let visWidth = max(bounds.width, frame.width)
-            let overscan = CanvasItemLayer.bandWidth
-            let drawMinX = max(0, visMinX - overscan)
-            let drawMaxX = min(lastContentWidth, visMinX + visWidth + overscan)
-            let drawWidth = max(0, drawMaxX - drawMinX)
-            lastHorizontalDrawnX = visMinX
-            lastHorizontalDrawnSpan = drawMinX...drawMaxX
-            let drawRect = CGRect(x: drawMinX, y: lastDrawnY.minY, width: drawWidth, height: lastDrawnY.height)
-            let visibleRect =
-                lastVisibleY.isNull
-                ? .null
-                : CGRect(x: visMinX, y: lastVisibleY.minY, width: visWidth, height: lastVisibleY.height)
-            itemLayer.drawBands(in: drawRect, visible: visibleRect)
-            let releaseMarginY = lastVisibleY.isNull ? 512 : max(512, lastVisibleY.height)
-            itemLayer.releaseBands(outside: drawRect.insetBy(dx: -CanvasItemLayer.bandWidth, dy: -releaseMarginY))
+        private var visibleColumns: ClosedRange<CGFloat> {
+            let minX = max(0, contentOffset.x)
+            return minX...(minX + max(bounds.width, frame.width))
         }
 
         func showSelection(_ range: Range<Int>?, color: CGColor) {
-            itemLayer.showSelection(range, color: color)
+            tiles.layer.showSelection(range, color: color)
         }
 
         func releaseOffscreenBands(keeping visible: CGRect) {
-            let visMinX = max(0, contentOffset.x)
-            itemLayer.releaseBands(
-                outside: CGRect(x: visMinX, y: visible.minY, width: max(bounds.width, frame.width), height: visible.height))
-            lastHorizontalDrawnX = .nan
-            lastHorizontalDrawnSpan = nil
+            let columns = visibleColumns
+            tiles.releaseOffscreen(
+                keeping: CGRect(
+                    x: columns.lowerBound, y: visible.minY, width: columns.upperBound - columns.lowerBound,
+                    height: visible.height))
         }
 
         public var scrollX: CGFloat { contentOffset.x }
@@ -150,13 +103,8 @@
             itemID = nil
             onReaderScroll = nil
             onHorizontalScroll = nil
-            lastDrawnY = .null
-            lastVisibleY = .null
-            lastContentWidth = 0
-            lastHorizontalDrawnX = .nan
-            lastHorizontalDrawnSpan = nil
             setContentOffset(.zero, animated: false)
-            itemLayer.resetForReuse()
+            tiles.reset()
         }
     }
 #endif

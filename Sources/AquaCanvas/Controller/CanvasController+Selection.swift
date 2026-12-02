@@ -6,6 +6,9 @@ extension CanvasController {
         guard newSelection != selection else { return }
         let hadSelection = selection != nil
         selection = newSelection
+        if configuration.scrollBehavior.pinsToEnd, let newSelection, !newSelection.isEmpty {
+            follow.note(.awayFromEnd)
+        }
         host?.setNeedsSelectionDisplay()
         if hadSelection != (selection != nil) {
             syncBackfillPause()
@@ -17,21 +20,21 @@ extension CanvasController {
     ) -> TextPosition? {
         let y = min(max(0, point.y), layout.totalHeight - 1)
         guard let index = layout.index(at: y) else { return nil }
-        if isItemSelectable(items[index]),
+        if layout.isSelectable(at: index),
             let position = position(inItemAt: index, point: point, columnX: columnX, scrollX: scrollX)
         {
             return position
         }
         var above = index - 1
         while above >= 0 {
-            if isItemSelectable(items[above]), let length = selectableLength(ofItemAt: above) {
+            if layout.isSelectable(at: above), let length = selectableLength(ofItemAt: above) {
                 return TextPosition(itemID: items[above].id, offset: length)
             }
             above -= 1
         }
         var below = index + 1
         while below < items.count {
-            if isItemSelectable(items[below]) { return TextPosition(itemID: items[below].id, offset: 0) }
+            if layout.isSelectable(at: below) { return TextPosition(itemID: items[below].id, offset: 0) }
             below += 1
         }
         return nil
@@ -70,7 +73,7 @@ extension CanvasController {
         atDocumentPoint point: CGPoint, columnX: CGFloat, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
         guard point.y >= 0, point.y < layout.totalHeight, let index = layout.index(at: point.y),
-            isItemSelectable(items[index]), let entry = preparedItems[items[index].id],
+            layout.isSelectable(at: index), let entry = preparedItems[items[index].id],
             let selectable = entry.content as? any SelectablePreparedItem,
             let local = strictLocalPoint(for: point, inItemAt: index, entry: entry, columnX: columnX, scrollX: scrollX),
             let offset = selectable.strictTextOffset(at: local)
@@ -113,7 +116,7 @@ extension CanvasController {
     }
 
     public func selectedRange(inItemAt index: Int) -> Range<Int>? {
-        guard selection != nil, isItemSelectable(items[index]), let ends = orderedSelection(),
+        guard selection != nil, layout.isSelectable(at: index), let ends = orderedSelection(),
             index >= ends.start.index, index <= ends.end.index
         else { return nil }
         let from = index == ends.start.index ? ends.start.offset : 0
@@ -163,32 +166,50 @@ extension CanvasController {
         var result = ""
         var hasPart = false
         for index in first...last {
+            guard layout.isSelectable(at: index) else { continue }
             let item = items[index]
-            guard isItemSelectable(item) else { continue }
-            let text: String
-            let from: Int
-            let to: Int
+            let isExpandableRendered: Bool
+            let itemText: String
             if let expandable = item as? any ExpandableCanvasItem,
                 let rendered = expandable.renderedSelectableText(style: style)
             {
-                text = rendered
-                let renderedCount = text.utf16.count
-                let sourceCount = (item as? any SelectableCanvasItem)?.selectableUTF16Length(style: style) ?? renderedCount
-                from = index == first ? min(start.offset, renderedCount) : 0
-                to = index == last ? (end.offset >= sourceCount ? renderedCount : min(end.offset, renderedCount)) : renderedCount
+                isExpandableRendered = true
+                itemText = rendered
+            } else if let text = selectableText(ofItemAt: index) {
+                isExpandableRendered = false
+                itemText = text
             } else {
-                guard let itemText = selectableText(ofItemAt: index) else { continue }
-                text = itemText
-                let count = text.utf16.count
-                from = index == first ? min(start.offset, count) : 0
-                to = index == last ? min(end.offset, count) : count
+                continue
+            }
+            if index > first && index < last {
+                if hasPart { result += "\n" }
+                result += itemText
+                hasPart = true
+                continue
+            }
+            let count = itemText.utf16.count
+            let from = index == first ? min(start.offset, count) : 0
+            let to: Int
+            if index == last {
+                if isExpandableRendered {
+                    let sourceCount = (item as? any SelectableCanvasItem)?.selectableUTF16Length(style: style) ?? count
+                    to = end.offset >= sourceCount ? count : min(end.offset, count)
+                } else {
+                    to = min(end.offset, count)
+                }
+            } else {
+                to = count
             }
             guard from <= to else { continue }
-            let utf16 = text.utf16
-            let lower = utf16.index(utf16.startIndex, offsetBy: from)
-            let upper = utf16.index(utf16.startIndex, offsetBy: to)
             if hasPart { result += "\n" }
-            result += text[lower..<upper]
+            if from == 0 && to == count {
+                result += itemText
+            } else {
+                let utf16 = itemText.utf16
+                let lower = utf16.index(utf16.startIndex, offsetBy: from)
+                let upper = utf16.index(utf16.startIndex, offsetBy: to)
+                result += itemText[lower..<upper]
+            }
             hasPart = true
         }
         return result
@@ -197,13 +218,21 @@ extension CanvasController {
     // MARK: Positions as one text
 
     public var firstTextPosition: TextPosition? {
-        items.firstIndex(where: isItemSelectable).map { TextPosition(itemID: items[$0].id, offset: 0) }
+        for index in 0..<layout.count where layout.isSelectable(at: index) {
+            return TextPosition(itemID: layout.id(at: index), offset: 0)
+        }
+        return nil
     }
 
     public var lastTextPosition: TextPosition? {
-        guard let index = items.lastIndex(where: isItemSelectable), let length = selectableLength(ofItemAt: index)
-        else { return nil }
-        return TextPosition(itemID: items[index].id, offset: length)
+        var index = layout.count - 1
+        while index >= 0 {
+            if layout.isSelectable(at: index), let length = selectableLength(ofItemAt: index) {
+                return TextPosition(itemID: layout.id(at: index), offset: length)
+            }
+            index -= 1
+        }
+        return nil
     }
 
     public func position(from position: TextPosition, offset: Int) -> TextPosition? {
@@ -213,13 +242,15 @@ extension CanvasController {
         while true {
             guard let length = selectableLength(ofItemAt: index) else { return nil }
             if offset < 0 {
-                guard let previous = items[..<index].lastIndex(where: isItemSelectable),
-                    let previousLength = selectableLength(ofItemAt: previous)
-                else { return nil }
+                var previous = index - 1
+                while previous >= 0 && !layout.isSelectable(at: previous) { previous -= 1 }
+                guard previous >= 0, let previousLength = selectableLength(ofItemAt: previous) else { return nil }
                 offset += previousLength + 1
                 index = previous
             } else if offset > length {
-                guard let next = items[(index + 1)...].firstIndex(where: isItemSelectable) else { return nil }
+                var next = index + 1
+                while next < layout.count && !layout.isSelectable(at: next) { next += 1 }
+                guard next < layout.count else { return nil }
                 offset -= length + 1
                 index = next
             } else {
@@ -314,7 +345,7 @@ extension CanvasController {
             } else {
                 remaining -= avail + 1
                 var nextItem = itemIndex + step
-                while items.indices.contains(nextItem), !isItemSelectable(items[nextItem]) { nextItem += step }
+                while items.indices.contains(nextItem), !layout.isSelectable(at: nextItem) { nextItem += step }
                 guard items.indices.contains(nextItem) else {
                     let boundary = step < 0 ? firstTextPosition : lastTextPosition
                     return boundary == position ? nil : boundary
@@ -335,7 +366,7 @@ extension CanvasController {
     }
 
     public func tokenBoundaryRange(for position: TextPosition) -> Range<Int>? {
-        guard let index = layout.index(for: position.itemID), isItemSelectable(items[index]) else { return nil }
+        guard let index = layout.index(for: position.itemID), layout.isSelectable(at: index) else { return nil }
         if let selectable = preparedItems[position.itemID]?.content as? any SelectablePreparedItem {
             let segments = selectable.textSegments
             if segments.count > 1,
@@ -364,7 +395,7 @@ extension CanvasController {
         else { return [] }
 
         var result: [CGRect] = []
-        for index in first...last where isItemSelectable(items[index]) {
+        for index in first...last where layout.isSelectable(at: index) {
             guard let entry = preparedItems[items[index].id],
                 let selectable = entry.content as? any SelectablePreparedItem,
                 let length = selectableLength(ofItemAt: index)
@@ -422,7 +453,7 @@ extension CanvasController {
             guard bottom > top else { return }
             result.append((CGRect(x: left, y: top, width: right - left, height: bottom - top), false, false))
         }
-        for index in first...last where !isItemSelectable(items[index]) {
+        for index in first...last where !layout.isSelectable(at: index) {
             let itemTop = layout.offset(at: index)
             band(to: min(itemTop, bandsBottom))
             top = max(top, itemTop + layout.height(at: index))
@@ -469,25 +500,34 @@ extension CanvasController {
 
     public func selectCurrentGroup() {
         guard let selection, let anchorIdx = layout.index(for: selection.anchor.itemID),
-            items.indices.contains(anchorIdx), let groupID = items[anchorIdx].selectionGroupID,
-            let first = items.firstIndex(where: { $0.selectionGroupID == groupID && isItemSelectable($0) }),
-            let last = items.lastIndex(where: { $0.selectionGroupID == groupID && isItemSelectable($0) }),
-            let length = selectableLength(ofItemAt: last)
+            itemSelectionGroups.indices.contains(anchorIdx), let groupID = itemSelectionGroups[anchorIdx]
         else { return selectAll() }
+        var first: Int?
+        var last: Int?
+        let count = itemSelectionGroups.count
+        for i in 0..<count where itemSelectionGroups[i] == groupID && layout.isSelectable(at: i) {
+            first = i
+            break
+        }
+        guard let first else { return selectAll() }
+        var j = count - 1
+        while j >= first {
+            if itemSelectionGroups[j] == groupID && layout.isSelectable(at: j) {
+                last = j
+                break
+            }
+            j -= 1
+        }
+        guard let last, let length = selectableLength(ofItemAt: last) else { return selectAll() }
         setSelection(
             CanvasSelection(
-                anchor: TextPosition(itemID: items[first].id, offset: 0),
-                focus: TextPosition(itemID: items[last].id, offset: length)))
+                anchor: TextPosition(itemID: layout.id(at: first), offset: 0),
+                focus: TextPosition(itemID: layout.id(at: last), offset: length)))
     }
 
     public func selectAll() {
-        guard let first = items.firstIndex(where: isItemSelectable),
-            let last = items.lastIndex(where: isItemSelectable), let length = selectableLength(ofItemAt: last)
-        else { return }
-        setSelection(
-            CanvasSelection(
-                anchor: TextPosition(itemID: items[first].id, offset: 0),
-                focus: TextPosition(itemID: items[last].id, offset: length)))
+        guard let first = firstTextPosition, let last = lastTextPosition else { return }
+        setSelection(CanvasSelection(anchor: first, focus: last))
     }
 
     public func wordRange(around position: TextPosition) -> CanvasSelection? {

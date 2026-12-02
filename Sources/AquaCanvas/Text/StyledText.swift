@@ -84,7 +84,11 @@ public struct StyledText: Sendable {
         baseWritingDirection: CTWritingDirection? = nil
     ) -> NSAttributedString {
         guard !range.isEmpty else { return NSAttributedString() }
-        let sub = text.substring(with: NSRange(location: range.lowerBound, length: range.count))
+        let len = range.count
+        let cfSub = CFStringCreateWithSubstring(nil, text as CFString, CFRange(location: range.lowerBound, length: len))
+        guard let attributed = CFAttributedStringCreateMutable(nil, len) else { return NSAttributedString() }
+        CFAttributedStringBeginEditing(attributed)
+        CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfSub)
 
         var low = 0
         var high = runs.count
@@ -92,56 +96,51 @@ public struct StyledText: Sendable {
             let mid = (low + high) / 2
             if runs[mid].range.upperBound <= range.lowerBound { low = mid + 1 } else { high = mid }
         }
-        guard low < runs.count else { return NSAttributedString(string: sub) }
-
-        let first = runs[low]
-        if first.range.lowerBound <= range.lowerBound && first.range.upperBound >= range.upperBound {
-            return NSAttributedString(
-                string: sub,
-                attributes: attributes(
-                    for: first, index: low, palette: palette, includeStyleIndex: includeStyleIndex,
-                    baseWritingDirection: baseWritingDirection))
+        guard low < runs.count else {
+            CFAttributedStringEndEditing(attributed)
+            return attributed as NSAttributedString
         }
 
-        let attributed = NSMutableAttributedString(string: sub)
+        let styleCFKey = Self.styleKey.rawValue as CFString
         var idx = low
         while idx < runs.count, runs[idx].range.lowerBound < range.upperBound {
             let run = runs[idx]
             let segLo = max(run.range.lowerBound, range.lowerBound)
-            let segHi = min(run.range.upperBound, range.upperBound)
-            if segLo < segHi {
-                let attrs = attributes(
-                    for: run, index: idx, palette: palette, includeStyleIndex: includeStyleIndex,
-                    baseWritingDirection: baseWritingDirection)
-                attributed.addAttributes(attrs, range: NSRange(location: segLo - range.lowerBound, length: segHi - segLo))
-            }
+            var segHi = min(run.range.upperBound, range.upperBound)
+            let runIndex = idx
             idx += 1
-        }
-        return attributed
-    }
+            guard segLo < segHi else { continue }
 
-    private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-    private static let colorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
-    private static let paraKey = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
+            // Coalesce adjacent runs with identical effective attributes when per-run style indices aren't needed.
+            if !includeStyleIndex {
+                let runFont = run.font.font
+                let runColor = palette != nil ? run.style.color : .primary
+                let runTab = run.tabInterval
+                while idx < runs.count, runs[idx].range.lowerBound == segHi, runs[idx].range.lowerBound < range.upperBound {
+                    let next = runs[idx]
+                    guard next.tabInterval == runTab,
+                        palette == nil || next.style.color == runColor,
+                        next.font.font === runFont || CFEqual(next.font.font, runFont)
+                    else { break }
+                    segHi = min(next.range.upperBound, range.upperBound)
+                    idx += 1
+                }
+            }
 
-    private static func attributes(
-        for run: StyledRun,
-        index: Int,
-        palette: TextPalette?,
-        includeStyleIndex: Bool,
-        baseWritingDirection: CTWritingDirection?
-    ) -> [NSAttributedString.Key: Any] {
-        var attrs: [NSAttributedString.Key: Any] = [fontKey: run.font.font]
-        if let palette, let cgColor = palette.color(run.style.color) {
-            attrs[colorKey] = cgColor
+            let cfRange = CFRange(location: segLo - range.lowerBound, length: segHi - segLo)
+            CFAttributedStringSetAttribute(attributed, cfRange, kCTFontAttributeName, run.font.font)
+            if let palette, let cgColor = palette.color(run.style.color) {
+                CFAttributedStringSetAttribute(attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
+            }
+            if includeStyleIndex {
+                CFAttributedStringSetAttribute(attributed, cfRange, styleCFKey, NSNumber(value: runIndex))
+            }
+            if let pStyle = paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection) {
+                CFAttributedStringSetAttribute(attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
+            }
         }
-        if includeStyleIndex {
-            attrs[Self.styleKey] = NSNumber(value: index)
-        }
-        if let pStyle = paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection) {
-            attrs[paraKey] = pStyle
-        }
-        return attrs
+        CFAttributedStringEndEditing(attributed)
+        return attributed as NSAttributedString
     }
 
     private nonisolated(unsafe) static let ltrParagraphStyle: CTParagraphStyle = makeParagraphStyle(

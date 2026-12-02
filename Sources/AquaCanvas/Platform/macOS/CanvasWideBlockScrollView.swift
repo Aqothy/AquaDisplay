@@ -2,7 +2,7 @@
     import AppKit
 
     final class CanvasWideBlockBodyView: NSView {
-        private let itemLayer = CanvasItemLayer()
+        let tiles = ScrollableRegionTiles()
 
         nonisolated override var isFlipped: Bool { true }
 
@@ -10,7 +10,7 @@
             super.init(frame: frameRect)
             let host = CALayer()
             host.isGeometryFlipped = true
-            host.addSublayer(itemLayer)
+            host.addSublayer(tiles.layer)
             layer = host
             wantsLayer = true
         }
@@ -18,65 +18,6 @@
         @available(*, unavailable)
         required init?(coder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
-        }
-
-        private var lastDrawnY: CGRect = .null
-        private var lastVisibleY: CGRect = .null
-        private var lastContentWidth: CGFloat = 0
-        private var lastHorizontalDrawnX: CGFloat = .nan
-        private var lastHorizontalDrawnSpan: ClosedRange<CGFloat>?
-
-        func show(
-            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, palette: TextPalette, scale: CGFloat,
-            colorSpace: CGColorSpace, drawn: CGRect, visible: CGRect,
-            horizontalVisible: ClosedRange<CGFloat>, streamed: DrawnBands?
-        ) {
-            let height = region.frame.height
-            let entry = PreparedEntry(itemID: itemID, key: key, content: region.content)
-            let target = CGRect(x: 0, y: 0, width: region.contentWidth, height: height)
-            if itemLayer.frame != target { itemLayer.frame = target }
-            itemLayer.show(
-                itemID: itemID, entry: entry, palette: palette, drawsScrollableRegion: true, scale: scale,
-                colorSpace: colorSpace, drawn: streamed)
-            lastDrawnY = drawn
-            lastVisibleY = visible
-            lastContentWidth = region.contentWidth
-            updateTiles(horizontalVisible: horizontalVisible)
-        }
-
-        func updateHorizontalViewport(_ horizontalVisible: ClosedRange<CGFloat>) {
-            guard lastContentWidth > 0, !lastDrawnY.isNull else { return }
-            let needsUpdate: Bool
-            if let span = lastHorizontalDrawnSpan {
-                needsUpdate =
-                    horizontalVisible.lowerBound < span.lowerBound
-                    || horizontalVisible.upperBound > span.upperBound
-                    || abs(horizontalVisible.lowerBound - lastHorizontalDrawnX) > CanvasItemLayer.bandWidth / 4
-            } else {
-                needsUpdate = true
-            }
-            guard needsUpdate else { return }
-            updateTiles(horizontalVisible: horizontalVisible)
-        }
-
-        private func updateTiles(horizontalVisible: ClosedRange<CGFloat>) {
-            let overscan = CanvasItemLayer.bandWidth
-            let drawMinX = max(0, horizontalVisible.lowerBound - overscan)
-            let drawMaxX = min(lastContentWidth, horizontalVisible.upperBound + overscan)
-            let drawWidth = max(0, drawMaxX - drawMinX)
-            lastHorizontalDrawnX = horizontalVisible.lowerBound
-            lastHorizontalDrawnSpan = drawMinX...drawMaxX
-            let drawRect = CGRect(x: drawMinX, y: lastDrawnY.minY, width: drawWidth, height: lastDrawnY.height)
-            let visibleRect =
-                lastVisibleY.isNull
-                ? .null
-                : CGRect(
-                    x: horizontalVisible.lowerBound, y: lastVisibleY.minY,
-                    width: max(0, horizontalVisible.upperBound - horizontalVisible.lowerBound),
-                    height: lastVisibleY.height)
-            itemLayer.drawBands(in: drawRect, visible: visibleRect)
-            let releaseMarginY = lastVisibleY.isNull ? 512 : max(512, lastVisibleY.height)
-            itemLayer.releaseBands(outside: drawRect.insetBy(dx: -CanvasItemLayer.bandWidth, dy: -releaseMarginY))
         }
 
         private var documentView: NSView? { enclosingScrollView?.superview }
@@ -87,19 +28,6 @@
 
         override func menu(for event: NSEvent) -> NSMenu? {
             documentView?.menu(for: event)
-        }
-
-        func showSelection(_ range: Range<Int>?, color: CGColor) {
-            itemLayer.showSelection(range, color: color)
-        }
-
-        func resetForReuse() {
-            lastDrawnY = .null
-            lastVisibleY = .null
-            lastContentWidth = 0
-            lastHorizontalDrawnX = .nan
-            lastHorizontalDrawnSpan = nil
-            itemLayer.resetForReuse()
         }
     }
 
@@ -130,10 +58,8 @@
         }
 
         @objc private func horizontalClipDidScroll() {
-            let bounds = contentView.bounds
-            let minX = max(0, bounds.minX)
-            let maxX = max(minX, minX + bounds.width)
-            body.updateHorizontalViewport(minX...maxX)
+            let minX = max(0, contentView.bounds.minX)
+            body.tiles.scrolled(to: minX...(minX + contentView.bounds.width))
             if !isSettingOffset { onReaderScroll?(self) }
         }
 
@@ -154,7 +80,7 @@
         func show(
             itemID: String, offset: CGFloat, region: CanvasScrollableRegion, key: LayoutKey,
             palette: TextPalette, scale: CGFloat, colorSpace: CGColorSpace, drawn: CGRect,
-            visible: CGRect, streamed: DrawnBands?
+            visible: CGRect, frameDraws: FrameBandDraws? = nil
         ) {
             let isNewItem = self.itemID != itemID
             self.itemID = itemID
@@ -162,17 +88,16 @@
             let resized = body.frame != target
             if resized { body.frame = target }
             if isNewItem { scroll(toX: offset) }
-            let visMinX = max(0, contentView.bounds.minX)
-            let visWidth = max(frame.width, contentView.bounds.width)
-            body.show(
+            let minX = max(0, contentView.bounds.minX)
+            body.tiles.show(
                 itemID: itemID, region: region, key: key, palette: palette, scale: scale, colorSpace: colorSpace,
-                drawn: drawn, visible: visible,
-                horizontalVisible: visMinX...(visMinX + visWidth), streamed: streamed)
+                drawn: drawn, visible: visible, columns: minX...(minX + max(frame.width, contentView.bounds.width)),
+                frameDraws: frameDraws)
             if resized { reflectScrolledClipView(contentView) }
         }
 
         func showSelection(_ range: Range<Int>?, color: CGColor) {
-            body.showSelection(range, color: color)
+            body.tiles.layer.showSelection(range, color: color)
         }
 
         public var scrollX: CGFloat { contentView.bounds.origin.x }
@@ -181,7 +106,7 @@
             itemID = nil
             onReaderScroll = nil
             gestureAxis = nil
-            body.resetForReuse()
+            body.tiles.reset()
             contentView.scroll(to: .zero)
             reflectScrolledClipView(contentView)
         }

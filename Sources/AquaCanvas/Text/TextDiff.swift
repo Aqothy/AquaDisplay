@@ -46,16 +46,7 @@ public enum TextDiff {
     private static func firstDifferingUTF16(
         _ a: String, _ b: String, oldRuns: [StyledRun], newRuns: [StyledRun]
     ) -> Int {
-        var textDiff = Int.max
-        if let byte = firstDifferingByte(a, b) {
-            var a = a
-            let scalarStart = a.withUTF8 { bytes in
-                var start = byte
-                while start > 0, start < bytes.count, bytes[start] & 0xC0 == 0x80 { start -= 1 }
-                return start
-            }
-            textDiff = a.utf16.distance(from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
-        }
+        let textDiff = firstDifferingUTF16(a, b)
         var runDiff = Int.max
         let sharedRuns = min(oldRuns.count, newRuns.count)
         for i in 0..<sharedRuns {
@@ -77,6 +68,17 @@ public enum TextDiff {
             runDiff = extra.range.lowerBound
         }
         return min(textDiff, runDiff)
+    }
+
+    public static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
+        guard let byte = firstDifferingByte(a, b) else { return Int.max }
+        var a = a
+        let scalarStart = a.withUTF8 { bytes in
+            var start = byte
+            while start > 0, start < bytes.count, bytes[start] & 0xC0 == 0x80 { start -= 1 }
+            return start
+        }
+        return a.utf16.distance(from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
     }
 
     public static func firstDifferingByte(_ a: String, _ b: String) -> Int? {
