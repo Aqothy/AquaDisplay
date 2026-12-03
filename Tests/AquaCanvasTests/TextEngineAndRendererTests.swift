@@ -268,6 +268,35 @@ struct TextEngineAndRendererTests {
         }
     }
 
+    @Test func spacesOverflowingAfterAnOverwideWordKeepTheirHardBreak() throws {
+        var styled = StyledText()
+        let word = String(repeating: "x", count: 40) + String(repeating: " ", count: 60)
+        styled.append(word + "\nnext", font: TextStyle.current().font(.body), style: TextRunStyle())
+        let layout = TextLayoutEngine.layout(styled, width: 100, options: .init(lineSpacing: 0))
+        let line = try #require(layout.lines.first { $0.range.contains(word.count) })
+        #expect(line.range.upperBound == word.count + 1)
+        #expect(line.endsWithNewline)
+        // A selected hard break shows as extra width past the text.
+        let rect = try #require(layout.selectionRects(for: line.range).first)
+        #expect(rect.width > line.width)
+    }
+
+    @Test func longNonWrappingLineKeepsItsFullWidth() throws {
+        let font = TextStyle.current().font(.body)
+        let long = String(repeating: "word ", count: 1_999) + "word"
+        var styled = StyledText()
+        styled.append(long + "\nnext", font: font, style: TextRunStyle())
+        let layout = TextLayoutEngine.layout(
+            styled, width: 300, options: .init(lineSpacing: 0, wraps: false))
+        #expect(layout.lines.map(\.range) == [0..<(long.count + 1), (long.count + 1)..<styled.length])
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(
+                string: long, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font.font]))
+        let expected = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        #expect(abs(layout.size.width - expected) <= 1)
+        #expect(abs(try #require(layout.lines.first).width - expected) <= 1)
+    }
+
     @Test func recycledSurfacePoolDrawsCleanPixelsWithoutGhosting() throws {
         BandRasterizer.drainSurfacePool()
         let style = TextStyle.current()

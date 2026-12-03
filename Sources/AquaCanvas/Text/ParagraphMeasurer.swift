@@ -2,13 +2,24 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-// Advance and font metrics per UTF-16 unit of a paragraph with non-ASCII text, which PreparedText sums into
-// segments. Pure-ASCII windows come from FontWidthTable and the rest is shaped by Core Text in bounded
-// windows. Mutating methods rather than nested functions over shared locals, which pay a dynamic exclusivity
-// check per access.
+// Advance and font metrics per UTF-16 unit of a non-ASCII paragraph. Mutating methods avoid Swift's dynamic
+// exclusivity checks on shared locals inside hot loops.
 struct ParagraphMeasurer {
     private static let window = 2_048
     private static let context = 64
+
+    // Ephemeral per-PreparedText cache deduplicating repeated single-run non-ASCII tokens (smart quotes, dashes, emoji).
+    struct SparseWordCache {
+        struct Key: Hashable {
+            let fontID: ObjectIdentifier
+            let units: [UInt16]
+        }
+        struct Entry {
+            let widths: [Float]
+            let metrics: [LineFontMetrics]
+        }
+        var entries: [Key: Entry] = [:]
+    }
 
     let units: [UInt16]
     private(set) var widths: [Float]
@@ -17,11 +28,12 @@ struct ParagraphMeasurer {
     private let start: Int
     private let runs: [StyledRun]
     private let runSlice: Range<Int>
-    private let tables: [FontWidthTable]  // one per run in `runSlice`
-    private var asciiRun = 0  // spans are measured in order
+    private let tables: [FontWidthTable]
+    private var asciiRun = 0
 
     init(
-        units: [UInt16], text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>, tables: [FontWidthTable]
+        units: [UInt16], text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
+        tables: [FontWidthTable]
     ) {
         self.units = units
         widths = [Float](repeating: 0, count: units.count)
@@ -33,17 +45,22 @@ struct ParagraphMeasurer {
         self.tables = tables
     }
 
-    @inline(__always)
-    private static func isSafeASCII(_ unit: UInt16) -> Bool {
-        (unit >= 0x20 && unit < 0x7F) || unit == 0x0A
+    @inline(__always) private static func isSafeASCII(_ u: UInt16) -> Bool {
+        (u >= 0x20 && u < 0x7F) || u == 0x0A
     }
 
-    // Shapes non-ASCII or bidi text in bounded windows with context on each side. A window that is
-    // plain ASCII (context included) comes straight from the width table.
-    mutating func measure(hasBiDi: Bool) {
+    mutating func measure(hasBiDi: Bool, nonASCIICount: Int, cache: inout SparseWordCache) {
+        if !hasBiDi && nonASCIICount * 2 < units.count
+            && !tables.contains(where: \.hasASCIILigatures)
+        {
+            measureSparse(cache: &cache)
+            return
+        }
         let count = units.count
         var direction: CTWritingDirection? =
-            hasBiDi ? (TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start) ? .rightToLeft : .leftToRight) : nil
+            hasBiDi
+            ? (TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start)
+                ? .rightToLeft : .leftToRight) : nil
         var windowStart = 0
         while windowStart < count {
             var windowEnd = min(count, windowStart + Self.window)
@@ -65,56 +82,203 @@ struct ParagraphMeasurer {
                 continue
             }
             let slice = StyledText.attributedSlice(
-                of: text, range: (start + low)..<(start + high), runs: runs, baseWritingDirection: direction)
-            accumulate(CTLineCreateWithAttributedString(slice), valid: windowStart..<windowEnd, fixesRTL: true) {
-                low + $0
-            }
+                of: text, range: (start + low)..<(start + high), runs: runs,
+                baseWritingDirection: direction)
+            accumulate(
+                CTLineCreateWithAttributedString(slice), valid: windowStart..<windowEnd
+            ) { low + $0 }
             fillClusterMetrics(windowStart..<windowEnd)
-            if hasBiDi && windowEnd < count && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1]) {
+            if hasBiDi && windowEnd < count
+                && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
+            {
                 direction =
-                    TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start + windowEnd) ? .rightToLeft : .leftToRight
+                    TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start + windowEnd)
+                    ? .rightToLeft : .leftToRight
             }
             windowStart = windowEnd
         }
     }
 
+    // Pure-ASCII words come straight from FontWidthTable; unique non-ASCII tokens batch into U+FFFC-separated CTLines.
+    private mutating func measureSparse(cache: inout SparseWordCache) {
+        let count = units.count
+        var batch: [(span: Range<Int>, cacheKey: SparseWordCache.Key?)] = []
+        var batchLen = 0
+        var pos = 0
+        var runCursor = runSlice.lowerBound
+
+        while pos < count {
+            let tokStart = pos
+            var isASCII = true
+            if units[pos] == 0x20, pos + 1 < count, units[pos + 1] >= 0x80 {
+                isASCII = false
+                pos += 1
+            }
+            while pos < count {
+                let u = units[pos]
+                pos += 1
+                if u == 0x20 || u == 0x0A { break }
+                if !Self.isSafeASCII(u) { isASCII = false }
+            }
+            var tokEnd = pos
+            if isASCII, tokEnd - 1 > tokStart, units[tokEnd - 1] == 0x20, tokEnd < count,
+                units[tokEnd] >= 0x80
+            {
+                tokEnd -= 1
+                pos = tokEnd
+            }
+            if isASCII, tokEnd < count, units[tokEnd] >= 0x80, tokEnd > tokStart,
+                units[tokEnd - 1] != 0x20, units[tokEnd - 1] != 0x0A
+            {
+                isASCII = false
+                while pos < count {
+                    let u = units[pos]
+                    pos += 1
+                    if u == 0x20 || u == 0x0A { break }
+                }
+                tokEnd = pos
+            }
+            if isASCII {
+                measureASCII(tokStart..<tokEnd)
+                continue
+            }
+
+            let tokLen = tokEnd - tokStart
+            while runCursor + 1 < runSlice.upperBound,
+                runs[runCursor].range.upperBound <= start + tokStart
+            { runCursor += 1 }
+            var cacheKey: SparseWordCache.Key?
+            if tokLen <= 64, runs[runCursor].range.upperBound >= start + tokEnd {
+                let key = SparseWordCache.Key(
+                    fontID: ObjectIdentifier(runs[runCursor].font.font),
+                    units: Array(units[tokStart..<tokEnd]))
+                if let cached = cache.entries[key] {
+                    for k in 0..<tokLen {
+                        widths[tokStart + k] = cached.widths[k]
+                        metrics[tokStart + k] = cached.metrics[k]
+                    }
+                    continue
+                }
+                cacheKey = key
+            }
+            if tokLen > Self.window {
+                var s = tokStart
+                while s < tokEnd {
+                    let e = min(tokEnd, s + Self.window)
+                    let (low, high) = (
+                        max(tokStart, s - Self.context), min(tokEnd, e + Self.context)
+                    )
+                    let slice = StyledText.attributedSlice(
+                        of: text, range: (start + low)..<(start + high), runs: runs)
+                    accumulate(CTLineCreateWithAttributedString(slice), valid: s..<e) { low + $0 }
+                    fillClusterMetrics(s..<e)
+                    s = e
+                }
+                continue
+            }
+            if batchLen + tokLen + (batch.isEmpty ? 0 : 1) > Self.window {
+                flushSparseBatch(&batch, &batchLen, cache: &cache)
+            }
+            if !batch.isEmpty { batchLen += 1 }
+            batch.append((tokStart..<tokEnd, cacheKey))
+            batchLen += tokLen
+        }
+        flushSparseBatch(&batch, &batchLen, cache: &cache)
+    }
+
+    private mutating func flushSparseBatch(
+        _ batch: inout [(span: Range<Int>, cacheKey: SparseWordCache.Key?)], _ batchLen: inout Int,
+        cache: inout SparseWordCache
+    ) {
+        guard !batch.isEmpty,
+            let attributed = CFAttributedStringCreateMutable(nil, batchLen)
+        else { return }
+        let cfText = text as CFString
+        var map: [Int] = []  // Paragraph unit per batch unit, -1 for separators.
+        map.reserveCapacity(batchLen)
+        var runIdx = runSlice.lowerBound
+
+        CFAttributedStringBeginEditing(attributed)
+        for (span, _) in batch {
+            if !map.isEmpty {
+                CFAttributedStringReplaceString(
+                    attributed, CFRange(location: map.count, length: 0), "\u{FFFC}" as CFString)
+                CFAttributedStringSetAttribute(
+                    attributed, CFRange(location: map.count, length: 1), kCTFontAttributeName,
+                    runs[runIdx].font.font)
+                map.append(-1)
+            }
+            let global = (start + span.lowerBound)..<(start + span.upperBound)
+            CFAttributedStringReplaceString(
+                attributed, CFRange(location: map.count, length: 0),
+                CFStringCreateWithSubstring(
+                    nil, cfText, CFRange(location: global.lowerBound, length: global.count)))
+            while runs[runIdx].range.upperBound <= global.lowerBound { runIdx += 1 }
+            for run in runs[runIdx..<runSlice.upperBound] {
+                let piece = run.range.clamped(to: global)
+                if piece.isEmpty { break }
+                CFAttributedStringSetAttribute(
+                    attributed,
+                    CFRange(
+                        location: map.count + piece.lowerBound - global.lowerBound,
+                        length: piece.count), kCTFontAttributeName, run.font.font)
+            }
+            map.append(contentsOf: span)
+        }
+        CFAttributedStringEndEditing(attributed)
+
+        accumulate(CTLineCreateWithAttributedString(attributed), valid: 0..<units.count) { map[$0] }
+        for item in batch {
+            fillClusterMetrics(item.span)
+            if let key = item.cacheKey, cache.entries.count < 512, cache.entries[key] == nil {
+                cache.entries[key] = .init(
+                    widths: Array(widths[item.span]), metrics: Array(metrics[item.span]))
+            }
+        }
+        batch.removeAll(keepingCapacity: true)
+        batchLen = 0
+    }
+
     private mutating func measureASCII(_ span: Range<Int>) {
         var unit = span.lowerBound
         while unit < span.upperBound {
-            while asciiRun + 1 < tables.count, start + unit >= runs[runSlice.lowerBound + asciiRun].range.upperBound {
-                asciiRun += 1
-            }
+            while asciiRun + 1 < tables.count,
+                start + unit >= runs[runSlice.lowerBound + asciiRun].range.upperBound
+            { asciiRun += 1 }
             let runUpper = runs[runSlice.lowerBound + asciiRun].range.upperBound
             let table = tables[asciiRun]
             let chunkEnd = min(span.upperBound, max(unit + 1, runUpper - start))
             for j in unit..<chunkEnd {
                 metrics[j] = table.baseMetrics
                 let code = Int(units[j])
-                if code == 0x0A { continue }
-                var width = table.asciiWidths[code]
-                if table.hasASCIIKerning, start + j + 1 < runUpper, j + 1 < units.count {
-                    let next = Int(units[j + 1])
-                    if next != 0x0A && next < 128 { width += table.asciiKern[code &* 128 &+ next] }
+                var w = table.asciiWidths[code]
+                if table.hasASCIIKerning, start + j + 1 < runUpper, j + 1 < units.count,
+                    units[j + 1] < 128
+                {
+                    w += table.asciiKern[code &* 128 &+ Int(units[j + 1])]
                 }
-                widths[j] = width
+                widths[j] = w
             }
             unit = chunkEnd
         }
     }
 
-    // A cluster start Core Text gave no glyph (a line break, or a unit drawn by its neighbour's glyph) takes
-    // its run's font metrics, so a line made only of such units still has a height.
+    // A cluster start Core Text gave no glyph takes its run's font metrics so lines of only such units keep height.
     private mutating func fillClusterMetrics(_ range: Range<Int>) {
         var runIndex = runSlice.lowerBound
         for unit in range
-        where metrics[unit].isZero && units[unit] != 0x2060 && TextLayoutEngine.startsCluster(text, at: start + unit) {
-            while runIndex + 1 < runSlice.upperBound, start + unit >= runs[runIndex].range.upperBound { runIndex += 1 }
+        where metrics[unit].isZero && units[unit] != 0x2060
+            && TextLayoutEngine.startsCluster(text, at: start + unit)
+        {
+            while runIndex + 1 < runSlice.upperBound,
+                start + unit >= runs[runIndex].range.upperBound
+            { runIndex += 1 }
             metrics[unit] = tables[runIndex - runSlice.lowerBound].baseMetrics
         }
     }
 
     private mutating func accumulate(
-        _ line: CTLine, valid: Range<Int>, fixesRTL: Bool, unitForStringIndex: (CFIndex) -> Int
+        _ line: CTLine, valid: Range<Int>, unitForStringIndex: (CFIndex) -> Int
     ) {
         for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
             let glyphCount = CTRunGetGlyphCount(run)
@@ -123,33 +287,33 @@ struct ParagraphMeasurer {
             var descent: CGFloat = 0
             var leading: CGFloat = 0
             let runWidth = CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, &leading)
-            let runMetrics = LineFontMetrics(ascent: Float(ascent), descent: Float(descent), leading: Float(leading))
-            let isRTL = fixesRTL && CTRunGetStatus(run).contains(.rightToLeft)
-
+            let runMetrics = LineFontMetrics(
+                ascent: Float(ascent), descent: Float(descent), leading: Float(leading))
+            let isRTL = CTRunGetStatus(run).contains(.rightToLeft)
             func add(_ positions: UnsafePointer<CGPoint>, _ indices: UnsafePointer<CFIndex>) {
                 let runRight = Double(positions[0].x) + runWidth
-                for glyph in 0..<glyphCount {
-                    let width =
-                        glyph + 1 < glyphCount
-                        ? Double(positions[glyph + 1].x - positions[glyph].x) : runRight - Double(positions[glyph].x)
-                    let index =
-                        isRTL && width < 0 && glyph > 0 && indices[glyph - 1] > indices[glyph]
-                        ? indices[glyph - 1] : indices[glyph]
-                    let unit = unitForStringIndex(index)
+                for g in 0..<glyphCount {
+                    let w =
+                        g + 1 < glyphCount
+                        ? Double(positions[g + 1].x - positions[g].x)
+                        : runRight - Double(positions[g].x)
+                    let idx =
+                        isRTL && w < 0 && g > 0 && indices[g - 1] > indices[g]
+                        ? indices[g - 1] : indices[g]
+                    let unit = unitForStringIndex(idx)
                     guard valid.contains(unit) else { continue }
-                    widths[unit] += Float(width)
+                    widths[unit] += Float(w)
                     metrics[unit].formMax(runMetrics)
                 }
             }
-
-            if let positions = CTRunGetPositionsPtr(run), let indices = CTRunGetStringIndicesPtr(run) {
-                add(positions, indices)
+            if let p = CTRunGetPositionsPtr(run), let idx = CTRunGetStringIndicesPtr(run) {
+                add(p, idx)
             } else {
-                var positions = [CGPoint](repeating: .zero, count: glyphCount)
-                var indices = [CFIndex](repeating: 0, count: glyphCount)
-                CTRunGetPositions(run, CFRange(), &positions)
-                CTRunGetStringIndices(run, CFRange(), &indices)
-                add(positions, indices)
+                var p = [CGPoint](repeating: .zero, count: glyphCount)
+                var idx = [CFIndex](repeating: 0, count: glyphCount)
+                CTRunGetPositions(run, CFRange(), &p)
+                CTRunGetStringIndices(run, CFRange(), &idx)
+                add(p, idx)
             }
         }
     }

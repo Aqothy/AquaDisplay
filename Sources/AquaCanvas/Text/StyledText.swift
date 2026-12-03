@@ -162,10 +162,6 @@ public struct StyledText: Sendable {
         return makeParagraphStyle(tabInterval: tabInterval, baseWritingDirection: baseWritingDirection)
     }
 
-    public static func tabParagraphStyle(interval: CGFloat) -> CTParagraphStyle {
-        makeParagraphStyle(tabInterval: interval, baseWritingDirection: nil)
-    }
-
     private static func makeParagraphStyle(
         tabInterval: CGFloat, baseWritingDirection: CTWritingDirection?
     ) -> CTParagraphStyle {

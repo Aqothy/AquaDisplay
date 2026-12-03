@@ -67,7 +67,10 @@ public protocol SelectablePreparedItem: CanvasPreparedItem {
 
 public extension SelectablePreparedItem {
     var selectableString: String {
-        textSegments.map(\.layout.string).joined()
+        let segments = textSegments
+        if segments.isEmpty { return "" }
+        if segments.count == 1 { return segments[0].layout.string }
+        return segments.map(\.layout.string).joined()
     }
 
     var selectableLength: Int {

@@ -110,6 +110,7 @@
 
         @objc private func releaseOffscreenMemory() {
             releaseSurfaces(keeping: visibleRect)
+            controller.dropFarPreparedItems(from: viewportTop, screen: bounds.height)
         }
 
         private func releaseSurfaces(keeping visible: CGRect) {
@@ -362,6 +363,7 @@
         private func wideBlockDidScroll(_ scroller: CanvasWideBlockScroller) {
             guard let itemID = scroller.itemID else { return }
             controller.scrollableRegionOffsets[itemID] = scroller.scrollX
+            controller.pauseBackfillBriefly(rebuildAfter: false)
         }
 
         public func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {

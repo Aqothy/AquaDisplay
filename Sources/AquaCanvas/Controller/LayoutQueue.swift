@@ -15,6 +15,12 @@ public actor LayoutQueue {
             self.style = style
             self.previous = previous
         }
+
+        func prepare() -> PreparedEntry {
+            PreparedEntry(
+                itemID: item.id, key: key,
+                content: item.prepare(width: key.width, style: style, previous: previous))
+        }
     }
 
     public enum Work: Sendable {
@@ -155,10 +161,7 @@ public actor LayoutQueue {
     private nonisolated static func perform(_ work: Work) -> Result {
         switch work {
         case .prepare(let request):
-            let prepared = request.item.prepare(
-                width: request.key.width, style: request.style, previous: request.previous)
-            let entry = PreparedEntry(itemID: request.item.id, key: request.key, content: prepared)
-            return .prepared(entry)
+            return .prepared(request.prepare())
         case .expandAndPrepare(let source, let version, let width, let style):
             let items = source.expand(style: style)
             let key = LayoutKey(contentVersion: 0, width: width, styleVersion: style.version)

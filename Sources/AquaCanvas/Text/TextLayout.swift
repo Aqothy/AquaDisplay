@@ -9,67 +9,53 @@ public struct ShapedLineInfo: Sendable {
         public let linkIndex: Int?
         public let isRightToLeft: Bool
         public let visualWidth: CGFloat
-
-        public init(range: Range<Int>, linkIndex: Int?, isRightToLeft: Bool, visualWidth: CGFloat) {
-            self.range = range
-            self.linkIndex = linkIndex
-            self.isRightToLeft = isRightToLeft
-            self.visualWidth = visualWidth
-        }
     }
 
     public let caretOffsets: [CGFloat]
     public let runs: [Run]
     public let hasComplexBiDi: Bool
-
-    public init(caretOffsets: [CGFloat], runs: [Run], hasComplexBiDi: Bool) {
-        self.caretOffsets = caretOffsets
-        self.runs = runs
-        self.hasComplexBiDi = hasComplexBiDi
-    }
 }
 
 public struct TextLayout: Sendable {
-    // Bounded by both line count and total caret entries so giant single lines cannot exhaust RAM.
+    // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
     final class ShapedLineCache: Sendable {
+        struct Key: Hashable {
+            let preparedID: UInt64
+            let widthBits: UInt64
+            let lineIndex: Int
+        }
         struct State {
-            var entries: [Int: ShapedLineInfo] = [:]
-            var order: [Int] = []
+            var entries: [Key: ShapedLineInfo] = [:]
+            var order: [Key] = []
             var caretCount = 0
-
-            mutating func touch(_ lineIndex: Int) {
-                guard order.last != lineIndex else { return }
-                if let idx = order.firstIndex(of: lineIndex) {
-                    order.remove(at: idx)
-                }
-                order.append(lineIndex)
+            mutating func touch(_ key: Key) {
+                guard order.last != key else { return }
+                if let idx = order.firstIndex(of: key) { order.remove(at: idx) }
+                order.append(key)
             }
         }
-
-        static let maxCachedLines = 64
-        static let maxCachedCarets = 1 << 20
+        static let shared = ShapedLineCache()
         let state = Mutex<State>(State())
 
-        func info(for lineIndex: Int) -> ShapedLineInfo? {
-            state.withLock { state in
-                guard let info = state.entries[lineIndex] else { return nil }
-                state.touch(lineIndex)
+        func info(for key: Key) -> ShapedLineInfo? {
+            state.withLock { s in
+                guard let info = s.entries[key] else { return nil }
+                s.touch(key)
                 return info
             }
         }
 
-        func insert(_ info: ShapedLineInfo, for lineIndex: Int) {
-            state.withLock { state in
-                if let replaced = state.entries.updateValue(info, forKey: lineIndex) {
-                    state.caretCount -= replaced.caretOffsets.count
+        func insert(_ info: ShapedLineInfo, for key: Key) {
+            state.withLock { s in
+                if let old = s.entries.updateValue(info, forKey: key) {
+                    s.caretCount -= old.caretOffsets.count
                 }
-                state.touch(lineIndex)
-                state.caretCount += info.caretOffsets.count
-                while state.order.count > Self.maxCachedLines
-                    || (state.caretCount > Self.maxCachedCarets && state.order.count > 1)
-                {
-                    let oldest = state.order.removeFirst()
-                    state.caretCount -= state.entries.removeValue(forKey: oldest)?.caretOffsets.count ?? 0
+                s.touch(key)
+                s.caretCount += info.caretOffsets.count
+                while s.order.count > 64 || (s.caretCount > (1 << 20) && s.order.count > 1) {
+                    s.caretCount -=
+                        s.entries.removeValue(forKey: s.order.removeFirst())?.caretOffsets.count
+                        ?? 0
                 }
             }
         }
@@ -80,13 +66,9 @@ public struct TextLayout: Sendable {
     public let size: CGSize
     public let lines: [TextLine]
     public let hasComplexBiDi: Bool
-    private let shapedCache = ShapedLineCache()
 
     public init(
-        prepared: PreparedText,
-        availableWidth: CGFloat,
-        size: CGSize,
-        lines: [TextLine],
+        prepared: PreparedText, availableWidth: CGFloat, size: CGSize, lines: [TextLine],
         hasComplexBiDi: Bool = false
     ) {
         self.prepared = prepared
@@ -98,12 +80,11 @@ public struct TextLayout: Sendable {
 
     public var string: String { prepared.text }
     public var links: [URL] { prepared.links }
-
     public var retainedBytes: Int {
         prepared.retainedBytes + lines.count * MemoryLayout<TextLine>.stride
     }
-
-    public static let empty = TextLayout(prepared: .empty, availableWidth: 0, size: .zero, lines: [])
+    public static let empty = TextLayout(
+        prepared: .empty, availableWidth: 0, size: .zero, lines: [])
 
     public func resized(toWidth width: CGFloat) -> TextLayout {
         if width == availableWidth { return self }
@@ -112,87 +93,68 @@ public struct TextLayout: Sendable {
                 prepared: prepared, availableWidth: width, size: size, lines: lines,
                 hasComplexBiDi: hasComplexBiDi)
         }
-        let expected = width > 0 ? Int((Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up)) : 0
+        let expected =
+            width > 0
+            ? Int(
+                (Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up))
+            : 0
         return prepared.fit(width: width, expectedLineCount: min(expected, prepared.length + 1))
     }
 
-    public func lines(overlapping minY: CGFloat, _ maxY: CGFloat) -> ArraySlice<TextLine> {
-        lines[lineIndices(overlapping: minY, maxY)]
-    }
-
     public func lineIndices(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
-        var low = 0
-        var high = lines.count
-        while low < high {
-            let middle = (low + high) / 2
-            if lines[middle].bottom <= minY { low = middle + 1 } else { high = middle }
-        }
+        let low = firstLine { $0.bottom > minY }
         var end = low
         while end < lines.count, lines[end].top < maxY { end += 1 }
         return low..<end
     }
 
     public func shapedLine(at index: Int) -> ShapedLineInfo {
-        if let cached = shapedCache.info(for: index) { return cached }
+        let key = ShapedLineCache.Key(
+            preparedID: prepared.cacheID, widthBits: Double(availableWidth).bitPattern,
+            lineIndex: index)
+        if let cached = ShapedLineCache.shared.info(for: key) { return cached }
         let line = lines[index]
-        let ns = prepared.text as NSString
         let baseDir: CTWritingDirection? =
-            if prepared.paragraphs.indices.contains(line.paragraphIndex),
-                prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
-            {
-                line.bidiIsRTL ? .rightToLeft : .leftToRight
-            } else {
-                nil
-            }
+            prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
+            ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil
         let attr = StyledText.attributedSlice(
-            of: ns, range: line.range, runs: prepared.runs, includeStyleIndex: true,
-            baseWritingDirection: baseDir)
+            of: prepared.text as NSString, range: line.range, runs: prepared.runs,
+            includeStyleIndex: true, baseWritingDirection: baseDir)
         let ctLine = CTLineCreateWithAttributedString(attr)
-        let localRange = 0..<line.range.count
-        let lineNS = attr.string as NSString
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
         let lineComplexBiDi = ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
         let carets = TextLayoutEngine.caretOffsets(
-            of: ctLine, range: localRange, string: lineNS, indent: line.x, width: line.width)
+            of: ctLine, range: 0..<line.range.count, string: attr.string as NSString,
+            indent: line.x, width: line.width)
         var runInfos: [ShapedLineInfo.Run] = []
         runInfos.reserveCapacity(ctRuns.count)
-        for run in ctRuns {
-            guard CTRunGetGlyphCount(run) > 0 else { continue }
-            let attrs = CTRunGetAttributes(run) as NSDictionary
-            let styleIdx = (attrs[StyledText.styleKey.rawValue] as? NSNumber)?.intValue
-            let linkIdx = styleIdx.flatMap { prepared.runs.indices.contains($0) ? prepared.runs[$0].style.linkIndex : nil }
+        for run in ctRuns where CTRunGetGlyphCount(run) > 0 {
+            let styleIdx =
+                ((CTRunGetAttributes(run) as NSDictionary)[StyledText.styleKey.rawValue]
+                as? NSNumber)?.intValue
+            let linkIndex = styleIdx.flatMap { prepared.runs[$0].style.linkIndex }
             let sr = CTRunGetStringRange(run)
-            let isRTL = lineComplexBiDi && CTRunGetStatus(run).contains(.rightToLeft)
-            let visW: CGFloat =
-                (lineComplexBiDi || linkIdx != nil)
-                ? CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)) : 0
+            let start = line.range.lowerBound + sr.location
             runInfos.append(
-                ShapedLineInfo.Run(
-                    range: (line.range.lowerBound + sr.location)..<(line.range.lowerBound + sr.location + sr.length),
-                    linkIndex: linkIdx,
-                    isRightToLeft: isRTL,
-                    visualWidth: visW))
+                .init(
+                    range: start..<(start + sr.length),
+                    linkIndex: linkIndex,
+                    isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft),
+                    visualWidth: lineComplexBiDi
+                        ? CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)) : 0))
         }
-        let info = ShapedLineInfo(caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
-        shapedCache.insert(info, for: index)
+        let info = ShapedLineInfo(
+            caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
+        ShapedLineCache.shared.insert(info, for: key)
         return info
     }
 
     public func caretOffsets(forLineAt index: Int) -> [CGFloat] {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange, !line.hasTabs,
-            let adv = prepared.codeFontTable?.uniformASCIIAdvance, adv > 0
+            let adv = prepared.codeFontTable?.uniformASCIIAdvance
         {
-            let contentCount = byteRange.count
-            var offsets = [CGFloat](repeating: 0, count: line.range.count + 1)
-            for i in 0...contentCount {
-                offsets[i] = line.x + CGFloat(i) * adv
-            }
-            let endX = line.x + CGFloat(contentCount) * adv
-            if contentCount + 1 <= line.range.count {
-                for i in (contentCount + 1)...line.range.count { offsets[i] = endX }
-            }
-            return offsets
+            return (0...line.range.count).map { line.x + CGFloat(min($0, byteRange.count)) * adv }
         }
         return shapedLine(at: index).caretOffsets
     }
@@ -200,38 +162,34 @@ public struct TextLayout: Sendable {
     public func paragraphDecorations(forLineAt index: Int) -> [TextDecoration] {
         guard prepared.hasParagraphDecorations else { return [] }
         let line = lines[index]
-        guard prepared.paragraphs.indices.contains(line.paragraphIndex) else { return [] }
         let para = prepared.paragraphs[line.paragraphIndex].styled
         var result: [TextDecoration] = []
         if !para.quoteBars.isEmpty {
-            let prevBars: [CGFloat] =
-                if index > 0, prepared.paragraphs.indices.contains(lines[index - 1].paragraphIndex) {
-                    prepared.paragraphs[lines[index - 1].paragraphIndex].styled.quoteBars
-                } else {
-                    []
-                }
+            let prevBars =
+                index > 0
+                ? prepared.paragraphs[lines[index - 1].paragraphIndex].styled.quoteBars : []
             for bar in para.quoteBars {
-                let joinsAbove = prevBars.contains(bar)
+                let gap = prevBars.contains(bar) ? line.gapAbove : 0
                 result.append(
-                    TextDecoration(
+                    .init(
                         kind: .quoteBar,
                         rect: CGRect(
-                            x: bar, y: line.top - (joinsAbove ? line.gapAbove : 0),
-                            width: prepared.options.quoteBarWidth,
-                            height: line.height + (joinsAbove ? line.gapAbove : 0))))
+                            x: bar, y: line.top - gap, width: prepared.options.quoteBarWidth,
+                            height: line.height + gap)))
             }
         }
         if line.isParagraphStart, let task = para.taskMarker {
-            let boxSize = min(14, max(11, (line.height * 0.68).rounded()))
-            let boxY = line.top + ((line.height - boxSize) / 2).rounded()
+            let size = min(14, max(11, (line.height * 0.68).rounded()))
             result.append(
-                TextDecoration(
+                .init(
                     kind: task.checked ? .taskChecked : .taskUnchecked,
-                    rect: CGRect(x: task.x, y: boxY, width: boxSize, height: boxSize)))
+                    rect: CGRect(
+                        x: task.x, y: line.top + ((line.height - size) / 2).rounded(), width: size,
+                        height: size)))
         }
         if para.isRule {
             result.append(
-                TextDecoration(
+                .init(
                     kind: .rule,
                     rect: CGRect(
                         x: para.firstLineIndent, y: (line.top + line.height / 2).rounded(.down),
@@ -244,149 +202,132 @@ public struct TextLayout: Sendable {
         var result = paragraphDecorations(forLineAt: index)
         let line = lines[index]
         if line.hasInlineDecorations {
-            let ns = prepared.text as NSString
             let attr = StyledText.attributedSlice(
-                of: ns, range: line.range, runs: prepared.runs, includeStyleIndex: true)
-            let ctLine = CTLineCreateWithAttributedString(attr)
+                of: prepared.text as NSString, range: line.range, runs: prepared.runs,
+                includeStyleIndex: true)
             TextRenderer.appendInlineDecorations(
-                of: ctLine, runs: prepared.runs, lineX: line.x, baseline: line.baseline, into: &result)
+                of: CTLineCreateWithAttributedString(attr), runs: prepared.runs,
+                lineX: line.x, baseline: line.baseline, into: &result)
         }
         return result
     }
 
     public var decorations: [TextDecoration] {
-        guard prepared.hasParagraphDecorations || lines.contains(where: \.hasInlineDecorations) else { return [] }
-        var all: [TextDecoration] = []
-        for idx in lines.indices {
-            all.append(contentsOf: decorations(forLineAt: idx))
-        }
-        return all
+        guard prepared.hasParagraphDecorations || lines.contains(where: \.hasInlineDecorations)
+        else { return [] }
+        return lines.indices.flatMap { decorations(forLineAt: $0) }
     }
-}
 
-public extension TextLayout {
-    var length: Int { prepared.length }
-
-    func lineIndex(nearestY y: CGFloat) -> Int? {
-        guard !lines.isEmpty else { return nil }
+    private func firstLine(where predicate: (TextLine) -> Bool) -> Int {
         var low = 0
         var high = lines.count
         while low < high {
-            let middle = (low + high) / 2
-            if lines[middle].bottom <= y { low = middle + 1 } else { high = middle }
+            let mid = (low + high) / 2
+            if predicate(lines[mid]) { high = mid } else { low = mid + 1 }
         }
+        return low
+    }
+}
+
+extension TextLayout {
+    public var length: Int { prepared.length }
+
+    public func lineIndex(nearestY y: CGFloat) -> Int? {
+        guard !lines.isEmpty else { return nil }
+        let low = firstLine { $0.bottom > y }
         if low >= lines.count { return lines.count - 1 }
         if low > 0, y < lines[low].top {
-            let midpoint = (lines[low - 1].bottom + lines[low].top) / 2
-            return y < midpoint ? low - 1 : low
+            return y < (lines[low - 1].bottom + lines[low].top) / 2 ? low - 1 : low
         }
         return low
     }
 
-    func lineIndex(forUTF16Offset offset: Int) -> Int? {
+    public func lineIndex(forUTF16Offset offset: Int) -> Int? {
         guard !lines.isEmpty else { return nil }
         let clamped = min(max(0, offset), length)
-        var low = 0
-        var high = lines.count
-        while low + 1 < high {
-            let mid = (low + high) / 2
-            if lines[mid].range.lowerBound <= clamped { low = mid } else { high = mid }
-        }
-        return low
+        let next = firstLine { $0.range.lowerBound > clamped }
+        return max(0, next - 1)
     }
 
-    func offset(closestTo point: CGPoint) -> Int {
+    public func offset(closestTo point: CGPoint) -> Int {
         guard let index = lineIndex(nearestY: point.y) else { return 0 }
         if point.y < 0 { return 0 }
         if point.y >= size.height, index == lines.count - 1 { return length }
         let line = lines[index]
 
         if let byteRange = line.fastASCIIByteRange,
-            let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0
+            let adv = prepared.codeFontTable?.uniformASCIIAdvance
         {
             let contentLen = byteRange.count
             guard contentLen > 0 else { return line.range.lowerBound }
+            let dx = point.x - line.x
             let localOffset: Int
             if !line.hasTabs {
-                let dx = point.x - line.x
-                localOffset = dx <= 0 ? 0 : min(contentLen, Int((dx / table.uniformASCIIAdvance).rounded()))
+                localOffset = dx <= 0 ? 0 : min(contentLen, Int((dx / adv).rounded()))
             } else {
-                let targetX = point.x - line.x
-                let adv = table.uniformASCIIAdvance
                 let tab = prepared.codeTabInterval
                 localOffset =
-                    prepared.text.utf8.withContiguousStorageIfAvailable { storage -> Int in
+                    prepared.text.utf8.withContiguousStorageIfAvailable { s -> Int in
                         var curX: CGFloat = 0
                         for idx in byteRange {
-                            let b = storage[idx]
                             let nextX =
-                                b == 0x09
-                                ? FontWidthTable.nextTabX(after: curX, tabInterval: tab, fallbackAdvance: adv)
+                                s[idx] == 0x09
+                                ? FontWidthTable.nextTabX(
+                                    after: curX, tabInterval: tab, fallbackAdvance: adv)
                                 : curX + adv
-                            if targetX < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
+                            if dx < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
                             curX = nextX
                         }
                         return contentLen
                     } ?? contentLen
             }
-            return line.range.lowerBound + min(localOffset, contentLen)
+            return line.range.lowerBound + localOffset
         }
 
         let shaped = shapedLine(at: index)
         let carets = shaped.caretOffsets
         let best: Int
-        if !shaped.hasComplexBiDi, !carets.isEmpty {
+        if !shaped.hasComplexBiDi {
             var low = 0
             var high = carets.count
             while low < high {
                 let mid = (low + high) / 2
                 if carets[mid] < point.x { low = mid + 1 } else { high = mid }
             }
-            if low == 0 {
-                best = 0
-            } else if low >= carets.count {
-                var idx = carets.count - 1
-                while idx > 0, carets[idx - 1] == carets[idx] { idx -= 1 }
-                best = idx
-            } else {
-                let rightDist = abs(carets[low] - point.x)
-                let leftDist = abs(carets[low - 1] - point.x)
-                var idx = leftDist <= rightDist ? low - 1 : low
-                while idx > 0, carets[idx - 1] == carets[idx] { idx -= 1 }
-                best = idx
-            }
+            var idx =
+                if low == 0 {
+                    0
+                } else if low >= carets.count {
+                    carets.count - 1
+                } else {
+                    abs(carets[low - 1] - point.x) <= abs(carets[low] - point.x) ? low - 1 : low
+                }
+            while idx > 0, carets[idx - 1] == carets[idx] { idx -= 1 }
+            best = idx
         } else {
-            var chosen = 0
-            var distance = CGFloat.infinity
-            for (position, x) in carets.enumerated() where abs(x - point.x) < distance {
-                distance = abs(x - point.x)
-                chosen = position
-            }
-            best = chosen
+            best =
+                carets.enumerated().min { abs($0.element - point.x) < abs($1.element - point.x) }?
+                .offset ?? 0
         }
         let offset = line.range.lowerBound + best
-        if offset == line.range.upperBound, line.endsWithNewline { return offset - 1 }
-        return offset
+        return (offset == line.range.upperBound && line.endsWithNewline) ? offset - 1 : offset
     }
 
-    func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
+    public func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange,
-            let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0
+            let adv = prepared.codeFontTable?.uniformASCIIAdvance
         {
             let clamped = min(max(0, localOffset), byteRange.count)
-            if !line.hasTabs {
-                return line.x + CGFloat(clamped) * table.uniformASCIIAdvance
-            }
-            let adv = table.uniformASCIIAdvance
+            if !line.hasTabs { return line.x + CGFloat(clamped) * adv }
             let tab = prepared.codeTabInterval
-            if let fastX = prepared.text.utf8.withContiguousStorageIfAvailable({ storage -> CGFloat in
-                let target = min(byteRange.upperBound, byteRange.lowerBound + clamped)
+            if let fastX = prepared.text.utf8.withContiguousStorageIfAvailable({ s -> CGFloat in
                 var x: CGFloat = 0
-                for idx in byteRange.lowerBound..<target {
+                for idx in byteRange.prefix(clamped) {
                     x =
-                        storage[idx] == 0x09
-                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab, fallbackAdvance: adv) : x + adv
+                        s[idx] == 0x09
+                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab, fallbackAdvance: adv)
+                        : x + adv
                 }
                 return line.x + x
             }) {
@@ -394,166 +335,131 @@ public extension TextLayout {
             }
         }
         let carets = shapedLine(at: index).caretOffsets
-        guard !carets.isEmpty else { return line.x }
         return carets[min(max(0, localOffset), carets.count - 1)]
     }
 
-    func caretRect(for utf16Offset: Int) -> CGRect? {
+    public func caretRect(for utf16Offset: Int) -> CGRect? {
         guard let index = lineIndex(forUTF16Offset: utf16Offset) else { return nil }
         let line = lines[index]
-        let clamped = min(max(0, utf16Offset), length)
-        let local = clamped - line.range.lowerBound
-        let x = caretX(forLocalOffset: local, inLineAt: index)
+        let x = caretX(
+            forLocalOffset: min(max(0, utf16Offset), length) - line.range.lowerBound,
+            inLineAt: index)
         return CGRect(x: x, y: line.top, width: 2, height: line.height)
     }
 
-    func isRightToLeft(at utf16Offset: Int) -> Bool? {
+    public func isRightToLeft(at utf16Offset: Int) -> Bool? {
         lineIndex(forUTF16Offset: utf16Offset).map { lines[$0].bidiIsRTL }
     }
 
-    func selectionRects(for range: Range<Int>) -> [CGRect] {
+    public func selectionRects(for range: Range<Int>) -> [CGRect] {
         guard !range.isEmpty, !lines.isEmpty else { return [] }
-        var low = 0
-        var high = lines.count
-        while low < high {
-            let mid = (low + high) / 2
-            if lines[mid].range.upperBound <= range.lowerBound { low = mid + 1 } else { high = mid }
-        }
+        let low = firstLine { $0.range.upperBound > range.lowerBound }
         guard low < lines.count, lines[low].range.lowerBound < range.upperBound else { return [] }
-
-        var last = low
-        var endHigh = lines.count
-        while last + 1 < endHigh {
-            let mid = (last + endHigh) / 2
-            if lines[mid].range.lowerBound < range.upperBound { last = mid } else { endHigh = mid }
-        }
-
+        let last = firstLine { $0.range.lowerBound >= range.upperBound } - 1
         if last - low > 512 {
-            var rects: [CGRect] = []
-            rects.append(contentsOf: singleLineSelectionRects(at: low, range: range))
-            let midTop = lines[low + 1].top
-            let midBottom = lines[last].top
+            var rects = singleLineSelectionRects(at: low, range: range)
+            let (midTop, midBottom) = (lines[low + 1].top, lines[last].top)
             if midBottom > midTop {
                 rects.append(
-                    CGRect(x: 0, y: midTop, width: max(size.width, lines[low].height / 3), height: midBottom - midTop))
+                    CGRect(
+                        x: 0, y: midTop, width: max(size.width, lines[low].height / 3),
+                        height: midBottom - midTop))
             }
             rects.append(contentsOf: singleLineSelectionRects(at: last, range: range))
             return rects
         }
-
-        var rects: [CGRect] = []
-        rects.reserveCapacity(last - low + 1)
-        for index in low...last {
-            rects.append(contentsOf: singleLineSelectionRects(at: index, range: range))
-        }
-        return rects
+        return (low...last).flatMap { singleLineSelectionRects(at: $0, range: range) }
     }
 
     private func singleLineSelectionRects(at index: Int, range: Range<Int>) -> [CGRect] {
         let line = lines[index]
-        guard line.range.lowerBound < range.upperBound, line.range.upperBound > range.lowerBound else { return [] }
-        let from = max(range.lowerBound, line.range.lowerBound) - line.range.lowerBound
-        let to = min(range.upperBound, line.range.upperBound) - line.range.lowerBound
-        var bottom = line.bottom
-        if index + 1 < lines.count, lines[index + 1].top - line.bottom <= 4 {
-            bottom = lines[index + 1].top
-        }
+        let selected = range.clamped(to: line.range)
+        let from = selected.lowerBound - line.range.lowerBound
+        let to = selected.upperBound - line.range.lowerBound
+        let bottom =
+            (index + 1 < lines.count && lines[index + 1].top - line.bottom <= 4)
+            ? lines[index + 1].top : line.bottom
+        let newlinePad: CGFloat =
+            (line.endsWithNewline && range.upperBound >= line.range.upperBound)
+            ? line.height / 3 : 0
 
-        if from == 0 && to >= line.range.count {
-            var width = max(0, line.width)
-            if line.endsWithNewline && range.upperBound >= line.range.upperBound {
-                width += line.height / 3
-            }
-            return [CGRect(x: line.x, y: line.top, width: width, height: bottom - line.top)]
+        if selected == line.range {
+            return [
+                CGRect(
+                    x: line.x, y: line.top, width: max(0, line.width) + newlinePad,
+                    height: bottom - line.top)
+            ]
         }
-
-        if let byteRange = line.fastASCIIByteRange,
-            let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0
-        {
-            let contentLen = byteRange.count
-            let x0 = caretX(forLocalOffset: min(from, contentLen), inLineAt: index)
-            var x1 = caretX(forLocalOffset: min(to, contentLen), inLineAt: index)
-            if line.endsWithNewline, range.upperBound >= line.range.upperBound {
-                x1 += line.height / 3
-            }
-            return [CGRect(x: min(x0, x1), y: line.top, width: max(0, abs(x1 - x0)), height: bottom - line.top)]
+        if line.fastASCIIByteRange != nil {
+            let x0 = caretX(forLocalOffset: from, inLineAt: index)
+            let x1 = caretX(forLocalOffset: to, inLineAt: index) + newlinePad
+            return [
+                CGRect(
+                    x: min(x0, x1), y: line.top, width: abs(x1 - x0), height: bottom - line.top)
+            ]
         }
-
         let shaped = shapedLine(at: index)
         if shaped.hasComplexBiDi {
-            let selStart = max(range.lowerBound, line.range.lowerBound)
-            let selEnd = min(range.upperBound, line.range.upperBound)
             var lineRects: [CGRect] = []
             var runLeft = line.x
             for run in shaped.runs {
                 let runRight = runLeft + run.visualWidth
                 defer { runLeft = runRight }
-                let lo = max(selStart, run.range.lowerBound)
-                let hi = min(selEnd, run.range.upperBound)
+                let (lo, hi) = (
+                    max(selected.lowerBound, run.range.lowerBound),
+                    min(selected.upperBound, run.range.upperBound)
+                )
                 guard lo < hi else { continue }
-                let loX: CGFloat
-                let hiX: CGFloat
-                if lo == run.range.lowerBound {
-                    loX = run.isRightToLeft ? runRight : runLeft
-                } else {
-                    loX = shaped.caretOffsets[lo - line.range.lowerBound]
-                }
-                if hi == run.range.upperBound {
-                    hiX = run.isRightToLeft ? runLeft : runRight
-                } else {
-                    hiX = shaped.caretOffsets[hi - line.range.lowerBound]
-                }
-                let minX = min(loX, hiX)
-                let maxX = max(loX, hiX)
+                let loX =
+                    lo == run.range.lowerBound
+                    ? (run.isRightToLeft ? runRight : runLeft)
+                    : shaped.caretOffsets[lo - line.range.lowerBound]
+                let hiX =
+                    hi == run.range.upperBound
+                    ? (run.isRightToLeft ? runLeft : runRight)
+                    : shaped.caretOffsets[hi - line.range.lowerBound]
+                let (minX, maxX) = (min(loX, hiX), max(loX, hiX))
                 guard maxX > minX else { continue }
-                let rect = CGRect(x: minX, y: line.top, width: maxX - minX, height: bottom - line.top)
-                if let last = lineRects.last, rect.minX <= last.maxX + 0.5 && rect.maxX >= last.minX - 0.5 {
+                let rect = CGRect(
+                    x: minX, y: line.top, width: maxX - minX, height: bottom - line.top)
+                if let last = lineRects.last,
+                    rect.minX <= last.maxX + 0.5 && rect.maxX >= last.minX - 0.5
+                {
                     lineRects[lineRects.count - 1] = last.union(rect)
                 } else {
                     lineRects.append(rect)
                 }
             }
             if !lineRects.isEmpty {
-                if line.endsWithNewline, range.upperBound >= line.range.upperBound {
-                    lineRects[lineRects.count - 1].size.width += line.height / 3
-                }
+                lineRects[lineRects.count - 1].size.width += newlinePad
                 return lineRects
             }
         }
-
-        let carets = shaped.caretOffsets
-        var minX = min(carets[min(from, carets.count - 1)], carets[min(to, carets.count - 1)])
-        var maxX = max(carets[min(from, carets.count - 1)], carets[min(to, carets.count - 1)])
-        if line.endsWithNewline, range.upperBound >= line.range.upperBound {
-            maxX += line.height / 3
-        }
-        if from == 0 { minX = min(minX, line.x) }
+        let (c0, c1) = (shaped.caretOffsets[from], shaped.caretOffsets[to])
+        let minX = from == 0 ? min(min(c0, c1), line.x) : min(c0, c1)
+        let maxX = max(c0, c1) + newlinePad
         return [CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top)]
     }
 
-    func link(at point: CGPoint) -> URL? {
+    public func link(at point: CGPoint) -> URL? {
         guard !links.isEmpty, let index = lineIndex(nearestY: point.y) else { return nil }
         let line = lines[index]
-        guard line.hasInlineDecorations, point.y >= line.top, point.y < line.bottom else { return nil }
+        guard line.hasInlineDecorations, point.y >= line.top, point.y < line.bottom else {
+            return nil
+        }
         let shaped = shapedLine(at: index)
         var runLeft = line.x
         for run in shaped.runs {
             let runRight = runLeft + run.visualWidth
             defer { runLeft = runRight }
             guard let link = run.linkIndex, links.indices.contains(link) else { continue }
-            let minX: CGFloat
-            let maxX: CGFloat
+            let (minX, maxX): (CGFloat, CGFloat)
             if shaped.hasComplexBiDi {
-                minX = runLeft
-                maxX = runRight
+                (minX, maxX) = (runLeft, runRight)
             } else {
-                let from = run.range.lowerBound - line.range.lowerBound
-                let to = run.range.upperBound - line.range.lowerBound
-                guard shaped.caretOffsets.indices.contains(from), shaped.caretOffsets.indices.contains(to) else {
-                    continue
-                }
-                minX = min(shaped.caretOffsets[from], shaped.caretOffsets[to])
-                maxX = max(shaped.caretOffsets[from], shaped.caretOffsets[to])
+                let from = shaped.caretOffsets[run.range.lowerBound - line.range.lowerBound]
+                let to = shaped.caretOffsets[run.range.upperBound - line.range.lowerBound]
+                (minX, maxX) = (min(from, to), max(from, to))
             }
             if point.x >= minX, point.x < maxX { return links[link] }
         }

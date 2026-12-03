@@ -88,6 +88,16 @@ struct ListLayoutTests {
         }
     }
 
+    @Test func splitGroupKeepsItsPlaceAfterLosingItsFirstRun() {
+        var layout = ListLayout()
+        layout.replace(ids: ["a0", "a1", "a2"], groups: ["a", "a", "a"]) { _ in 10 }
+        layout.replaceItems(1..<1, ids: ["b0"], groups: ["b"], heights: [10])
+        layout.replaceItems(0..<1, ids: ["c0"], groups: ["c"], heights: [10])
+        let place = CanvasSavedPlace(
+            anchorID: "a0", offsetIntoItem: 0, groupID: "a", offsetIntoGroup: 0)
+        #expect(layout.offset(for: place) == 20)
+    }
+
     @Test func selectableSpanFenwickTreeMatchesLinearSum() {
         var layout = ListLayout()
         let ids = (0..<50).map { "i\($0)" }

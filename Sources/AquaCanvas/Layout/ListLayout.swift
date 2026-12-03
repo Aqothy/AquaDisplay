@@ -1,9 +1,12 @@
 import CoreGraphics
 import Foundation
 
-// Fenwick trees over whole-point item heights and selectable UTF-16 spans give O(log n)
-// offset/hit/span queries.
+// Fenwick trees over item heights and selectable UTF-16 spans give O(log n) offset/hit/span queries,
+// with an O(1) splice shift log to avoid rehashing all IDs on mid-list edits.
 public struct ListLayout: Sendable {
+    private struct Edit: Sendable { let start, removed, added: Int }
+    private struct Entry: Sendable { let index, epoch: Int }
+
     public private(set) var ids: [String] = []
     public private(set) var groups: [String] = []
     public private(set) var heights: [CGFloat] = []
@@ -12,94 +15,154 @@ public struct ListLayout: Sendable {
     private var tree: [CGFloat] = [0]
     private var selectableSpans: [Int] = []
     private var selectableTree: [Int] = [0]
-    private var indices: [String: Int] = [:]
-    private var groupStarts: [String: Int] = [:]
+    private var indices: [String: Entry] = [:]
+    private var groupStarts: [String: Entry] = [:]
+    private var edits: [Edit] = []
+    private var hasDuplicateIDs = false
+    private var hasScatteredGroups = false
 
     public init() {}
-
     public var count: Int { ids.count }
     public var isEmpty: Bool { ids.isEmpty }
-
     public func id(at index: Int) -> String { ids[index] }
     public func height(at index: Int) -> CGFloat { heights[index] }
+    @inline(__always) public func isSelectable(at index: Int) -> Bool { selectableSpans[index] > 0 }
+    public func index(for id: String) -> Int? { indices[id].flatMap(resolve) }
+    private func groupStart(for group: String) -> Int? { groupStarts[group].flatMap(resolve) }
 
-    @inline(__always)
-    public func isSelectable(at index: Int) -> Bool { selectableSpans[index] > 0 }
-
-    public func index(for id: String) -> Int? { indices[id] }
-
-    private func groupStart(for group: String) -> Int? { groupStarts[group] }
+    private func resolve(_ entry: Entry) -> Int? {
+        var pos = entry.index
+        for edit in edits[entry.epoch...] where pos >= edit.start {
+            if pos < edit.start + edit.removed { return nil }
+            pos += edit.added - edit.removed
+        }
+        return pos
+    }
 
     public mutating func replace(
-        ids: [String],
-        groups: [String],
-        measured: [String: CGFloat] = [:],
-        selectableSpans newSpans: [Int]? = nil,
-        estimate: (Int) -> CGFloat
+        ids: [String], groups: [String], measured: [String: CGFloat] = [:],
+        selectableSpans newSpans: [Int]? = nil, estimate: (Int) -> CGFloat
     ) {
-        let oldHeights = heights
-        let previous = indices
-        self.ids = ids
-        self.groups = groups.count == ids.count ? groups : ids
-        heights = []
-        heights.reserveCapacity(ids.count)
-        for (index, id) in ids.enumerated() {
-            if let height = measured[id], height.isFinite {
-                heights.append(Self.clamped(height))
-            } else if let old = previous[id] {
-                heights.append(oldHeights[old])
-            } else {
-                heights.append(Self.clamped(estimate(index)))
-            }
+        // A snapshot: looking up through `self` while rebuilding it is measurably slower.
+        let previous = self
+        heights = ids.enumerated().map { position, id in
+            if let h = measured[id], h.isFinite { return Self.clamped(h) }
+            if let old = previous.index(for: id) { return previous.heights[old] }
+            return Self.clamped(estimate(position))
         }
-        selectableSpans =
-            if let newSpans, newSpans.count == ids.count { newSpans } else { [Int](repeating: 0, count: ids.count) }
+        self.ids = ids
+        self.groups = groups
+        selectableSpans = newSpans ?? [Int](repeating: 0, count: ids.count)
         rebuildIndex()
-        rebuildTree()
-        rebuildSelectableTree()
+        rebuildTrees()
     }
 
     public mutating func replaceItems(
-        _ range: Range<Int>,
-        ids newIDs: [String],
-        groups newGroups: [String],
-        heights newHeights: [CGFloat],
-        selectableSpans newSpans: [Int]? = nil
+        _ range: Range<Int>, ids newIDs: [String], groups newGroups: [String],
+        heights newHeights: [CGFloat], selectableSpans newSpans: [Int]? = nil
     ) {
         let start = range.lowerBound
+        let oldCount = ids.count
         let delta = newIDs.count - range.count
-        let clampedHeights = newHeights.map(Self.clamped)
+        let clamped = newHeights.map(Self.clamped)
+        let spans = newSpans ?? [Int](repeating: 0, count: newIDs.count)
 
+        if delta == 0 {
+            var unchanged = true
+            for i in 0..<newIDs.count {
+                if ids[start + i] != newIDs[i] || groups[start + i] != newGroups[i] {
+                    unchanged = false
+                }
+                setHeight(clamped[i], at: start + i)
+                setSelectableSpan(spans[i], at: start + i)
+            }
+            if unchanged { return }
+        }
+
+        // Copied: slices would share the arrays being spliced and trigger COW.
+        let removedIDs = Array(ids[range])
+        let removedGroups = Array(groups[range])
         ids.replaceSubrange(range, with: newIDs)
         groups.replaceSubrange(range, with: newGroups)
-        let resolvedSpans =
-            if let newSpans, newSpans.count == newIDs.count { newSpans } else { [Int](repeating: 0, count: newIDs.count) }
-        if delta == 0 {
-            for offset in 0..<clampedHeights.count {
-                setHeight(clampedHeights[offset], at: start + offset)
-                setSelectableSpan(resolvedSpans[offset], at: start + offset)
+        if delta != 0 {
+            if range.isEmpty && start == oldCount {
+                appendToTrees(heights: clamped, spans: spans)
+            } else {
+                heights.replaceSubrange(range, with: clamped)
+                selectableSpans.replaceSubrange(range, with: spans)
+                rebuildTrees()
             }
-        } else {
-            heights.replaceSubrange(range, with: clampedHeights)
-            selectableSpans.replaceSubrange(range, with: resolvedSpans)
-            rebuildTree()
-            rebuildSelectableTree()
         }
-        rebuildIndex()
+        if edits.count >= 256 {
+            rebuildIndex()
+            return
+        }
+        edits.append(Edit(start: start, removed: range.count, added: newIDs.count))
+        let epoch = edits.count
+
+        for oldID in removedIDs where index(for: oldID) == nil {
+            let next = hasDuplicateIDs ? ids.firstIndex(of: oldID) : nil
+            indices[oldID] = next.map { Entry(index: $0, epoch: epoch) }
+        }
+        let after = start + newGroups.count
+        if start > 0, after < groups.count, groups[start - 1] == groups[after],
+            newGroups.contains(where: { $0 != groups[after] })
+        {
+            hasScatteredGroups = true
+        }
+        var lastGroup: String?
+        for oldGroup in removedGroups where oldGroup != lastGroup {
+            lastGroup = oldGroup
+            guard groupStart(for: oldGroup) == nil else { continue }
+            let next =
+                hasScatteredGroups
+                ? groups.firstIndex(of: oldGroup)
+                : after < groups.count && groups[after] == oldGroup ? after : nil
+            groupStarts[oldGroup] = next.map { Entry(index: $0, epoch: epoch) }
+        }
+        for i in 0..<newIDs.count {
+            let pos = start + i
+            let id = newIDs[i]
+            if let existing = index(for: id) {
+                if existing != pos {
+                    hasDuplicateIDs = true
+                    if pos < existing { indices[id] = Entry(index: pos, epoch: epoch) }
+                }
+            } else {
+                indices[id] = Entry(index: pos, epoch: epoch)
+            }
+        }
+        lastGroup = nil
+        for i in 0..<newGroups.count where newGroups[i] != lastGroup {
+            let group = newGroups[i]
+            lastGroup = group
+            let pos = start + i
+            if let existing = groupStart(for: group) {
+                if pos < existing {
+                    if groups[pos..<existing].contains(where: { $0 != group }) {
+                        hasScatteredGroups = true
+                    }
+                    groupStarts[group] = Entry(index: pos, epoch: epoch)
+                } else if pos > existing, pos > 0, groups[pos - 1] != group {
+                    hasScatteredGroups = true
+                }
+            } else {
+                groupStarts[group] = Entry(index: pos, epoch: epoch)
+            }
+        }
     }
 
     public mutating func setHeights(_ updates: [String: CGFloat]) {
-        for (id, height) in updates {
-            guard height.isFinite, let index = index(for: id) else { continue }
-            setHeight(height, at: index)
+        for (id, h) in updates where h.isFinite {
+            if let idx = index(for: id) { setHeight(h, at: idx) }
         }
     }
 
     private mutating func setHeight(_ height: CGFloat, at index: Int) {
-        let height = Self.clamped(height)
-        let delta = height - heights[index]
+        let clamped = Self.clamped(height)
+        let delta = clamped - heights[index]
         guard delta != 0 else { return }
-        heights[index] = height
+        heights[index] = clamped
         totalHeight += delta
         var node = index + 1
         while node < tree.count {
@@ -108,27 +171,26 @@ public struct ListLayout: Sendable {
         }
     }
 
-    public func offset(at index: Int) -> CGFloat { prefix(index) }
-
+    public func offset(at index: Int) -> CGFloat { prefix(index, in: tree) }
     public func span(at index: Int) -> (minY: CGFloat, height: CGFloat) {
-        (prefix(index), heights[index])
+        (prefix(index, in: tree), heights[index])
     }
 
     public func index(at y: CGFloat) -> Int? {
         guard !ids.isEmpty else { return nil }
-        var position = 0
-        var remaining = y
+        var pos = 0
+        var rem = y
         var step = 1
         while step * 2 <= ids.count { step *= 2 }
         while step > 0 {
-            let next = position + step
-            if next <= ids.count, tree[next] <= remaining {
-                position = next
-                remaining -= tree[next]
+            let next = pos + step
+            if next <= ids.count, tree[next] <= rem {
+                pos = next
+                rem -= tree[next]
             }
             step /= 2
         }
-        return min(position, ids.count - 1)
+        return min(pos, ids.count - 1)
     }
 
     public func indices(overlapping minY: CGFloat, _ maxY: CGFloat) -> ClosedRange<Int>? {
@@ -141,126 +203,53 @@ public struct ListLayout: Sendable {
     public func readingPlace(
         atViewportTop top: CGFloat, includeFallbacks: Bool = true, replacingRange: Range<Int>? = nil
     ) -> ReadingPlace? {
-        guard let index = index(at: max(0, top)) else { return nil }
-        let itemTop = prefix(index)
-        let group = groups[index]
-        let start = groupStart(for: group) ?? index
-        let idsAbove: [String]
-        let groupsAbove: [String]
-        if let range = replacingRange {
-            if range.contains(index) {
-                let fallbackStart = max(0, range.lowerBound - 1)
-                idsAbove = Array(ids[fallbackStart..<index])
-                groupsAbove = Array(groups[fallbackStart..<index])
+        guard let idx = index(at: max(0, top)) else { return nil }
+        let itemTop = offset(at: idx)
+        let group = groups[idx]
+        let start = groupStart(for: group) ?? idx
+        let fallbackRange: Range<Int> =
+            if let r = replacingRange {
+                r.contains(idx) ? max(0, r.lowerBound - 1)..<idx : 0..<0
             } else {
-                idsAbove = []
-                groupsAbove = []
+                includeFallbacks ? 0..<idx : 0..<0
             }
-        } else if includeFallbacks {
-            idsAbove = Array(ids[..<index])
-            groupsAbove = Array(groups[..<index])
-        } else {
-            idsAbove = []
-            groupsAbove = []
-        }
         return ReadingPlace(
-            anchorID: ids[index],
-            offsetIntoItem: top - itemTop,
-            groupID: group,
-            offsetIntoGroup: itemTop - prefix(start) + top - itemTop,
-            idsAbove: idsAbove,
-            groupsAbove: groupsAbove)
+            anchorID: ids[idx], offsetIntoItem: top - itemTop, groupID: group,
+            offsetIntoGroup: top - offset(at: start),
+            idsAbove: Array(ids[fallbackRange]), groupsAbove: Array(groups[fallbackRange]))
     }
 
     public func offset(for place: ReadingPlace) -> CGFloat? {
-        if let index = index(for: place.anchorID) {
-            return prefix(index) + min(place.offsetIntoItem, heights[index])
+        if let idx = index(for: place.anchorID) {
+            return offset(at: idx) + min(place.offsetIntoItem, heights[idx])
         }
         if let start = groupStart(for: place.groupID) {
-            let startY = prefix(start)
+            let startY = offset(at: start)
             return startY + min(place.offsetIntoGroup, groupEnd(from: start) - startY)
         }
-        for index in place.idsAbove.indices.reversed() {
-            if let kept = self.index(for: place.idsAbove[index]) { return prefix(kept + 1) }
-            if let start = groupStart(for: place.groupsAbove[index]) { return groupEnd(from: start) }
+        for i in place.idsAbove.indices.reversed() {
+            if let kept = index(for: place.idsAbove[i]) { return offset(at: kept + 1) }
+            if let start = groupStart(for: place.groupsAbove[i]) { return groupEnd(from: start) }
         }
         return nil
     }
 
     public func offset(for saved: CanvasSavedPlace) -> CGFloat? {
-        if let index = index(for: saved.anchorID) {
-            return prefix(index) + min(saved.offsetIntoItem, heights[index])
+        if let idx = index(for: saved.anchorID) {
+            return offset(at: idx) + min(saved.offsetIntoItem, heights[idx])
         }
         if let start = groupStart(for: saved.groupID) {
-            let startY = prefix(start)
-            // Stay strictly inside the group so an under-estimated expandable placeholder still overlaps the viewport.
-            let span = groupEnd(from: start) - startY
-            return startY + min(saved.offsetIntoGroup, max(0, span - 1))
+            let startY = offset(at: start)
+            // Stay strictly inside the group so an under-estimated expandable placeholder overlaps the viewport.
+            return startY + min(saved.offsetIntoGroup, max(0, groupEnd(from: start) - startY - 1))
         }
         return nil
     }
 
-    private static func clamped(_ height: CGFloat) -> CGFloat {
-        height.isFinite ? max(1, height) : 1
-    }
-
-    private func prefix(_ count: Int) -> CGFloat {
-        var node = min(count, ids.count)
-        var sum: CGFloat = 0
-        while node > 0 {
-            sum += tree[node]
-            node -= node & -node
-        }
-        return sum
-    }
-
-    private func groupEnd(from start: Int) -> CGFloat {
-        var end = start + 1
-        while end < groups.count, groups[end] == groups[start] { end += 1 }
-        return prefix(end)
-    }
-
-    private mutating func rebuildIndex() {
-        indices.removeAll(keepingCapacity: true)
-        indices.reserveCapacity(ids.count)
-        groupStarts.removeAll(keepingCapacity: true)
-        var lastGroup: String?
-        for index in ids.indices {
-            let id = ids[index]
-            if indices[id] == nil { indices[id] = index }
-            let group = groups[index]
-            if group != lastGroup {
-                lastGroup = group
-                if groupStarts[group] == nil { groupStarts[group] = index }
-            }
-        }
-    }
-
-    private mutating func rebuildTree() {
-        let count = heights.count
-        tree.removeAll(keepingCapacity: true)
-        tree.reserveCapacity(count + 1)
-        tree.append(0)
-        guard count > 0 else {
-            totalHeight = 0
-            return
-        }
-        tree.append(contentsOf: heights)
-        var sum: CGFloat = 0
-        for node in 1...count {
-            sum += heights[node - 1]
-            let parent = node + (node & -node)
-            if parent <= count { tree[parent] += tree[node] }
-        }
-        totalHeight = sum
-    }
-
     public mutating func setSelectableSpan(_ span: Int, at index: Int) {
-        guard selectableSpans.indices.contains(index) else { return }
-        let clamped = max(0, span)
-        let delta = clamped - selectableSpans[index]
+        let delta = span - selectableSpans[index]
         guard delta != 0 else { return }
-        selectableSpans[index] = clamped
+        selectableSpans[index] += delta
         var node = index + 1
         while node < selectableTree.count {
             selectableTree[node] += delta
@@ -269,32 +258,98 @@ public struct ListLayout: Sendable {
     }
 
     public func selectableSpan(in range: Range<Int>) -> Int {
-        let lo = max(0, min(range.lowerBound, ids.count))
-        let hi = max(lo, min(range.upperBound, ids.count))
-        guard lo < hi else { return 0 }
-        return selectablePrefix(hi) - selectablePrefix(lo)
+        prefix(range.upperBound, in: selectableTree) - prefix(range.lowerBound, in: selectableTree)
     }
 
-    private func selectablePrefix(_ count: Int) -> Int {
+    private static func clamped(_ height: CGFloat) -> CGFloat {
+        height.isFinite ? max(1, height) : 1
+    }
+
+    private func prefix<T: AdditiveArithmetic>(_ count: Int, in bit: [T]) -> T {
         var node = min(count, ids.count)
-        var sum = 0
+        var sum = T.zero
         while node > 0 {
-            sum += selectableTree[node]
+            sum += bit[node]
             node -= node & -node
         }
         return sum
     }
 
-    private mutating func rebuildSelectableTree() {
-        let count = selectableSpans.count
+    private func groupEnd(from start: Int) -> CGFloat {
+        var end = start + 1
+        while end < groups.count, groups[end] == groups[start] { end += 1 }
+        return offset(at: end)
+    }
+
+    private mutating func rebuildIndex() {
+        edits.removeAll(keepingCapacity: true)
+        indices.removeAll(keepingCapacity: true)
+        indices.reserveCapacity(ids.count)
+        groupStarts.removeAll(keepingCapacity: true)
+        hasDuplicateIDs = false
+        hasScatteredGroups = false
+        var lastGroup: String?
+        for i in ids.indices {
+            if indices[ids[i]] == nil {
+                indices[ids[i]] = Entry(index: i, epoch: 0)
+            } else {
+                hasDuplicateIDs = true
+            }
+            if groups[i] != lastGroup {
+                lastGroup = groups[i]
+                if groupStarts[groups[i]] == nil {
+                    groupStarts[groups[i]] = Entry(index: i, epoch: 0)
+                } else {
+                    hasScatteredGroups = true
+                }
+            }
+        }
+    }
+
+    private mutating func rebuildTrees() {
+        let count = heights.count
+        tree.removeAll(keepingCapacity: true)
         selectableTree.removeAll(keepingCapacity: true)
+        tree.reserveCapacity(count + 1)
         selectableTree.reserveCapacity(count + 1)
+        tree.append(0)
         selectableTree.append(0)
-        guard count > 0 else { return }
+        guard count > 0 else {
+            totalHeight = 0
+            return
+        }
+        tree.append(contentsOf: heights)
         selectableTree.append(contentsOf: selectableSpans)
+        var sum: CGFloat = 0
         for node in 1...count {
+            sum += heights[node - 1]
             let parent = node + (node & -node)
-            if parent <= count { selectableTree[parent] += selectableTree[node] }
+            if parent <= count {
+                tree[parent] += tree[node]
+                selectableTree[parent] += selectableTree[node]
+            }
+        }
+        totalHeight = sum
+    }
+
+    private mutating func appendToTrees(heights newHeights: [CGFloat], spans newSpans: [Int]) {
+        heights.append(contentsOf: newHeights)
+        selectableSpans.append(contentsOf: newSpans)
+        tree.reserveCapacity(tree.count + newHeights.count)
+        selectableTree.reserveCapacity(selectableTree.count + newSpans.count)
+        for i in 0..<newHeights.count {
+            var sumH = newHeights[i]
+            totalHeight += sumH
+            var sumS = newSpans[i]
+            let node = tree.count
+            var bit = 1
+            while (node & bit) == 0 {
+                sumH += tree[node - bit]
+                sumS += selectableTree[node - bit]
+                bit <<= 1
+            }
+            tree.append(sumH)
+            selectableTree.append(sumS)
         }
     }
 }

@@ -325,6 +325,7 @@
         private func wideBlockDidScroll(_ scroller: CanvasWideBlockScrollView) {
             guard let itemID = scroller.itemID else { return }
             controller.scrollableRegionOffsets[itemID] = scroller.scrollX
+            controller.pauseBackfillBriefly(rebuildAfter: false)
         }
 
         public func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {

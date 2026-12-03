@@ -11,11 +11,8 @@ public enum TextLayoutEngine {
         public var alignsRTLToWidth: Bool
 
         public init(
-            lineSpacing: CGFloat,
-            wraps: Bool = true,
-            fixedLineHeight: CGFloat? = nil,
-            quoteBarWidth: CGFloat = 3,
-            alignsRTLToWidth: Bool = true
+            lineSpacing: CGFloat, wraps: Bool = true, fixedLineHeight: CGFloat? = nil,
+            quoteBarWidth: CGFloat = 3, alignsRTLToWidth: Bool = true
         ) {
             self.lineSpacing = lineSpacing
             self.wraps = wraps
@@ -29,8 +26,7 @@ public enum TextLayoutEngine {
         _ text: StyledText, width: CGFloat, options: Options, previous: PreparedText? = nil
     ) -> TextLayout {
         guard text.length > 0 else { return .empty }
-        let prepared = PreparedText(text, options: options, previous: previous)
-        return prepared.fit(width: width)
+        return PreparedText(text, options: options, previous: previous).fit(width: width)
     }
 
     // Matches Apple's composed character sequences plus UAX #29 GB4 control boundaries.
@@ -74,90 +70,74 @@ public enum TextLayoutEngine {
     }
 
     public static func isBiDiCodeUnit(_ u: unichar) -> Bool {
-        if u >= 0x0590 && u <= 0x08FF { return true }
-        if u >= 0x200E && u <= 0x200F { return true }
-        if u >= 0x202A && u <= 0x202E { return true }
-        if u >= 0x2066 && u <= 0x2069 { return true }
-        if u >= 0xD802 && u <= 0xD803 { return true }
-        if u >= 0xD83A && u <= 0xD83B { return true }
-        if u >= 0xFB1D && u <= 0xFDFF { return true }
-        if u >= 0xFE70 && u <= 0xFEFC { return true }
-        return false
+        (u >= 0x0590 && u <= 0x08FF) || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
+            || (u >= 0x2066 && u <= 0x2069) || (u >= 0xD802 && u <= 0xD803)
+            || (u >= 0xD83A && u <= 0xD83B)
+            || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFC)
     }
 
-    private enum StrongDirection { case ltr, rtl }
-
     @inline(__always)
-    private static func strongDirection(of unit: unichar) -> StrongDirection? {
-        if endsLine(unit) { return .ltr }
-        if (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A) { return .ltr }
-        if unit >= 0x0590 {
-            if unit == 0x061C || unit == 0x200F
-                || unit == 0xD802 || unit == 0xD803 || unit == 0xD83A || unit == 0xD83B
-                || (unit >= 0xFB1D && unit <= 0xFDFF) || (unit >= 0xFE70 && unit <= 0xFEFC)
+    private static func strongDirection(of u: unichar) -> Bool? {
+        if endsLine(u) || (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) { return false }
+        if u >= 0x0590 {
+            if u == 0x061C || u == 0x200F || u == 0xD802 || u == 0xD803 || u == 0xD83A
+                || u == 0xD83B
+                || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFC)
             {
-                return .rtl
+                return true
             }
-            if unit <= 0x08FF {
-                if let scalar = UnicodeScalar(unit), scalar.properties.isAlphabetic { return .rtl }
-            } else if unit == 0x200E {
-                return .ltr
-            } else if let scalar = UnicodeScalar(unit), scalar.properties.isAlphabetic {
-                return .ltr
-            }
-        } else if unit >= 0x00C0, let scalar = UnicodeScalar(unit), scalar.properties.isAlphabetic {
-            return .ltr
+            if u <= 0x08FF { return UnicodeScalar(u)?.properties.isAlphabetic == true ? true : nil }
+            if u == 0x200E || UnicodeScalar(u)?.properties.isAlphabetic == true { return false }
+        } else if u >= 0x00C0, UnicodeScalar(u)?.properties.isAlphabetic == true {
+            return false
         }
         return nil
     }
 
     public static func paragraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
-        let length = string.length
-        var index = max(0, start)
-        while index < length {
-            if let direction = strongDirection(of: string.character(at: index)) {
-                return direction == .rtl
-            }
-            index += 1
-        }
-        return false
+        scanIsRTL(string, startingAt: start, bidiParagraph: false)
     }
 
     public static func bidiParagraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
+        scanIsRTL(string, startingAt: start, bidiParagraph: true)
+    }
+
+    private static func scanIsRTL(_ string: NSString, startingAt start: Int, bidiParagraph: Bool)
+        -> Bool
+    {
         let length = string.length
-        var index = max(0, start)
-        while index < length {
-            let u = string.character(at: index)
-            if isBiDiParagraphSeparator(u) { return false }
-            if endsLine(u) {
-                index += 1
-                continue
-            }
-            if u >= 0xD800 && u <= 0xDBFF, index + 1 < length {
-                let lo = string.character(at: index + 1)
-                if lo >= 0xDC00 && lo <= 0xDFFF {
-                    let cp = 0x10000 + ((UInt32(u - 0xD800) << 10) | UInt32(lo - 0xDC00))
-                    if (cp >= 0x10800 && cp <= 0x10FFF) || (cp >= 0x1E800 && cp <= 0x1EFFF) {
-                        return true
-                    }
-                    if let scalar = UnicodeScalar(cp), scalar.properties.isAlphabetic {
-                        return false
-                    }
-                    index += 2
+        var i = max(0, start)
+        while i < length {
+            let u = string.character(at: i)
+            if bidiParagraph {
+                if isBiDiParagraphSeparator(u) { return false }
+                if endsLine(u) {
+                    i += 1
                     continue
                 }
+                if u >= 0xD800 && u <= 0xDBFF, i + 1 < length {
+                    let lo = string.character(at: i + 1)
+                    if lo >= 0xDC00 && lo <= 0xDFFF {
+                        let cp = 0x10000 + ((UInt32(u - 0xD800) << 10) | UInt32(lo - 0xDC00))
+                        if (cp >= 0x10800 && cp <= 0x10FFF) || (cp >= 0x1E800 && cp <= 0x1EFFF) {
+                            return true
+                        }
+                        if UnicodeScalar(cp)?.properties.isAlphabetic == true { return false }
+                        i += 2
+                        continue
+                    }
+                }
             }
-            if let direction = strongDirection(of: u) {
-                return direction == .rtl
-            }
-            index += 1
+            if let isRTL = strongDirection(of: u) { return isRTL }
+            i += 1
         }
         return false
     }
 
-    public static func lineOriginX(indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool) -> CGFloat {
-        guard isRTL, availableWidth.isFinite else { return indent }
-        return max(indent, availableWidth - lineWidth)
+    public static func lineOriginX(
+        indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool
+    ) -> CGFloat {
+        isRTL && availableWidth.isFinite ? max(indent, availableWidth - lineWidth) : indent
     }
 
     public static func needsCoreTextCarets(_ run: CTRun) -> Bool {
@@ -186,17 +166,16 @@ public enum TextLayoutEngine {
                 position = next - start
             }
             guard offsets.indices.contains(position) else { return }
-            if leadingEdge || offsets[position].isNaN { offsets[position] = indent + CGFloat(offset) }
+            if leadingEdge || offsets[position].isNaN {
+                offsets[position] = indent + CGFloat(offset)
+            }
         }
-        return filled(offsets, indent: indent, width: width)
-    }
-
-    private static func filled(_ offsets: [CGFloat], indent: CGFloat, width: CGFloat) -> [CGFloat] {
-        var offsets = offsets
         var last = indent
-        for index in offsets.indices {
-            if offsets[index].isNaN { offsets[index] = index == offsets.count - 1 ? max(last, indent + width) : last }
-            last = offsets[index]
+        for i in offsets.indices {
+            if offsets[i].isNaN {
+                offsets[i] = i == offsets.count - 1 ? max(last, indent + width) : last
+            }
+            last = offsets[i]
         }
         return offsets
     }

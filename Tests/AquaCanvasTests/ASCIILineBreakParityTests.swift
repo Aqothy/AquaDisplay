@@ -3,67 +3,59 @@ import Foundation
 import Testing
 @testable import AquaCanvas
 
+@MainActor
 struct ASCIILineBreakParityTests {
     private static let classSamples = Array("\n ()}\"!/.-|$%1a".utf16)
     private static let alphabet = [UInt16(0x0A)] + Array(UInt16(0x20)...UInt16(0x7E))
 
-    private struct System {
+    private static func expectSystemBreaks(_ units: [UInt16]) {
+        let text = String(decoding: units, as: UTF16.self)
+        var styled = StyledText()
+        styled.append(text, font: TextStyle.current().font(.body), style: TextRunStyle())
+        let fast = PreparedText(styled, options: .init(lineSpacing: 0)).paragraphs[0].segments
+            .filter(\.isPrimaryOpp).map { Int($0.end) }
         var tokenizer: CFStringTokenizer?
-
-        mutating func breaks(_ units: [UInt16]) -> [Int] {
-            let string = String(utf16CodeUnits: units, count: units.count) as CFString
-            return PreparedText.tokenizeRange(
-                cf: string, range: CFRange(location: 0, length: units.count), baseOffset: 0, reusable: &tokenizer)
+        let system = PreparedText.tokenizeRange(
+            text as NSString, range: CFRange(location: 0, length: units.count), reusable: &tokenizer)
+        if fast != system, let at = Set(fast).symmetricDifference(system).min() {
+            let context = units[max(0, at - 12)..<min(units.count, at + 12)]
+            Issue.record("break at \(at) differs in \(String(decoding: context, as: UTF16.self).debugDescription)")
         }
     }
 
-    private static func mismatch(_ units: [UInt16], _ system: inout System) -> String? {
-        let fast = PreparedText.fastASCIITokenize(units)
-        let expected = system.breaks(units)
-        guard fast != expected else { return nil }
-        return "\(String(decoding: units, as: UTF16.self).debugDescription): fast \(fast), system \(expected)"
-    }
-
+    // A newline resets line-break state, so many sequences are checked as lines of one text.
     @Test func everyFiveClassSequenceBreaksLikeTheSystem() {
-        var system = System()
-        var failures: [String] = []
         let samples = Self.classSamples
         for a in samples {
+            var units: [UInt16] = []
             for b in samples {
                 for c in samples {
                     for d in samples {
-                        for e in samples {
-                            if let failure = Self.mismatch([a, b, c, d, e], &system) { failures.append(failure) }
-                        }
+                        for e in samples { units += [a, b, c, d, e, 0x0A] }
                     }
                 }
             }
+            Self.expectSystemBreaks(units)
         }
-        #expect(failures.isEmpty, "\(failures.count) differ, first: \(failures.prefix(5))")
     }
 
     @Test func everyCharacterPairBreaksLikeTheSystem() {
-        var system = System()
-        var failures: [String] = []
         let contexts = Array("a1 (".utf16)
         for before in contexts {
+            var units: [UInt16] = []
             for x in Self.alphabet {
                 for y in Self.alphabet {
-                    for after in contexts {
-                        if let failure = Self.mismatch([before, x, y, after], &system) { failures.append(failure) }
-                    }
+                    for after in contexts { units += [before, x, y, after, 0x0A] }
                 }
             }
+            Self.expectSystemBreaks(units)
         }
-        #expect(failures.isEmpty, "\(failures.count) differ, first: \(failures.prefix(5))")
     }
 
     @Test(arguments: 0..<4) func randomTextBreaksLikeTheSystem(seed: UInt64) {
         var rng = TestRNG(seed: 0xA5C1_1000 ^ seed)
-        var system = System()
         let words = Array("abcdefghijklmnopqrstuvwxyzABCXYZ".utf16)
         let digits = Array("0123456789".utf16)
-        var failures: [String] = []
         for _ in 0..<1_000 {
             var units: [UInt16] = []
             for _ in 0..<rng.int(in: 1..<400) {
@@ -74,8 +66,7 @@ struct ASCIILineBreakParityTests {
                 default: units.append(rng.pick(Self.alphabet))
                 }
             }
-            if let failure = Self.mismatch(units, &system) { failures.append(failure) }
+            Self.expectSystemBreaks(units)
         }
-        #expect(failures.isEmpty, "\(failures.count) differ, first: \(failures.prefix(3))")
     }
 }
