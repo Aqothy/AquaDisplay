@@ -49,7 +49,10 @@ struct LineFitter {
         isFirstLine = true
         units = nil
         bidiIsRTL = hasBiDiUnits && TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base)
-        if para.coreTextHardLines.isEmpty { fitSegments(para) } else { fitWithTypesetter(para) }
+        switch para.content {
+        case .segments(let segments): fitSegments(segments, of: para)
+        case .coreTextHardLines(let hardLines): fit(hardLines)
+        }
     }
 
     private var availableWidth: Double {
@@ -105,9 +108,9 @@ struct LineFitter {
     }
 
     // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to chunked CTTypesetter.
-    private mutating func fitWithTypesetter(_ para: PreparedText.Paragraph) {
+    private mutating func fit(_ hardLines: [PreparedText.CoreTextHardLine]) {
         let wraps = prepared.options.wraps
-        for hard in para.coreTextHardLines {
+        for hard in hardLines {
             let (start, hardEnd) = (Int(hard.start), Int(hard.end))
             bidiIsRTL = hard.bidiIsRTL
             if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth)
@@ -157,8 +160,9 @@ struct LineFitter {
         }
     }
 
-    private mutating func fitSegments(_ para: PreparedText.Paragraph) {
-        let segments = para.segments
+    private mutating func fitSegments(
+        _ segments: [PreparedSegment], of para: PreparedText.Paragraph
+    ) {
         let count = segments.count
         let length = para.range.count
         var segIdx = 0

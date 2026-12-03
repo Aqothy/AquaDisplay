@@ -56,6 +56,16 @@ struct CanvasControllerTests {
         #expect(host.viewportTop == 545)
     }
 
+    @Test func setItemsForgetsHeightsOfChangedAndRemovedEvictedItems() {
+        let controller = CanvasController(configuration: CanvasConfiguration(laysOutItems: false))
+        controller.setItems(["same", "changed", "removed"].map { TestTextItem(id: $0, text: $0) })
+        controller.measuredItemHeights = ["same": 10, "changed": 20, "removed": 30]
+        controller.setItems([
+            TestTextItem(id: "same", text: "same"), TestTextItem(id: "changed", text: "longer text"),
+        ])
+        #expect(controller.measuredItemHeights == ["same": 10])
+    }
+
     @Test func topAnchoredFeedStartsAtTopAndNeverPinsToEnd() {
         let config = CanvasConfiguration(
             laysOutItems: false,

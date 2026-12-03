@@ -356,8 +356,9 @@ extension TextLayout {
         let low = firstLine { $0.range.upperBound > range.lowerBound }
         guard low < lines.count, lines[low].range.lowerBound < range.upperBound else { return [] }
         let last = firstLine { $0.range.lowerBound >= range.upperBound } - 1
+        var rects: [CGRect] = []
         if last - low > 512 {
-            var rects = singleLineSelectionRects(at: low, range: range)
+            appendSelectionRects(forLineAt: low, range: range, to: &rects)
             let (midTop, midBottom) = (lines[low + 1].top, lines[last].top)
             if midBottom > midTop {
                 rects.append(
@@ -365,13 +366,17 @@ extension TextLayout {
                         x: 0, y: midTop, width: max(size.width, lines[low].height / 3),
                         height: midBottom - midTop))
             }
-            rects.append(contentsOf: singleLineSelectionRects(at: last, range: range))
+            appendSelectionRects(forLineAt: last, range: range, to: &rects)
             return rects
         }
-        return (low...last).flatMap { singleLineSelectionRects(at: $0, range: range) }
+        rects.reserveCapacity(last - low + 1)
+        for index in low...last { appendSelectionRects(forLineAt: index, range: range, to: &rects) }
+        return rects
     }
 
-    private func singleLineSelectionRects(at index: Int, range: Range<Int>) -> [CGRect] {
+    private func appendSelectionRects(
+        forLineAt index: Int, range: Range<Int>, to rects: inout [CGRect]
+    ) {
         let line = lines[index]
         let selected = range.clamped(to: line.range)
         let from = selected.lowerBound - line.range.lowerBound
@@ -384,19 +389,19 @@ extension TextLayout {
             ? line.height / 3 : 0
 
         if selected == line.range {
-            return [
+            rects.append(
                 CGRect(
                     x: line.x, y: line.top, width: max(0, line.width) + newlinePad,
-                    height: bottom - line.top)
-            ]
+                    height: bottom - line.top))
+            return
         }
         if line.fastASCIIByteRange != nil {
             let x0 = caretX(forLocalOffset: from, inLineAt: index)
             let x1 = caretX(forLocalOffset: to, inLineAt: index) + newlinePad
-            return [
+            rects.append(
                 CGRect(
-                    x: min(x0, x1), y: line.top, width: abs(x1 - x0), height: bottom - line.top)
-            ]
+                    x: min(x0, x1), y: line.top, width: abs(x1 - x0), height: bottom - line.top))
+            return
         }
         let shaped = shapedLine(at: index)
         if shaped.hasComplexBiDi {
@@ -432,13 +437,15 @@ extension TextLayout {
             }
             if !lineRects.isEmpty {
                 lineRects[lineRects.count - 1].size.width += newlinePad
-                return lineRects
+                rects += lineRects
+                return
             }
         }
         let (c0, c1) = (shaped.caretOffsets[from], shaped.caretOffsets[to])
         let minX = from == 0 ? min(min(c0, c1), line.x) : min(c0, c1)
         let maxX = max(c0, c1) + newlinePad
-        return [CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top)]
+        rects.append(
+            CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top))
     }
 
     public func link(at point: CGPoint) -> URL? {

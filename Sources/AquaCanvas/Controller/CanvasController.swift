@@ -271,12 +271,20 @@ public final class CanvasController {
     }
 
     public func setItems(_ newItems: [any CanvasItem], measuredHeights: [String: CGFloat] = [:]) {
-        let versions = nextVersions(for: newItems)
+        let versions = newItems.map { item in
+            guard let i = layout.index(for: item.id) else { return 0 }
+            if items[i].isContentEqual(to: item) { return itemVersions[i] }
+            measuredItemHeights.removeValue(forKey: item.id)
+            return itemVersions[i] + 1
+        }
         let newIDs = Set(newItems.lazy.map(\.id))
         var dropped: [PreparedEntry] = []
-        for oldID in preparedItems.keys where !newIDs.contains(oldID) {
-            if let old = removePreparedItem(for: oldID) { dropped.append(old) }
-            measuredItemHeights.removeValue(forKey: oldID)
+        for id in preparedItems.keys where !newIDs.contains(id) {
+            if let old = removePreparedItem(for: id) { dropped.append(old) }
+        }
+        // Evicted items keep a measured height without a prepared entry.
+        for id in measuredItemHeights.keys where !newIDs.contains(id) {
+            measuredItemHeights.removeValue(forKey: id)
         }
         releaseOffMain(dropped)
         changeGeometry {
@@ -431,13 +439,6 @@ public final class CanvasController {
     private func selectableSpan(for item: any CanvasItem) -> Int {
         guard let s = item as? any SelectableCanvasItem, s.isSelectable else { return 0 }
         return 1 + (s.selectableUTF16Length(style: style) ?? 0)
-    }
-
-    private func nextVersions(for newItems: [any CanvasItem]) -> [Int] {
-        newItems.map { item in
-            guard let i = layout.index(for: item.id) else { return 0 }
-            return items[i].isContentEqual(to: item) ? itemVersions[i] : itemVersions[i] + 1
-        }
     }
 
     public func changeGeometry(

@@ -88,11 +88,20 @@ public final class PreparedText: Sendable {
         public let isRTL: Bool
         public let defaultMetrics: LineFontMetrics
         public let extraMetrics: [LineFontMetrics]
-        public let segments: [PreparedSegment]
-        public let coreTextHardLines: [CoreTextHardLine]
+        let content: Content
         public let isPureASCII: Bool
         public let hasInlineDecorations: Bool
         public let hasBiDiUnits: Bool
+
+        // A paragraph is fitted from one or the other, so sharing a field saves a retain per copy.
+        enum Content: Sendable {
+            case segments([PreparedSegment])
+            case coreTextHardLines([CoreTextHardLine])
+        }
+
+        public var segments: [PreparedSegment] {
+            if case .segments(let segments) = content { segments } else { [] }
+        }
 
         @inline(__always) func metrics(of segment: PreparedSegment) -> LineFontMetrics {
             switch segment.metricsIndex {
@@ -283,22 +292,28 @@ public final class PreparedText: Sendable {
             var idx = 0
             var lineByteStart = 0
             var lineUTF16Start = 0
+            var textStart = 0  // After the line's last tab, for uniform-width fonts.
             var colX: CGFloat = 0
             var visibleX: CGFloat = 0
             var lineIsPureASCII = true
             var lineHasTabs = false
             let (spVec, hiVec) = (SIMD16<UInt8>(repeating: 0x20), SIMD16<UInt8>(repeating: 0x7E))
 
+            // Uniform-width text is measured by its length, up to the next tab or line end.
+            func advanceUniformText(to end: Int) {
+                var visibleEnd = end
+                while visibleEnd > textStart && base[visibleEnd - 1] == 0x20 { visibleEnd -= 1 }
+                if visibleEnd > textStart {
+                    visibleX = colX + CGFloat(visibleEnd - textStart) * uniformAdv
+                }
+                colX += CGFloat(end - textStart) * uniformAdv
+            }
+
             func finishLine(contentEndByte: Int, lineEndUTF16: Int, endsWithNewline: Bool) {
                 let width: CGFloat
                 if lineIsPureASCII {
-                    if uniformAdv > 0 && !lineHasTabs {
-                        var visEnd = contentEndByte
-                        while visEnd > lineByteStart && base[visEnd - 1] == 0x20 { visEnd -= 1 }
-                        width = CGFloat(visEnd - lineByteStart) * uniformAdv
-                    } else {
-                        width = visibleX
-                    }
+                    if uniformAdv > 0 { advanceUniformText(to: contentEndByte) }
+                    width = visibleX
                 } else {
                     let measured = Self.measureNonASCIICodeLine(
                         code: code, byteRange: lineByteStart..<contentEndByte, table: table,
@@ -315,14 +330,16 @@ public final class PreparedText: Sendable {
             }
 
             while idx < count {
-                // SIMD16 fast path for uniform-width monospace printable ASCII runs (16 bytes/iter).
-                if uniformAdv > 0 && lineIsPureASCII && !lineHasTabs {
+                // Skips printable ASCII in uniform-width fonts, 16 bytes at a time.
+                if uniformAdv > 0 {
+                    let runStart = idx
                     while idx + 16 <= count {
                         let v = UnsafeRawPointer(base + idx).loadUnaligned(as: SIMD16<UInt8>.self)
                         if any((v .< spVec) .| (v .> hiVec)) { break }
                         idx += 16
-                        totalUTF16 += 16
                     }
+                    while idx < count, base[idx] >= 0x20, base[idx] <= 0x7E { idx += 1 }
+                    totalUTF16 += idx - runStart
                     if idx >= count { break }
                 }
                 let b = base[idx]
@@ -334,6 +351,7 @@ public final class PreparedText: Sendable {
                     idx += 1
                     lineByteStart = idx
                     lineUTF16Start = totalUTF16
+                    textStart = idx
                     colX = 0
                     visibleX = 0
                     lineIsPureASCII = true
@@ -343,20 +361,16 @@ public final class PreparedText: Sendable {
                     idx += 1
                 } else if b < 0x80 {
                     if b == 0x09 {
-                        if uniformAdv > 0 && !lineHasTabs && lineIsPureASCII {
-                            colX = CGFloat(idx - lineByteStart) * uniformAdv
-                            var visEnd = idx
-                            while visEnd > lineByteStart && base[visEnd - 1] == 0x20 { visEnd -= 1 }
-                            visibleX = CGFloat(visEnd - lineByteStart) * uniformAdv
+                        if uniformAdv > 0 {
+                            advanceUniformText(to: idx)
+                            textStart = idx + 1
                         }
                         lineHasTabs = true
                         colX = FontWidthTable.nextTabX(
                             after: colX, tabInterval: tabInterval, fallbackAdvance: fallbackAdv)
                     } else if b >= 0x20 && b <= 0x7E {
-                        if uniformAdv <= 0 || lineHasTabs {
-                            colX += CGFloat(asciiWidths[Int(b)])
-                            if b != 0x20 { visibleX = colX }
-                        }
+                        colX += CGFloat(asciiWidths[Int(b)])
+                        if b != 0x20 { visibleX = colX }
                     } else {
                         lineIsPureASCII = false
                     }
@@ -380,8 +394,7 @@ public final class PreparedText: Sendable {
             Paragraph(
                 styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,
                 isRTL: false,
-                defaultMetrics: table.baseMetrics, extraMetrics: [], segments: [],
-                coreTextHardLines: [],
+                defaultMetrics: table.baseMetrics, extraMetrics: [], content: .segments([]),
                 isPureASCII: false,
                 hasInlineDecorations: false, hasBiDiUnits: anyBiDi)
         ]
@@ -613,7 +626,7 @@ public final class PreparedText: Sendable {
         return Paragraph(
             styled: styled, range: range, runSlice: runSlice, isRTL: false,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
-            segments: segs, coreTextHardLines: [], isPureASCII: !leadingBOM,
+            content: .segments(segs), isPureASCII: !leadingBOM,
             hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: false)
     }
 
@@ -647,11 +660,12 @@ public final class PreparedText: Sendable {
         if hasControlOrTab {
             return Paragraph(
                 styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
-                defaultMetrics: fonts.defaultMetrics, extraMetrics: [], segments: [],
-                coreTextHardLines: measureCoreTextHardLines(
-                    units: units, pStart: pStart, nsString: nsString, runs: allRuns,
-                    runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
-                    wraps: options.wraps),
+                defaultMetrics: fonts.defaultMetrics, extraMetrics: [],
+                content: .coreTextHardLines(
+                    measureCoreTextHardLines(
+                        units: units, pStart: pStart, nsString: nsString, runs: allRuns,
+                        runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
+                        wraps: options.wraps)),
                 isPureASCII: false,
                 hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
         }
@@ -726,7 +740,7 @@ public final class PreparedText: Sendable {
         return Paragraph(
             styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
-            segments: segs, coreTextHardLines: [], isPureASCII: false,
+            content: .segments(segs), isPureASCII: false,
             hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
     }
 
@@ -1006,7 +1020,9 @@ public final class PreparedText: Sendable {
     }
 
     private static func paragraphBytes(_ p: Paragraph) -> Int {
-        p.segments.count * MemoryLayout<PreparedSegment>.stride + p.coreTextHardLines.count
-            * MemoryLayout<CoreTextHardLine>.stride + 96
+        switch p.content {
+        case .segments(let segments): segments.count * MemoryLayout<PreparedSegment>.stride + 96
+        case .coreTextHardLines(let lines): lines.count * MemoryLayout<CoreTextHardLine>.stride + 96
+        }
     }
 }
