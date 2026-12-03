@@ -22,7 +22,7 @@ actor LayoutQueue {
         func prepare() -> PreparedEntry {
             PreparedEntry(
                 itemID: item.id, key: key,
-                content: item.prepare(width: key.width, context: context, previous: previous))
+                content: item.prepare(for: key.constraint, context: context, previous: previous))
         }
     }
 
@@ -31,7 +31,7 @@ actor LayoutQueue {
         case expandAndPrepare(
             source: any ExpandableDisplayItem,
             sourceVersion: Int,
-            width: CGFloat,
+            constraint: DisplaySizeConstraint,
             context: DisplayContext)
     }
 
@@ -58,7 +58,9 @@ actor LayoutQueue {
 
     private enum WorkKey: Equatable {
         case prepare(LayoutKey)
-        case expand(sourceID: String, sourceVersion: Int, width: CGFloat, themeVersion: Int)
+        case expand(
+            sourceID: String, sourceVersion: Int, constraint: DisplaySizeConstraint,
+            themeVersion: Int)
     }
 
     private var urgent: [String: Job] = [:]
@@ -85,9 +87,9 @@ actor LayoutQueue {
         switch work {
         case .prepare(let request):
             .prepare(request.key)
-        case .expandAndPrepare(let source, let version, let width, let context):
+        case .expandAndPrepare(let source, let version, let constraint, let context):
             .expand(
-                sourceID: source.id, sourceVersion: version, width: width,
+                sourceID: source.id, sourceVersion: version, constraint: constraint,
                 themeVersion: context.themeVersion)
         }
     }
@@ -169,14 +171,14 @@ actor LayoutQueue {
         switch work {
         case .prepare(let request):
             return .prepared(request.prepare())
-        case .expandAndPrepare(let source, let version, let width, let context):
+        case .expandAndPrepare(let source, let version, let constraint, let context):
             let items = source.expand(context: context)
             let key = LayoutKey(
-                contentVersion: 0, width: width, themeVersion: context.themeVersion)
+                contentVersion: 0, constraint: constraint, themeVersion: context.themeVersion)
             let entries = items.map { item in
                 PreparedEntry(
                     itemID: item.id, key: key,
-                    content: item.prepare(width: width, context: context, previous: nil))
+                    content: item.prepare(for: constraint, context: context, previous: nil))
             }
             return .expanded(source: source, sourceVersion: version, items: items, entries: entries)
         }

@@ -20,7 +20,7 @@ struct ListLayoutTests {
             heights.append(CGFloat(rng.int(in: 1..<90)))
         }
         var layout = ListLayout()
-        layout.replace(ids: ids, groups: groups) { heights[$0] }
+        layout.replace(ids: ids, groups: groups) { CGSize(width: 400, height: heights[$0]) }
         var everIDs = Set(ids)
         var everGroups = Set(groups)
 
@@ -66,7 +66,8 @@ struct ListLayoutTests {
                     newHeights.append(CGFloat(rng.int(in: 1..<90)))
                 }
                 layout.replaceItems(
-                    start..<end, ids: newIDs, groups: newGroups, heights: newHeights)
+                    start..<end, ids: newIDs, groups: newGroups,
+                    sizes: newHeights.map { CGSize(width: 400, height: $0) })
                 ids.replaceSubrange(start..<end, with: newIDs)
                 groups.replaceSubrange(start..<end, with: newGroups)
                 heights.replaceSubrange(start..<end, with: newHeights)
@@ -74,7 +75,7 @@ struct ListLayoutTests {
                 everGroups.formUnion(newGroups)
             }
             var rebuilt = ListLayout()
-            rebuilt.replace(ids: ids, groups: groups) { heights[$0] }
+            rebuilt.replace(ids: ids, groups: groups) { CGSize(width: 400, height: heights[$0]) }
             #expect(layout.ids == ids, "seed \(seed) step \(step)")
             #expect(layout.totalHeight == rebuilt.totalHeight, "seed \(seed) step \(step)")
             for index in 0...ids.count {
@@ -99,9 +100,13 @@ struct ListLayoutTests {
 
     @Test func splitGroupKeepsItsPlaceAfterLosingItsFirstRun() {
         var layout = ListLayout()
-        layout.replace(ids: ["a0", "a1", "a2"], groups: ["a", "a", "a"]) { _ in 10 }
-        layout.replaceItems(1..<1, ids: ["b0"], groups: ["b"], heights: [10])
-        layout.replaceItems(0..<1, ids: ["c0"], groups: ["c"], heights: [10])
+        layout.replace(ids: ["a0", "a1", "a2"], groups: ["a", "a", "a"]) { _ in
+            CGSize(width: 400, height: 10)
+        }
+        layout.replaceItems(
+            1..<1, ids: ["b0"], groups: ["b"], sizes: [CGSize(width: 400, height: 10)])
+        layout.replaceItems(
+            0..<1, ids: ["c0"], groups: ["c"], sizes: [CGSize(width: 400, height: 10)])
         let place = DisplaySavedPlace(
             anchorID: "a0", offsetIntoItem: 0, groupID: "a", offsetIntoGroup: 0)
         #expect(layout.offset(for: place) == 20)
@@ -111,7 +116,9 @@ struct ListLayoutTests {
         var layout = ListLayout()
         let ids = (0..<50).map { "i\($0)" }
         let spans = (0..<50).map { $0.isMultiple(of: 3) ? 0 : ($0 * 7 + 5) }
-        layout.replace(ids: ids, groups: ids, selectableSpans: spans) { _ in 30 }
+        layout.replace(ids: ids, groups: ids, selectableSpans: spans) { _ in
+            CGSize(width: 400, height: 30)
+        }
         #expect(layout.selectableSpan(in: 0..<50) == spans.reduce(0, +))
         #expect(layout.selectableSpan(in: 10..<25) == spans[10..<25].reduce(0, +))
         layout.setSelectableSpan(100, at: 15)

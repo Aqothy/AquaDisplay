@@ -114,40 +114,38 @@ final class DisplayItemMounter {
         let trackMetrics = tracksPlacementMetrics
         var staleVisibleItems = 0
         var visibleWidthLag: CGFloat = 0
-        if let range = geometry.indices(overlapping: max(0, drawn.minY), drawn.maxY) {
-            for itemIndex in range {
-                let (minY, height) = geometry.span(at: itemIndex)
-                let frame = CGRect(x: 0, y: minY, width: documentWidth, height: height)
-                guard let entry = controller.preparedEntry(forItemAt: itemIndex) else {
-                    missingLayouts.append(itemIndex)
-                    if frame.maxY <= visible.minY {
-                        spanTop = max(spanTop, frame.maxY)
-                    } else if frame.minY >= visible.maxY {
-                        spanBottom = min(spanBottom, frame.minY)
-                    } else {
-                        spanTop = visible.midY
-                        spanBottom = visible.midY
-                    }
-                    continue
+        for itemIndex in geometry.indices(overlapping: drawn) {
+            let frame = geometry.frame(forItemAt: itemIndex)
+            guard let entry = controller.preparedEntry(forItemAt: itemIndex) else {
+                missingLayouts.append(itemIndex)
+                if frame.maxY <= visible.minY {
+                    spanTop = max(spanTop, frame.maxY)
+                } else if frame.minY >= visible.maxY {
+                    spanBottom = min(spanBottom, frame.minY)
+                } else {
+                    spanTop = visible.midY
+                    spanBottom = visible.midY
                 }
-                if trackMetrics, frame.intersects(visible) {
-                    if entry.key.width != controller.columnWidth {
-                        staleVisibleItems += 1
-                        visibleWidthLag = max(
-                            visibleWidthLag, abs(entry.key.width - controller.columnWidth))
-                    }
-                    if entry.height != frame.height {
-                        placementMetrics.misplacedItems += 1
-                    }
-                }
-                mount(
-                    controller.items[itemIndex], index: itemIndex, frame: frame, entry: entry,
-                    controller: controller,
-                    documentWidth: documentWidth, visible: visible, drawn: drawn,
-                    appearance: appearance,
-                    scale: scale,
-                    colorSpace: space, showsContent: showsContent, frameDraws: frameDraws)
+                continue
             }
+            if trackMetrics, frame.intersects(visible) {
+                let expectedWidth = controller.itemWidth
+                if entry.key.width != expectedWidth {
+                    staleVisibleItems += 1
+                    visibleWidthLag = max(
+                        visibleWidthLag, abs(entry.key.width - expectedWidth))
+                }
+                if entry.height != frame.height {
+                    placementMetrics.misplacedItems += 1
+                }
+            }
+            mount(
+                controller.items[itemIndex], index: itemIndex, frame: frame, entry: entry,
+                controller: controller,
+                visible: visible, drawn: drawn,
+                appearance: appearance,
+                scale: scale,
+                colorSpace: space, showsContent: showsContent, frameDraws: frameDraws)
         }
         activeFrameDraws = nil
         frameDraws.draw()
@@ -160,11 +158,10 @@ final class DisplayItemMounter {
 
         for (id, layer) in mounted where layer.placementStamp != stamp {
             if let index = geometry.index(for: id), controller.items[index].id == id {
-                let (minY, height) = geometry.span(at: index)
-                let frame = CGRect(x: 0, y: minY, width: documentWidth, height: height)
-                if frame.minY < kept.maxY, frame.maxY > kept.minY {
-                    if layer.placedFrame.minY != frame.minY {
-                        layer.placedFrame.origin.y = frame.minY
+                let frame = geometry.frame(forItemAt: index)
+                if frame.intersects(kept) {
+                    if layer.placedFrame.origin != frame.origin {
+                        layer.placedFrame.origin = frame.origin
                         layer.frame = layer.placedFrame
                         let origin = layer.placedFrame.origin
                         if layer.hasOverlays,
@@ -213,12 +210,10 @@ final class DisplayItemMounter {
     private func mount(
         _ item: any DisplayItem, index: Int, frame: CGRect, entry: PreparedEntry,
         controller: DisplayController,
-        documentWidth: CGFloat, visible: CGRect, drawn: CGRect, appearance: DisplayAppearance,
+        visible: CGRect, drawn: CGRect, appearance: DisplayAppearance,
         scale: CGFloat,
         colorSpace: CGColorSpace, showsContent: Bool, frameDraws: FrameBandDraws
     ) {
-        let width = entry.key.width
-        let x = max(0, ((documentWidth - width) / 2).rounded(.down))
         let layer: DisplayItemLayer
         if let existing = mounted[item.id] {
             layer = existing
@@ -228,7 +223,8 @@ final class DisplayItemMounter {
             mounted[item.id] = layer
         }
         layer.placementStamp = stamp
-        let target = CGRect(x: x, y: frame.minY, width: width, height: frame.height)
+        let target = CGRect(
+            x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
         if layer.placedFrame != target {
             layer.placedFrame = target
             layer.frame = target
@@ -239,11 +235,11 @@ final class DisplayItemMounter {
             scale: scale, colorSpace: colorSpace)
         layer.showSelection(
             hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
-        let local = drawn.offsetBy(dx: -x, dy: -frame.minY)
-        let localVisible = showsContent ? visible.offsetBy(dx: -x, dy: -frame.minY) : .null
+        let local = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let localVisible = showsContent ? visible.offsetBy(dx: -frame.minX, dy: -frame.minY) : .null
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
         layer.releaseBands(outside: local.insetBy(dx: 0, dy: -visible.height))
-        let origin = CGPoint(x: x, y: frame.minY)
+        let origin = frame.origin
         if layer.overlaysKey != entry.key || layer.overlaysOrigin != origin {
             layer.overlaysKey = entry.key
             layer.overlaysOrigin = origin

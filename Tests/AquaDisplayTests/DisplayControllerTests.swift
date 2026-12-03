@@ -39,13 +39,16 @@ struct DisplayControllerTests {
 
     @Test func bottomAnchoredChatFollowsEndAndPreservesReadingPlaceOnPrepend() {
         let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
             laysOutItems: false,
-            scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
+            scrollBehavior: .bottomPinned)
         let controller = DisplayController(configuration: config)
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "i\($0)", text: "Message \($0)") }
         controller.setItems(
-            initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
+            initial,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: initial.map { ($0.id, CGSize(width: 608, height: 50)) }))
         controller.attach(host)
 
         #expect(host.isContentVisible)
@@ -59,24 +62,30 @@ struct DisplayControllerTests {
         // Prepend 4 older items of 50 pt each -> document grows by 200 pt above reader.
         let older = (0..<4).map { TestTextItem(id: "old\($0)", text: "Older \($0)") }
         controller.replaceItems(
-            0..<0, with: older, heights: Dictionary(uniqueKeysWithValues: older.map { ($0.id, 50) })
+            0..<0, with: older,
+            sizes: Dictionary(
+                uniqueKeysWithValues: older.map { ($0.id, CGSize(width: 608, height: 50)) })
         )
         #expect(host.viewportTop == 465)
 
         // Grow item i0 above reader from 50 -> 130 (+80 pt).
-        controller.setHeights(["i0": 130])
+        controller.setSizes(["i0": CGSize(width: 608, height: 130)])
         #expect(host.viewportTop == 545)
     }
 
     @Test func setItemsForgetsHeightsOfChangedAndRemovedEvictedItems() {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setItems(["same", "changed", "removed"].map { TestTextItem(id: $0, text: $0) })
-        controller.measuredItemHeights = ["same": 10, "changed": 20, "removed": 30]
+        controller.measuredItemSizes = [
+            "same": CGSize(width: 600, height: 10),
+            "changed": CGSize(width: 600, height: 20),
+            "removed": CGSize(width: 600, height: 30),
+        ]
         controller.setItems([
             TestTextItem(id: "same", text: "same"),
             TestTextItem(id: "changed", text: "longer text"),
         ])
-        #expect(controller.measuredItemHeights == ["same": 10])
+        #expect(controller.measuredItemSizes == ["same": CGSize(width: 600, height: 10)])
     }
 
     @Test func setItemsFastPathsMatchFullReplacementSemantics() {
@@ -89,56 +98,69 @@ struct DisplayControllerTests {
         let key = LayoutKey(
             contentVersion: 0, width: 600, themeVersion: controller.appearance.themeVersion)
         controller.storePreparedItem(
-            PreparedEntry(itemID: "a", key: key, content: EmptyPreparedItem(height: 10)))
-        controller.measuredItemHeights = ["a": 10, "b": 20]
+            PreparedEntry(itemID: "a", key: key, content: EmptyPreparedItem(width: 600, height: 10)))
+        controller.measuredItemSizes = [
+            "a": CGSize(width: 600, height: 10),
+            "b": CGSize(width: 600, height: 20),
+        ]
 
         // Same IDs/order, partial content change.
         controller.setItems([
             TestTextItem(id: "a", text: "v1"),
             TestTextItem(id: "b", text: "v2"),
         ])
-        #expect(controller.measuredItemHeights == ["a": 10])
+        #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
         #expect(controller.preparedItems.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [0, 1])
 
         // Same IDs/order, every item changes content.
-        controller.measuredItemHeights = ["a": 10, "b": 25]
+        controller.measuredItemSizes = [
+            "a": CGSize(width: 600, height: 10),
+            "b": CGSize(width: 600, height: 25),
+        ]
         controller.setItems([
             TestTextItem(id: "a", text: "v2"),
             TestTextItem(id: "b", text: "v3"),
         ])
-        #expect(controller.measuredItemHeights.isEmpty)
+        #expect(controller.measuredItemSizes.isEmpty)
         #expect(controller.preparedItems.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [1, 2])
 
         // Appending/prepending keeps all old items (matchedPrefix == items.count) and preserves
         // heights of unchanged items while forgetting changed ones.
-        controller.measuredItemHeights = ["a": 10, "b": 25]
+        controller.measuredItemSizes = [
+            "a": CGSize(width: 600, height: 10),
+            "b": CGSize(width: 600, height: 25),
+        ]
         controller.setItems([
             TestTextItem(id: "pre", text: "p"),
             TestTextItem(id: "a", text: "v2"),
             TestTextItem(id: "b", text: "v4"),
             TestTextItem(id: "post", text: "q"),
         ])
-        #expect(controller.measuredItemHeights == ["a": 10])
+        #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
         #expect(controller.preparedItems.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [0, 1, 3, 0])
 
         // Full ID replacement (e.g. switching lists) drops old prepared entries and old heights
         // while preserving any height pre-populated for an incoming item.
-        controller.measuredItemHeights = ["a": 10, "b": 25, "c": 40]
+        controller.measuredItemSizes = [
+            "a": CGSize(width: 600, height: 10),
+            "b": CGSize(width: 600, height: 25),
+            "c": CGSize(width: 600, height: 40),
+        ]
         controller.setItems([
             TestTextItem(id: "c", text: "new1"),
             TestTextItem(id: "d", text: "new2"),
         ])
-        #expect(controller.measuredItemHeights == ["c": 40])
+        #expect(controller.measuredItemSizes == ["c": CGSize(width: 600, height: 40)])
         #expect(controller.preparedItems.isEmpty)
         #expect(controller.preparedBytes == 0)
         #expect(controller.itemVersions == [0, 0])
 
         // Clearing to empty drops everything.
         controller.setItems([])
-        #expect(controller.measuredItemHeights.isEmpty)
+        #expect(controller.measuredItemSizes.isEmpty)
         #expect(controller.preparedItems.isEmpty)
     }
 
@@ -150,7 +172,9 @@ struct DisplayControllerTests {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let items = (0..<15).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
         controller.setItems(
-            items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
+            items,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 640, height: 60)) }))
         controller.attach(host)
 
         #expect(host.isContentVisible)
@@ -160,29 +184,33 @@ struct DisplayControllerTests {
         // Appending more items at the tail must keep viewport at top (0).
         let more = (15..<20).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
         controller.replaceItems(
-            15..<15, with: more, heights: Dictionary(uniqueKeysWithValues: more.map { ($0.id, 60) })
+            15..<15, with: more,
+            sizes: Dictionary(
+                uniqueKeysWithValues: more.map { ($0.id, CGSize(width: 640, height: 60)) })
         )
         #expect(host.viewportTop == 0)
     }
 
     @Test func savedPlaceAndMeasuredSizesRoundTrip() throws {
         let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
             laysOutItems: false,
-            scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
+            scrollBehavior: .bottomPinned)
         let first = DisplayController(configuration: config)
         let host1 = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let items = (0..<20).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
-        let heights = Dictionary(uniqueKeysWithValues: items.map { ($0.id, CGFloat(50)) })
-        first.setItems(items, measuredHeights: heights)
+        let sizes = Dictionary(
+            uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 608, height: 50)) })
+        first.setItems(items, measuredSizes: sizes)
         first.attach(host1)
-        first.recordMeasuredHeights(heights)
+        first.recordMeasuredSizes(sizes)
         host1.simulateReaderScroll(to: 275, controller: first)
 
         let saved = try #require(first.savedPlace())
         let snapshot = try #require(first.snapshotMeasuredSizes())
         #expect(saved.anchorID == "r5")
         #expect(saved.offsetIntoItem == 25)
-        #expect(snapshot.itemHeights["r5"] == 50)
+        #expect(snapshot.itemSizes["r5"]?.height == 50)
 
         let second = DisplayController(configuration: config)
         let host2 = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
@@ -283,7 +311,9 @@ struct DisplayControllerTests {
         controller.onNearLeadingEdge = { leadingHits += 1 }
         let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
         controller.setItems(
-            items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 50) }))
+            items,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
         controller.attach(host)
 
         #expect(leadingHits == 0)
@@ -299,13 +329,16 @@ struct DisplayControllerTests {
 
     @Test func selectingTextStopsBottomFollowingUntilReaderReturnsToEnd() {
         let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
             laysOutItems: false,
-            scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
+            scrollBehavior: .bottomPinned)
         let controller = DisplayController(configuration: config)
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
         controller.setItems(
-            initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
+            initial,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: initial.map { ($0.id, CGSize(width: 608, height: 50)) }))
         controller.attach(host)
 
         #expect(controller.isFollowing)
@@ -319,7 +352,7 @@ struct DisplayControllerTests {
         #expect(!controller.isFollowing)
 
         // Growing the last item simulates incoming streamed lines.
-        controller.setHeights(["m19": 250])
+        controller.setSizes(["m19": CGSize(width: 608, height: 250)])
         #expect(host.viewportTop == 700)
         #expect(!controller.isEndVisible)
 

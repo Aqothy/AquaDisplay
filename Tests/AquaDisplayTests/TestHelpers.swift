@@ -80,6 +80,7 @@ final class FakeDisplayHost: DisplayViewportHost {
     var needsFrameUpdates = false
     var animatesJumps = false
     var stopDecelerationCount = 0
+    var onDocumentHeightChange: ((CGFloat) -> Void)?
 
     init(viewport: DisplayViewport? = DisplayViewport(size: CGSize(width: 640, height: 480))) {
         self.viewport = viewport
@@ -87,6 +88,7 @@ final class FakeDisplayHost: DisplayViewportHost {
 
     func setDocumentHeight(_ height: CGFloat) {
         documentHeight = height
+        onDocumentHeightChange?(height)
     }
 
     func setViewportTop(_ top: CGFloat) {
@@ -150,19 +152,20 @@ struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
         text.isEmpty ? nil : DisplayAccessibilityDescriptor(label: text)
     }
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
         let font = TestFonts.body
         let lineHeight = font.lineHeight + 2
         let charsPerLine = max(
-            1, Int((max(1, width) / max(6, font.pointSize * 0.52)).rounded(.down)))
+            1, Int((max(1, constraint.width) / max(6, font.pointSize * 0.52)).rounded(.down)))
         let lines = max(1, (text.count + charsPerLine - 1) / charsPerLine)
-        return max(1, ceil(CGFloat(lines) * lineHeight + 12))
+        return CGSize(width: constraint.width, height: max(1, ceil(CGFloat(lines) * lineHeight + 12)))
     }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
-        let available = max(1, width)
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
+        let available = max(1, constraint.width)
         let styled = StyledText(text, font: TestFonts.body)
         let options = TextLayoutOptions(lineSpacing: 2)
         let layout = TextLayoutEngine.layout(
@@ -170,22 +173,23 @@ struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
             previous: (previous as? Prepared)?.layout.prepared)
         let origin = CGPoint(x: 0, y: 6)
         return Prepared(
-            layout: layout, origin: origin, height: max(1, ceil(12 + layout.size.height)),
+            layout: layout, origin: origin,
+            size: CGSize(width: available, height: max(1, ceil(12 + layout.size.height))),
             isSelectable: isSelectable)
     }
 
     struct Prepared: SelectablePreparedItem {
         let layout: TextLayout
         let origin: CGPoint
-        let height: CGFloat
+        let size: CGSize
         let isSelectable: Bool
 
         var textSegments: [TextSegment] {
             isSelectable ? [TextSegment(layout: layout, origin: origin, start: 0)] : []
         }
 
-        func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
-            Self.tightTextBounds(layout, at: origin, itemWidth: itemWidth, itemHeight: itemHeight)
+        func paintedBounds(in itemSize: CGSize) -> CGRect {
+            Self.tightTextBounds(layout, at: origin, in: itemSize)
         }
 
         func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
@@ -224,12 +228,15 @@ struct LazyPlaceholderItem: ExpandableDisplayItem, SelectableDisplayItem, Equata
         self.estimated = estimated
     }
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { estimated }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: estimated)
+    }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
-        EmptyPreparedItem(height: estimated)
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: estimated)
     }
 
     func expand(context: DisplayContext) -> [any DisplayItem] {
@@ -253,23 +260,26 @@ struct WideCodeTestItem: SelectableDisplayItem, Equatable {
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { code.utf16.count }
     func selectableText(context: DisplayContext) -> String? { code }
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 60 }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 60)
+    }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
         let prepared = PreparedText(
             code: code, font: TestFonts.code, lineHeight: TestFonts.code.lineHeight + 4,
             tabInterval: TestFonts.codeTabInterval)
-        let layout = prepared.fit(width: width)
-        return Prepared(layout: layout, width: width)
+        let layout = prepared.fit(width: constraint.width)
+        return Prepared(layout: layout, width: constraint.width)
     }
 
     nonisolated struct Prepared: SelectablePreparedItem, ScrollableRegionPreparedItem {
         let layout: TextLayout
         let width: CGFloat
 
-        var height: CGFloat { max(1, ceil(layout.size.height + 16)) }
+        var size: CGSize { CGSize(width: width, height: max(1, ceil(layout.size.height + 16))) }
         var textSegments: [TextSegment] {
             [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)]
         }
@@ -279,8 +289,8 @@ struct WideCodeTestItem: SelectableDisplayItem, Equatable {
         var scrollableRegion: DisplayScrollableRegion? {
             guard layout.size.width + 16 > width else { return nil }
             return DisplayScrollableRegion(
-                content: Body(layout: layout),
-                frame: CGRect(x: 0, y: 0, width: width, height: height),
+                content: Body(layout: layout, width: layout.size.width + 16),
+                frame: CGRect(x: 0, y: 0, width: width, height: size.height),
                 contentWidth: layout.size.width + 16)
         }
 
@@ -293,7 +303,8 @@ struct WideCodeTestItem: SelectableDisplayItem, Equatable {
 
         nonisolated struct Body: SelectablePreparedItem {
             let layout: TextLayout
-            var height: CGFloat { max(1, ceil(layout.size.height + 16)) }
+            let width: CGFloat
+            var size: CGSize { CGSize(width: width, height: max(1, ceil(layout.size.height + 16))) }
             var textSegments: [TextSegment] {
                 [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)]
             }
@@ -311,13 +322,16 @@ struct OverlayTestItem: DisplayItem, Equatable {
     let label: String
     let height: CGFloat
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { height }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: height)
+    }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
         Prepared(
-            height: height,
+            size: CGSize(width: constraint.width, height: height),
             slots: [
                 DisplayOverlaySlot(
                     id: id,
@@ -328,7 +342,7 @@ struct OverlayTestItem: DisplayItem, Equatable {
     }
 
     struct Prepared: OverlayPreparedItem {
-        let height: CGFloat
+        let size: CGSize
         let slots: [DisplayOverlaySlot]
 
         func overlaySlots() -> [DisplayOverlaySlot] { slots }

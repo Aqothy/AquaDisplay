@@ -42,42 +42,22 @@ extension DisplayViewportHost {
     public func stopDeceleration() {}
 }
 
-public struct ScrollBehavior: Sendable {
-    public enum AnchorEdge: Sendable {
+public struct ScrollBehavior: Equatable, Sendable {
+    public enum AnchorEdge: Equatable, Sendable {
         case top
         case bottom
     }
 
     public var anchorEdge: AnchorEdge
     public var pinsToEnd: Bool
-    public var columnWidth: @Sendable (CGFloat) -> CGFloat
 
-    public init(
-        anchorEdge: AnchorEdge = .top,
-        pinsToEnd: Bool = false,
-        columnWidth: @escaping @Sendable (CGFloat) -> CGFloat = { max(0, $0).rounded(.down) }
-    ) {
+    public init(anchorEdge: AnchorEdge = .top, pinsToEnd: Bool = false) {
         self.anchorEdge = anchorEdge
         self.pinsToEnd = pinsToEnd
-        self.columnWidth = columnWidth
     }
 
     public static let `default` = ScrollBehavior()
-
-    public static func centeredColumn(
-        maxWidth: CGFloat = 760,
-        horizontalPadding: CGFloat = 16,
-        anchorEdge: AnchorEdge = .bottom,
-        pinsToEnd: Bool = true
-    ) -> ScrollBehavior {
-        ScrollBehavior(
-            anchorEdge: anchorEdge,
-            pinsToEnd: pinsToEnd,
-            columnWidth: { viewportWidth in
-                min(maxWidth, max(0, viewportWidth - horizontalPadding * 2)).rounded(.down)
-            }
-        )
-    }
+    public static let bottomPinned = ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)
 }
 
 public struct ReadingPlace: Equatable, Sendable {
@@ -86,7 +66,7 @@ public struct ReadingPlace: Equatable, Sendable {
     public let groupID: String
     public let offsetIntoGroup: CGFloat
     // Copied slices (or empty when the anchor cannot be removed) so holding a ReadingPlace
-    // never shares ListLayout's backing arrays and triggers COW during splices.
+    // never shares a layout's backing arrays and triggers COW during splices.
     public let idsAbove: [String]
     public let groupsAbove: [String]
 
@@ -126,19 +106,19 @@ public struct DisplaySavedPlace: Equatable, Sendable {
 public struct DisplayMeasuredSizes: Equatable, Sendable {
     public let width: CGFloat
     public let themeVersion: Int
-    public var itemHeights: [String: CGFloat]
-    public var groupHeights: [String: CGFloat]
+    public var itemSizes: [String: CGSize]
+    public var groupSizes: [String: CGSize]
 
     public init(
         width: CGFloat,
         themeVersion: Int,
-        itemHeights: [String: CGFloat],
-        groupHeights: [String: CGFloat] = [:]
+        itemSizes: [String: CGSize],
+        groupSizes: [String: CGSize] = [:]
     ) {
         self.width = width
         self.themeVersion = themeVersion
-        self.itemHeights = itemHeights
-        self.groupHeights = groupHeights
+        self.itemSizes = itemSizes
+        self.groupSizes = groupSizes
     }
 }
 

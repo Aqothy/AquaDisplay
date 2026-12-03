@@ -10,7 +10,7 @@ public final class DisplayController {
     nonisolated deinit {
         let retained = (
             preparedItems, deferredBackfillResults, items, itemVersions, itemSelectionGroups,
-            layout, measuredItemHeights, rememberedSizes
+            layout, measuredItemSizes, rememberedSizes
         )
         preparedItems = [:]
         deferredBackfillResults = []
@@ -18,7 +18,7 @@ public final class DisplayController {
         itemVersions = []
         itemSelectionGroups = []
         layout = ListLayout()
-        measuredItemHeights = [:]
+        measuredItemSizes = [:]
         rememberedSizes = nil
         Task.detached(priority: .utility) { withExtendedLifetime(retained) {} }
     }
@@ -39,7 +39,7 @@ public final class DisplayController {
     @ObservationIgnored public private(set) var itemVersions: [Int] = []
     // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
     @ObservationIgnored var itemSelectionGroups: [String?] = []
-    @ObservationIgnored public internal(set) var layout = ListLayout()
+    @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private var updateDepth = 0
@@ -59,12 +59,12 @@ public final class DisplayController {
     @ObservationIgnored public var appearanceProvider:
         (@MainActor (_ base: DisplayAppearance) -> DisplayAppearance)?
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
-    @ObservationIgnored public var columnWidth: CGFloat = 0
+    @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedItems: [String: PreparedEntry] = [:]
     @ObservationIgnored var preparedBytes = 0
     @ObservationIgnored var nextTrimBytes = 32 * 1024 * 1024
     static let preparedByteBudget = 32 * 1024 * 1024
-    @ObservationIgnored var measuredItemHeights: [String: CGFloat] = [:]
+    @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
@@ -105,14 +105,63 @@ public final class DisplayController {
         appearance: DisplayAppearance = .fallback
     ) {
         self.configuration = configuration
+        self.layout = configuration.layout
         self.appearance = appearance
         follow = FollowState(isFollowing: configuration.scrollBehavior.pinsToEnd)
     }
 
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
+    public var contentSize: CGSize { layout.contentSize }
+    public var itemWidth: CGFloat { layout.constraint(forViewportWidth: viewportWidth).width }
     public var preparedCount: Int { preparedItems.count }
     public var preparedRetainedBytes: Int { preparedBytes }
-    public var hasMeasuredSizes: Bool { !measuredItemHeights.isEmpty }
+    public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
+
+    public func itemConstraint(forViewportWidth width: CGFloat) -> DisplaySizeConstraint {
+        layout.constraint(forViewportWidth: width)
+    }
+
+    public func itemFrame(forItemAt index: Int) -> CGRect {
+        layout.frame(forItemAt: index)
+    }
+
+    public func setViewportWidth(_ width: CGFloat) {
+        widthDidChange(width)
+    }
+
+    public func setLayout(_ newLayout: any DisplayLayout) {
+        var next = newLayout
+        next.setViewportWidth(viewportWidth)
+        let currentWidth = viewportWidth > 0 ? viewportWidth : 600
+        let constraint = next.constraint(forViewportWidth: currentWidth)
+        let newConstraint = next.constraint(forViewportWidth: viewportWidth)
+        var reusedSizes: [String: CGSize] = [:]
+        if viewportWidth > 0 {
+            for (index, item) in items.enumerated() {
+                let expectedKey = LayoutKey(
+                    contentVersion: itemVersions[index], constraint: newConstraint,
+                    themeVersion: appearance.themeVersion)
+                if let entry = preparedItems[item.id], entry.key == expectedKey {
+                    reusedSizes[item.id] = entry.size
+                }
+            }
+        }
+        measuredItemSizes = reusedSizes
+        changeGeometry {
+            next.replace(
+                ids: items.map(\.id), groups: items.map(\.groupID), measured: reusedSizes,
+                selectableSpans: items.map(selectableSpan(for:))
+            ) { index in
+                items[index].estimatedSize(for: constraint, context: context)
+            }
+            layout = next
+        }
+        applyRememberedSizesIfMatching()
+        if configuration.laysOutItems {
+            scheduleWork()
+            scheduleBackfill()
+        }
+    }
 
     public func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
@@ -209,14 +258,16 @@ public final class DisplayController {
             let widthChanged = viewport.size.width != last.size.width
             var resizeAnchor: (itemID: String, charOffset: Int?, fraction: CGFloat)?
             if widthChanged, !isFollowingEnd, !isAwaitingInitialAlignment,
-                let anchorIdx = layout.index(at: baselineTop)
+                let anchorPlace = layout.readingPlace(
+                    atViewportTop: baselineTop, includeFallbacks: false, replacingRange: nil),
+                let anchorIdx = layout.index(for: anchorPlace.anchorID)
             {
                 let id = items[anchorIdx].id
-                let (minY, height) = layout.span(at: anchorIdx)
-                let localY = max(0, baselineTop - minY)
+                let frame = layout.frame(forItemAt: anchorIdx)
+                let localY = max(0, baselineTop - frame.minY)
                 let charOff = (preparedItems[id]?.content as? any SelectablePreparedItem)?
                     .textOffset(closestTo: CGPoint(x: 0, y: localY))
-                resizeAnchor = (id, charOff, height > 0 ? min(1, localY / height) : 0)
+                resizeAnchor = (id, charOff, frame.height > 0 ? min(1, localY / frame.height) : 0)
             }
             if widthChanged { widthDidChange(viewport.size.width) }
             if endJump != nil {
@@ -230,12 +281,15 @@ public final class DisplayController {
             {
                 move(to: endTop(viewport))
             } else if let anchor = resizeAnchor, let idx = layout.index(for: anchor.itemID) {
-                let (newMinY, newH) = layout.span(at: idx)
+                let frame = layout.frame(forItemAt: idx)
                 let caretY = anchor.charOffset.flatMap {
                     (preparedItems[anchor.itemID]?.content as? any SelectablePreparedItem)?
                         .caretRect(for: $0)?.minY
                 }
-                move(to: newMinY + (caretY.map { min(newH, max(0, $0)) } ?? anchor.fraction * newH))
+                move(
+                    to: frame.minY
+                        + (caretY.map { min(frame.height, max(0, $0)) }
+                            ?? anchor.fraction * frame.height))
             } else {
                 move(to: baselineTop)
             }
@@ -263,7 +317,7 @@ public final class DisplayController {
     private func viewportBecameAvailable(_ viewport: DisplayViewport) {
         lastViewport = viewport
         let wasAwaiting = isAwaitingInitialAlignment
-        if columnWidth != columnWidth(for: viewport.size.width) {
+        if viewportWidth != viewport.size.width {
             widthDidChange(viewport.size.width)
         }
         if !isAwaitingInitialAlignment {
@@ -286,24 +340,24 @@ public final class DisplayController {
         viewportDidMove()
     }
 
-    public func setItems(_ newItems: [any DisplayItem], measuredHeights: [String: CGFloat] = [:]) {
+    public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
         var matchedPrefix = 0
         let versions = newItems.map { item in
             guard let i = layout.index(for: item.id) else { return 0 }
             if i == matchedPrefix { matchedPrefix += 1 }
             if items[i].isContentEqual(to: item) { return itemVersions[i] }
-            measuredItemHeights.removeValue(forKey: item.id)
+            measuredItemSizes.removeValue(forKey: item.id)
             return itemVersions[i] + 1
         }
-        if matchedPrefix < items.count, !preparedItems.isEmpty || !measuredItemHeights.isEmpty {
+        if matchedPrefix < items.count, !preparedItems.isEmpty || !measuredItemSizes.isEmpty {
             let newIDs = Set(newItems.lazy.map(\.id))
             var dropped: [PreparedEntry] = []
             for id in preparedItems.keys where !newIDs.contains(id) {
                 if let old = removePreparedItem(for: id) { dropped.append(old) }
             }
-            // Evicted items keep a measured height without a prepared entry.
-            for id in measuredItemHeights.keys where !newIDs.contains(id) {
-                measuredItemHeights.removeValue(forKey: id)
+            // Evicted items keep a measured size without a prepared entry.
+            for id in measuredItemSizes.keys where !newIDs.contains(id) {
+                measuredItemSizes.removeValue(forKey: id)
             }
             releaseOffMain(dropped)
         }
@@ -311,42 +365,49 @@ public final class DisplayController {
             items = newItems
             itemVersions = versions
             itemSelectionGroups = newItems.map(\.selectionGroupID)
-            let width = columnWidth > 0 ? columnWidth : 600
+            let width = viewportWidth > 0 ? viewportWidth : 600
+            let constraint = layout.constraint(forViewportWidth: width)
+            let currentItemWidth = itemWidth
             layout.replace(
-                ids: newItems.map(\.id), groups: newItems.map(\.groupID), measured: measuredHeights,
+                ids: newItems.map(\.id), groups: newItems.map(\.groupID), measured: measuredSizes,
                 selectableSpans: newItems.map(selectableSpan(for:))
-            ) {
-                rememberedHeight(for: newItems[$0])
-                    ?? newItems[$0].estimatedHeight(width: width, context: context)
+            ) { index in
+                if let remembered = rememberedSize(
+                    for: newItems[index], itemWidth: currentItemWidth)
+                {
+                    return remembered
+                }
+                return newItems[index].estimatedSize(for: constraint, context: context)
             }
         }
         if selection != nil, !hasValidSelection { setSelection(nil) }
         scheduleWork()
     }
 
-    public func setHeights(_ heights: [String: CGFloat]) {
-        guard !heights.isEmpty else { return }
-        changeGeometry(preservesIDs: true) { layout.setHeights(heights) }
+    public func setSizes(_ sizes: [String: CGSize]) {
+        guard !sizes.isEmpty else { return }
+        changeGeometry(preservesIDs: true) { layout.setSizes(sizes) }
     }
 
-    public func recordMeasuredHeights(_ heights: [String: CGFloat]) {
-        guard !heights.isEmpty else { return }
-        for (id, height) in heights { measuredItemHeights[id] = height }
-        setHeights(heights)
+    public func recordMeasuredSizes(_ sizes: [String: CGSize]) {
+        guard !sizes.isEmpty else { return }
+        for (id, size) in sizes { measuredItemSizes[id] = size }
+        setSizes(sizes)
     }
 
     public func replaceItems(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        heights: [String: CGFloat] = [:], prebuilt: [String: PreparedEntry] = [:],
+        sizes: [String: CGSize] = [:], prebuilt: [String: PreparedEntry] = [:],
         shouldSchedule: Bool = true
     ) {
-        var old: [String: (item: any DisplayItem, version: Int, height: CGFloat)] = [:]
-        for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.height(at: i)) }
-        let width = columnWidth > 0 ? columnWidth : 600
+        var old: [String: (item: any DisplayItem, version: Int, size: CGSize)] = [:]
+        for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.size(at: i)) }
+        let width = viewportWidth > 0 ? viewportWidth : 600
+        let defaultConstraint = layout.constraint(forViewportWidth: width)
         var newVersions: [Int] = []
         newVersions.reserveCapacity(replacement.count)
-        var newHeights: [CGFloat] = []
-        newHeights.reserveCapacity(replacement.count)
+        var newSizes: [CGSize] = []
+        newSizes.reserveCapacity(replacement.count)
 
         for item in replacement {
             let id = item.id
@@ -354,16 +415,17 @@ public final class DisplayController {
             let sameContent = previous.map { $0.item.isContentEqual(to: item) } ?? false
             if let previous {
                 newVersions.append(sameContent ? previous.version : previous.version + 1)
-                if !sameContent { measuredItemHeights.removeValue(forKey: id) }
+                if !sameContent { measuredItemSizes.removeValue(forKey: id) }
             } else {
                 newVersions.append(0)
             }
             let entry = prebuilt[id]
             if let entry { storePreparedItem(entry) }
-            let h =
-                heights[id] ?? entry?.height ?? (sameContent ? previous?.height : nil)
-                ?? rememberedHeight(for: item)
-            newHeights.append(h ?? item.estimatedHeight(width: width, context: context))
+            let resolved =
+                sizes[id] ?? entry?.size ?? (sameContent ? previous?.size : nil)
+                ?? rememberedSize(for: item)
+            newSizes.append(
+                resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
         }
 
         var remappedSelection: DisplaySelection?
@@ -371,7 +433,7 @@ public final class DisplayController {
             let kept = Set(replacement.lazy.map(\.id))
             for id in old.keys where !kept.contains(id) {
                 removePreparedItem(for: id)
-                measuredItemHeights.removeValue(forKey: id)
+                measuredItemSizes.removeValue(forKey: id)
             }
             if let current = selection {
                 let a = remapRemovedPosition(
@@ -389,7 +451,7 @@ public final class DisplayController {
             itemSelectionGroups.replaceSubrange(range, with: replacement.map(\.selectionGroupID))
             layout.replaceItems(
                 range, ids: replacement.map(\.id), groups: replacement.map(\.groupID),
-                heights: newHeights, selectableSpans: replacement.map(selectableSpan(for:)))
+                sizes: newSizes, selectableSpans: replacement.map(selectableSpan(for:)))
         }
         if let remappedSelection {
             selection = remappedSelection
@@ -402,7 +464,7 @@ public final class DisplayController {
 
     private func remapRemovedPosition(
         _ position: TextPosition,
-        old: [String: (item: any DisplayItem, version: Int, height: CGFloat)],
+        old: [String: (item: any DisplayItem, version: Int, size: CGSize)],
         kept: Set<String>, replacement: [any DisplayItem]
     ) -> TextPosition {
         guard !kept.contains(position.itemID), let removed = old[position.itemID]?.item else {
@@ -431,29 +493,29 @@ public final class DisplayController {
     }
 
     public func updateItems(
-        _ updates: [(index: Int, item: any DisplayItem)], heights: [String: CGFloat] = [:],
+        _ updates: [(index: Int, item: any DisplayItem)], sizes: [String: CGSize] = [:],
         prebuilt: [String: PreparedEntry] = [:]
     ) {
-        var resolvedHeights = heights
+        var resolvedSizes = sizes
         changeGeometry(preservesIDs: true) {
             for (index, item) in updates
             where items.indices.contains(index) && items[index].id == item.id {
                 let changed = !items[index].isContentEqual(to: item)
                 if changed {
                     itemVersions[index] &+= 1
-                    if resolvedHeights[item.id] == nil && prebuilt[item.id] == nil {
-                        measuredItemHeights.removeValue(forKey: item.id)
+                    if resolvedSizes[item.id] == nil && prebuilt[item.id] == nil {
+                        measuredItemSizes.removeValue(forKey: item.id)
                     }
                 }
                 items[index] = item
                 itemSelectionGroups[index] = item.selectionGroupID
                 if let entry = prebuilt[item.id] {
                     storePreparedItem(entry)
-                    resolvedHeights[item.id] = entry.height
+                    resolvedSizes[item.id] = entry.size
                 }
                 if changed { layout.setSelectableSpan(selectableSpan(for: item), at: index) }
             }
-            layout.setHeights(resolvedHeights)
+            layout.setSizes(resolvedSizes)
         }
     }
 
@@ -475,9 +537,11 @@ public final class DisplayController {
             if follows {
                 nil
             } else if let replacingRange {
-                layout.readingPlace(atViewportTop: top, replacingRange: replacingRange)
+                layout.readingPlace(
+                    atViewportTop: top, includeFallbacks: true, replacingRange: replacingRange)
             } else {
-                layout.readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs)
+                layout.readingPlace(
+                    atViewportTop: top, includeFallbacks: !preservesIDs, replacingRange: nil)
             }
         change()
         guard let host else { return }
@@ -535,9 +599,6 @@ public final class DisplayController {
     }
 
     public func noteExpansion() { follow.noteExpansion() }
-    public func columnWidth(for viewportWidth: CGFloat) -> CGFloat {
-        configuration.scrollBehavior.columnWidth(viewportWidth)
-    }
     public var viewportTop: CGFloat { host?.viewportTop ?? detachedTop }
     public func endTop(_ viewport: DisplayViewport) -> CGFloat {
         max(0, layout.totalHeight - viewport.visibleHeight)
@@ -555,7 +616,7 @@ public final class DisplayController {
         updateEndVisibility()
     }
 
-    private func adjusting(_ body: () -> Void) {
+    func adjusting(_ body: () -> Void) {
         let was = isAdjusting
         isAdjusting = true
         body()
@@ -593,59 +654,62 @@ public final class DisplayController {
         applyRememberedSizesIfMatching()
     }
 
-    func rememberedHeight(for item: any DisplayItem) -> CGFloat? {
-        if let h = measuredItemHeights[item.id] { return h }
-        guard let r = rememberedSizes, columnWidth > 0, r.width == columnWidth,
+    func rememberedSize(for item: any DisplayItem, itemWidth: CGFloat? = nil) -> CGSize? {
+        if let s = measuredItemSizes[item.id] { return s }
+        let width = itemWidth ?? self.itemWidth
+        guard let r = rememberedSizes, width > 0, r.width == width,
             r.themeVersion == appearance.themeVersion
         else { return nil }
-        return r.itemHeights[item.id]
-            ?? (item is any ExpandableDisplayItem ? r.groupHeights[item.groupID] : nil)
+        return r.itemSizes[item.id]
+            ?? (item is any ExpandableDisplayItem ? r.groupSizes[item.groupID] : nil)
     }
 
     func applyRememberedSizesIfMatching() {
-        guard let r = rememberedSizes, columnWidth > 0, r.width == columnWidth,
+        let width = itemWidth
+        guard let r = rememberedSizes, width > 0, r.width == width,
             r.themeVersion == appearance.themeVersion, !items.isEmpty
         else { return }
-        var updates: [String: CGFloat] = [:]
-        for item in items where preparedItems[item.id] == nil && measuredItemHeights[item.id] == nil
-        {
-            if let h = r.itemHeights[item.id]
-                ?? (item is any ExpandableDisplayItem ? r.groupHeights[item.groupID] : nil)
+        var updates: [String: CGSize] = [:]
+        for item in items where preparedItems[item.id] == nil && measuredItemSizes[item.id] == nil {
+            if let s = r.itemSizes[item.id]
+                ?? (item is any ExpandableDisplayItem ? r.groupSizes[item.groupID] : nil)
             {
-                updates[item.id] = h
+                updates[item.id] = s
             }
         }
-        if !updates.isEmpty { setHeights(updates) }
+        if !updates.isEmpty { setSizes(updates) }
     }
 
     public func measuredSizesBuilder(
         excludingItemIDs: Set<String> = [], excludingGroupIDs: Set<String> = []
     ) -> @Sendable () -> DisplayMeasuredSizes? {
         let (width, themeVersion, snapshotItems, measured, remembered) = (
-            columnWidth, appearance.themeVersion, items, measuredItemHeights, rememberedSizes
+            itemWidth, appearance.themeVersion, items, measuredItemSizes, rememberedSizes
         )
         return {
             guard width > 0 else { return nil }
             let base = remembered.flatMap {
                 $0.width == width && $0.themeVersion == themeVersion ? $0 : nil
             }
-            var itemHeights = base?.itemHeights ?? [:]
-            var groupHeights = base?.groupHeights ?? [:]
-            for (id, h) in measured where !excludingItemIDs.contains(id) { itemHeights[id] = h }
-            for id in excludingItemIDs { itemHeights.removeValue(forKey: id) }
-            for g in excludingGroupIDs { groupHeights.removeValue(forKey: g) }
-            guard !itemHeights.isEmpty || !groupHeights.isEmpty else { return nil }
+            var itemSizes = base?.itemSizes ?? [:]
+            var groupSizes = base?.groupSizes ?? [:]
+            for (id, s) in measured where !excludingItemIDs.contains(id) { itemSizes[id] = s }
+            for id in excludingItemIDs { itemSizes.removeValue(forKey: id) }
+            for g in excludingGroupIDs { groupSizes.removeValue(forKey: g) }
+            guard !itemSizes.isEmpty || !groupSizes.isEmpty else { return nil }
             var totals: [String: (sum: CGFloat, complete: Bool)] = [:]
             for item in snapshotItems
             where !excludingGroupIDs.contains(item.groupID) && !(item is any ExpandableDisplayItem) {
                 var e = totals[item.groupID] ?? (0, true)
-                if let h = itemHeights[item.id] { e.sum += h } else { e.complete = false }
+                if let s = itemSizes[item.id] { e.sum += s.height } else { e.complete = false }
                 totals[item.groupID] = e
             }
-            for (g, e) in totals where e.complete && e.sum > 0 { groupHeights[g] = e.sum }
+            for (g, e) in totals where e.complete && e.sum > 0 {
+                groupSizes[g] = CGSize(width: width, height: e.sum)
+            }
             return DisplayMeasuredSizes(
-                width: width, themeVersion: themeVersion, itemHeights: itemHeights,
-                groupHeights: groupHeights)
+                width: width, themeVersion: themeVersion, itemSizes: itemSizes,
+                groupSizes: groupSizes)
         }
     }
 

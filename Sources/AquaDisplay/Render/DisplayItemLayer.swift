@@ -165,7 +165,8 @@ final class DisplayItemLayer: CALayer {
         content = entry.content
         configureShape(appearance: appearance)
         configureBands(
-            bounds: entry.content.paintedBounds(itemWidth: bounds.width, itemHeight: entry.height),
+            bounds: entry.content.paintedBounds(
+                in: CGSize(width: bounds.width, height: entry.size.height)),
             scale: scale, unchangedHeight: unchanged)
         if selectedRange != nil { drawSelection() }
     }

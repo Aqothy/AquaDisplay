@@ -15,13 +15,11 @@ extension DisplayController {
     }
 
     public func textPosition(
-        atDocumentPoint point: CGPoint, columnX: CGFloat, scrollX: (String) -> CGFloat = { _ in 0 }
+        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
-        guard let index = layout.index(at: min(max(0, point.y), layout.totalHeight - 1)) else {
-            return nil
-        }
+        guard let index = layout.indexClosest(to: point) else { return nil }
         if layout.isSelectable(at: index),
-            let pos = position(inItemAt: index, point: point, columnX: columnX, scrollX: scrollX)
+            let pos = position(inItemAt: index, point: point, scrollX: scrollX)
         {
             return pos
         }
@@ -38,10 +36,11 @@ extension DisplayController {
     }
 
     private func localPoint(
-        for point: CGPoint, inItemAt index: Int, entry: PreparedEntry, columnX: CGFloat,
+        for point: CGPoint, inItemAt index: Int, entry: PreparedEntry,
         scrollX: (String) -> CGFloat, strict: Bool
     ) -> CGPoint? {
-        var local = CGPoint(x: point.x - columnX, y: point.y - layout.offset(at: index))
+        let frame = layout.frame(forItemAt: index)
+        var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
         if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
             local.y >= region.frame.minY
         {
@@ -52,52 +51,46 @@ extension DisplayController {
     }
 
     private func position(
-        inItemAt index: Int, point: CGPoint, columnX: CGFloat, scrollX: (String) -> CGFloat
+        inItemAt index: Int, point: CGPoint, scrollX: (String) -> CGFloat
     ) -> TextPosition? {
         guard let entry = preparedItems[items[index].id],
             let s = entry.content as? any SelectablePreparedItem,
             let local = localPoint(
-                for: point, inItemAt: index, entry: entry, columnX: columnX, scrollX: scrollX,
-                strict: false),
+                for: point, inItemAt: index, entry: entry, scrollX: scrollX, strict: false),
             let offset = s.textOffset(closestTo: local)
         else { return nil }
         return TextPosition(itemID: items[index].id, offset: offset)
     }
 
     public func strictTextPosition(
-        atDocumentPoint point: CGPoint, columnX: CGFloat, scrollX: (String) -> CGFloat = { _ in 0 }
+        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
-        guard point.y >= 0, point.y < layout.totalHeight, let i = layout.index(at: point.y),
+        guard let i = layout.index(at: point),
             layout.isSelectable(at: i), let entry = preparedItems[items[i].id],
             let s = entry.content as? any SelectablePreparedItem,
             let local = localPoint(
-                for: point, inItemAt: i, entry: entry, columnX: columnX, scrollX: scrollX,
-                strict: true),
+                for: point, inItemAt: i, entry: entry, scrollX: scrollX, strict: true),
             let offset = s.strictTextOffset(at: local)
         else { return nil }
         return TextPosition(itemID: items[i].id, offset: offset)
     }
 
     public func link(
-        atDocumentPoint point: CGPoint, columnX: CGFloat, scrollX: (String) -> CGFloat = { _ in 0 }
+        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> URL? {
-        guard point.y >= 0, let i = layout.index(at: point.y),
+        guard let i = layout.index(at: point),
             let entry = preparedItems[items[i].id],
             let s = entry.content as? any SelectablePreparedItem,
             let local = localPoint(
-                for: point, inItemAt: i, entry: entry, columnX: columnX, scrollX: scrollX,
-                strict: true)
+                for: point, inItemAt: i, entry: entry, scrollX: scrollX, strict: true)
         else { return nil }
         return s.link(at: local)
     }
 
-    public func itemID(atDocumentPoint point: CGPoint, columnX: CGFloat) -> (
-        id: String, localPoint: CGPoint
-    )? {
-        guard point.y >= 0, point.x >= columnX, point.x <= columnX + columnWidth,
-            let i = layout.index(at: point.y)
-        else { return nil }
-        return (items[i].id, CGPoint(x: point.x - columnX, y: point.y - layout.offset(at: i)))
+    public func itemID(atDocumentPoint point: CGPoint) -> (id: String, localPoint: CGPoint)? {
+        guard let i = layout.index(at: point) else { return nil }
+        let frame = layout.frame(forItemAt: i)
+        return (items[i].id, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
     }
 
     public func orderedSelection() -> (
@@ -286,11 +279,10 @@ extension DisplayController {
     }
 
     public func positionVertically(
-        from position: TextPosition, lineOffset: Int, columnX: CGFloat,
-        scrollX: (String) -> CGFloat = { _ in 0 }
+        from position: TextPosition, lineOffset: Int, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
         guard var itemIndex = layout.index(for: position.itemID),
-            let caret = caretRect(for: position, columnX: columnX, scrollX: scrollX)
+            let caret = caretRect(for: position, scrollX: scrollX)
         else { return nil }
         guard lineOffset != 0 else { return position }
         let (targetX, step) = (caret.minX, lineOffset > 0 ? 1 : -1)
@@ -303,14 +295,15 @@ extension DisplayController {
             guard let entry = preparedItems[items[idx].id],
                 let s = entry.content as? any SelectablePreparedItem
             else { return nil }
-            let (itemTop, segs) = (layout.offset(at: idx), s.textSegments)
+            let frame = layout.frame(forItemAt: idx)
+            let segs = s.textSegments
             let hasRegion =
                 (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
             let activeCol: CGFloat? =
                 matchingColumnX
                 ?? (segs.count > 1
                     ? {
-                        let lx = targetX - columnX + (hasRegion ? scrollX(items[idx].id) : 0)
+                        let lx = targetX - frame.minX + (hasRegion ? scrollX(items[idx].id) : 0)
                         return segs.min { a, b in
                             func d(_ seg: TextSegment) -> CGFloat {
                                 seg.hitRect.map {
@@ -323,7 +316,7 @@ extension DisplayController {
             let out = segs.flatMap { seg -> [(TextSegment, TextLine, CGFloat)] in
                 if let col = activeCol, segs.count > 1, abs(colKey(seg) - col) > 1 { return [] }
                 return seg.layout.lines.map {
-                    (seg, $0, itemTop + seg.origin.y + $0.top + $0.height / 2)
+                    (seg, $0, frame.minY + seg.origin.y + $0.top + $0.height / 2)
                 }
             }
             return out.isEmpty ? nil : out
@@ -367,7 +360,7 @@ extension DisplayController {
         }
         return self.position(
             inItemAt: itemIndex, point: CGPoint(x: targetX, y: lines[lineIdx].midY),
-            columnX: columnX, scrollX: scrollX)
+            scrollX: scrollX)
     }
 
     public func tokenBoundaryRange(for position: TextPosition) -> Range<Int>? {
@@ -394,8 +387,7 @@ extension DisplayController {
     }
 
     public func selectionRects(
-        from start: TextPosition, to end: TextPosition, columnX: CGFloat,
-        scrollX: (String) -> CGFloat
+        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> [CGRect] {
         guard let first = layout.index(for: start.itemID), let last = layout.index(for: end.itemID),
             first <= last
@@ -410,12 +402,12 @@ extension DisplayController {
                 i == first ? min(start.offset, len) : 0, i == last ? min(end.offset, len) : len
             )
             guard from < to else { continue }
-            let top = layout.offset(at: i)
+            let frame = layout.frame(forItemAt: i)
             let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
-            let clip = region.map { $0.frame.offsetBy(dx: columnX, dy: top) }
-            let dx = columnX - (region != nil ? scrollX(items[i].id) : 0)
+            let clip = region.map { $0.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
+            let dx = frame.minX - (region != nil ? scrollX(items[i].id) : 0)
             for rect in s.selectionRects(for: from..<to) {
-                var shifted = rect.offsetBy(dx: dx, dy: top)
+                var shifted = rect.offsetBy(dx: dx, dy: frame.minY)
                 if let clip {
                     shifted = shifted.intersection(clip)
                     guard !shifted.isNull, shifted.width > 0 else { continue }
@@ -428,15 +420,36 @@ extension DisplayController {
 
     // Full-width column bands broken only at non-selectable items so UIKit receives O(breaks) rects on giant selections.
     public func columnSelectionRects(
-        from start: TextPosition, to end: TextPosition, columnX: CGFloat,
-        scrollX: (String) -> CGFloat
+        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
         guard let first = layout.index(for: start.itemID), let last = layout.index(for: end.itemID),
             first <= last
         else { return [] }
-        let (left, right) = (columnX, columnX + columnWidth)
+        let firstFrame = layout.frame(forItemAt: first)
+        let lastFrame = layout.frame(forItemAt: last)
+        let isSingleColumn = layout is ListLayout || first == last
+        guard isSingleColumn else {
+            let rects = selectionRects(from: start, to: end, scrollX: scrollX)
+            let startLen = selectableLength(ofItemAt: first) ?? 0
+            let hasStart =
+                !selectionRects(
+                    from: start, to: TextPosition(itemID: start.itemID, offset: startLen),
+                    scrollX: scrollX
+                ).isEmpty
+            let hasEnd =
+                !selectionRects(
+                    from: TextPosition(itemID: end.itemID, offset: 0), to: end, scrollX: scrollX
+                ).isEmpty
+            return rects.enumerated().map { idx, rect in
+                (
+                    rect: rect, isStart: hasStart && idx == 0,
+                    isEnd: hasEnd && idx == rects.count - 1
+                )
+            }
+        }
+        let (left, right) = (firstFrame.minX, firstFrame.maxX)
         func endpoint(_ p: TextPosition) -> (caret: CGRect, x: CGFloat, rtl: Bool)? {
-            guard let caret = caretRect(for: p, columnX: columnX, scrollX: scrollX),
+            guard let caret = caretRect(for: p, scrollX: scrollX),
                 let s = preparedItems[p.itemID]?.content as? any SelectablePreparedItem
             else { return nil }
             return (caret, min(max(caret.minX, left), right), s.isRightToLeft(at: p.offset))
@@ -460,8 +473,8 @@ extension DisplayController {
                     true, false
                 ))
         }
-        let bandsBottom = to?.caret.minY ?? layout.offset(at: last) + layout.height(at: last)
-        var top = from?.caret.maxY ?? layout.offset(at: first)
+        let bandsBottom = to?.caret.minY ?? lastFrame.maxY
+        var top = from?.caret.maxY ?? firstFrame.minY
         func band(to bottom: CGFloat) {
             if bottom > top {
                 result.append(
@@ -472,9 +485,9 @@ extension DisplayController {
             }
         }
         for i in first...last where !layout.isSelectable(at: i) {
-            let itemTop = layout.offset(at: i)
-            band(to: min(itemTop, bandsBottom))
-            top = max(top, itemTop + layout.height(at: i))
+            let itemFrame = layout.frame(forItemAt: i)
+            band(to: min(itemFrame.minY, bandsBottom))
+            top = max(top, itemFrame.maxY)
         }
         band(to: bandsBottom)
         if let to {
@@ -489,29 +502,29 @@ extension DisplayController {
     }
 
     public func currentSelectionRects(
-        columnX: CGFloat, scrollX: (String) -> CGFloat, fullWidth: Bool = false
+        scrollX: (String) -> CGFloat = { _ in 0 }, fullWidth: Bool = false
     ) -> [CGRect] {
         guard let sel = selection, !sel.isEmpty, let anchorFirst = isBefore(sel.anchor, sel.focus)
         else { return [] }
         let (start, end) = anchorFirst ? (sel.anchor, sel.focus) : (sel.focus, sel.anchor)
         return fullWidth
-            ? columnSelectionRects(from: start, to: end, columnX: columnX, scrollX: scrollX).map(
-                \.rect)
-            : selectionRects(from: start, to: end, columnX: columnX, scrollX: scrollX)
+            ? columnSelectionRects(from: start, to: end, scrollX: scrollX).map(\.rect)
+            : selectionRects(from: start, to: end, scrollX: scrollX)
     }
 
     public func caretRect(
-        for position: TextPosition, columnX: CGFloat, scrollX: (String) -> CGFloat = { _ in 0 }
+        for position: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> CGRect? {
         guard let i = layout.index(for: position.itemID),
             let entry = preparedItems[position.itemID],
             let local = (entry.content as? any SelectablePreparedItem)?.caretRect(
                 for: position.offset)
         else { return nil }
+        let frame = layout.frame(forItemAt: i)
         let hasRegion =
             (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
         return local.offsetBy(
-            dx: columnX - (hasRegion ? scrollX(position.itemID) : 0), dy: layout.offset(at: i))
+            dx: frame.minX - (hasRegion ? scrollX(position.itemID) : 0), dy: frame.minY)
     }
 
     public func isBefore(_ a: TextPosition, _ b: TextPosition) -> Bool? {
@@ -619,13 +632,10 @@ extension DisplayController {
         public let role: DisplayAccessibilityDescriptor.Role
     }
 
-    public func accessibleItems(minY: CGFloat, maxY: CGFloat, columnX: CGFloat) -> [AccessibleItem]
-    {
-        guard let range = layout.indices(overlapping: max(0, minY), maxY) else { return [] }
-        return range.compactMap { i in
+    public func accessibleItems(in rect: CGRect) -> [AccessibleItem] {
+        layout.indices(overlapping: rect).compactMap { i in
             let item = items[i]
-            let (top, h) = layout.span(at: i)
-            let frame = CGRect(x: columnX, y: top, width: columnWidth, height: h)
+            let frame = layout.frame(forItemAt: i)
             if let d = (item as? any AccessibleDisplayItem)?.accessibilityDescriptor(
                 context: context)
             {

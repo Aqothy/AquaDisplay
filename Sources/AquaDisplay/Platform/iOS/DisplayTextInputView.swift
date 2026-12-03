@@ -53,7 +53,6 @@
 
     final class DisplayTextInputView: UIView, UITextInput {
         weak var controller: DisplayController?
-        var columnX: () -> CGFloat = { 0 }
         var scrollX: (String) -> CGFloat = { _ in 0 }
         var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         var onTapItem: ((String, CGPoint) -> Bool)?
@@ -129,12 +128,12 @@
             case .up:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
-                    from: start, lineOffset: -offset, columnX: columnX(), scrollX: scrollX
+                    from: start, lineOffset: -offset, scrollX: scrollX
                 ).map(DisplayTextPosition.init)
             case .down:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
-                    from: start, lineOffset: offset, columnX: columnX(), scrollX: scrollX
+                    from: start, lineOffset: offset, scrollX: scrollX
                 ).map(DisplayTextPosition.init)
             @unknown default:
                 return self.position(from: position, offset: offset)
@@ -206,30 +205,27 @@
         func firstRect(for range: UITextRange) -> CGRect {
             guard let range = range as? DisplayTextRange, let controller else { return .null }
             return controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, columnX: columnX(),
-                scrollX: scrollX
+                from: range.from.position, to: range.to.position, scrollX: scrollX
             ).first?.rect
-                ?? controller.caretRect(
-                    for: range.from.position, columnX: columnX(), scrollX: scrollX)
+                ?? controller.caretRect(for: range.from.position, scrollX: scrollX)
                 ?? .null
         }
 
         func caretRect(for position: UITextPosition) -> CGRect {
             guard let position = self.position(position) else { return .null }
-            return controller?.caretRect(for: position, columnX: columnX(), scrollX: scrollX)
+            return controller?.caretRect(for: position, scrollX: scrollX)
                 ?? .null
         }
 
         func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
             guard let range = range as? DisplayTextRange, let controller else { return [] }
             let items = controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, columnX: columnX(),
-                scrollX: scrollX)
+                from: range.from.position, to: range.to.position, scrollX: scrollX)
             return items.map { DisplaySelectionRect($0.rect, isStart: $0.isStart, isEnd: $0.isEnd) }
         }
 
         func closestPosition(to point: CGPoint) -> UITextPosition? {
-            controller?.textPosition(atDocumentPoint: point, columnX: columnX(), scrollX: scrollX)
+            controller?.textPosition(atDocumentPoint: point, scrollX: scrollX)
                 .map(DisplayTextPosition.init)
         }
 
@@ -242,8 +238,7 @@
 
         func characterRange(at point: CGPoint) -> UITextRange? {
             guard
-                let start = controller?.textPosition(
-                    atDocumentPoint: point, columnX: columnX(), scrollX: scrollX),
+                let start = controller?.textPosition(atDocumentPoint: point, scrollX: scrollX),
                 let cluster = controller?.characterRange(around: start)
             else { return nil }
             return DisplayTextRange(from: cluster.anchor, to: cluster.focus)
@@ -431,8 +426,9 @@
             guard let controller, let scrollView = superview as? UIScrollView else { return [] }
             let visible = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
             let items = controller.accessibleItems(
-                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height,
-                columnX: columnX())
+                in: CGRect(
+                    x: 0, y: visible.minY - visible.height,
+                    width: scrollView.bounds.width, height: visible.height * 3))
             var ordered: [(y: CGFloat, element: Any)] = []
             var kept: [String: DisplayAccessibilityRow] = [:]
             for item in items {

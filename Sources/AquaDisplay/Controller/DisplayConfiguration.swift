@@ -10,11 +10,26 @@ import Foundation
 public struct LayoutKey: Hashable, Sendable {
     public let contentVersion: Int
     public let width: CGFloat
+    public let maxHeight: CGFloat?
     public let themeVersion: Int
 
-    public init(contentVersion: Int, width: CGFloat, themeVersion: Int) {
+    public var constraint: DisplaySizeConstraint {
+        DisplaySizeConstraint(width: width, maxHeight: maxHeight)
+    }
+
+    public init(
+        contentVersion: Int, width: CGFloat, maxHeight: CGFloat? = nil, themeVersion: Int
+    ) {
         self.contentVersion = contentVersion
         self.width = width
+        self.maxHeight = maxHeight
+        self.themeVersion = themeVersion
+    }
+
+    public init(contentVersion: Int, constraint: DisplaySizeConstraint, themeVersion: Int) {
+        self.contentVersion = contentVersion
+        self.width = constraint.width
+        self.maxHeight = constraint.maxHeight
         self.themeVersion = themeVersion
     }
 }
@@ -22,27 +37,32 @@ public struct LayoutKey: Hashable, Sendable {
 public struct PreparedEntry: Sendable {
     public let itemID: String
     public let key: LayoutKey
-    public let height: CGFloat
+    public let size: CGSize
     public let content: any DisplayPreparedItem
+
+    public var height: CGFloat { size.height }
 
     public init(itemID: String, key: LayoutKey, content: any DisplayPreparedItem) {
         self.itemID = itemID
         self.key = key
-        self.height = content.height
+        self.size = content.size
         self.content = content
     }
 }
 
 public struct DisplayConfiguration: Sendable {
+    public var layout: any DisplayLayout
     public var laysOutItems: Bool
     public var concurrency: Int
     public var scrollBehavior: ScrollBehavior
 
     public init(
+        layout: any DisplayLayout = ListLayout(),
         laysOutItems: Bool = true,
         concurrency: Int = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)),
         scrollBehavior: ScrollBehavior = .default
     ) {
+        self.layout = layout
         self.laysOutItems = laysOutItems
         self.concurrency = concurrency
         self.scrollBehavior = scrollBehavior

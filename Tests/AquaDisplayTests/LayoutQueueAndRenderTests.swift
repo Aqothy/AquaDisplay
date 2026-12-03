@@ -32,11 +32,14 @@ private struct GatedItem: DisplayItem {
         (other as? GatedItem)?.id == id
     }
 
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 40 }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 40)
+    }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
-    {
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
         let count = runs.value.withLock {
             $0 += 1
             return $0
@@ -45,7 +48,7 @@ private struct GatedItem: DisplayItem {
             gate.started.withLock { $0 = true }
             gate.release.wait()
         }
-        return EmptyPreparedItem(height: 40)
+        return EmptyPreparedItem(width: constraint.width, height: 40)
     }
 }
 
@@ -132,7 +135,10 @@ struct LayoutQueueAndRenderTests {
 }
 
 private struct TopRowFill: DisplayPreparedItem {
-    let height: CGFloat
+    let size: CGSize
+    init(width: CGFloat = 40, height: CGFloat) {
+        self.size = CGSize(width: width, height: height)
+    }
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
         context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
@@ -142,7 +148,11 @@ private struct TopRowFill: DisplayPreparedItem {
 private struct DirectTextPrepared: DisplayPreparedItem {
     let layout: TextLayout
     let origin: CGPoint
-    var height: CGFloat { max(1, ceil(origin.y + layout.size.height)) }
+    var size: CGSize {
+        CGSize(
+            width: max(1, ceil(origin.x + layout.size.width)),
+            height: max(1, ceil(origin.y + layout.size.height)))
+    }
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
         TextRenderer.draw(
             layout, at: origin, clip: clip, colors: displayContext.colors, in: context)
@@ -239,7 +249,8 @@ struct BandPlacementTests {
         let key = LayoutKey(contentVersion: version, width: 400, themeVersion: context.themeVersion)
         return PreparedEntry(
             itemID: "row", key: key,
-            content: item.prepare(width: 400, context: context, previous: nil))
+            content: item.prepare(
+                for: DisplaySizeConstraint(width: 400), context: context, previous: nil))
     }
 
     private func mountedLayer(_ entry: PreparedEntry, appearance: DisplayAppearance)
@@ -264,7 +275,8 @@ struct BandPlacementTests {
         let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
         #expect(!bands.isEmpty)
         #expect(bands.allSatisfy { $0.isCurrent && $0.contents != nil })
-        let expectedBounds = after.content.paintedBounds(itemWidth: 400, itemHeight: after.height)
+        let expectedBounds = after.content.paintedBounds(
+            in: CGSize(width: 400, height: after.height))
         #expect(bands.map(\.frame) == DisplayItemLayer.bandFrames(in: expectedBounds))
     }
 
@@ -372,18 +384,22 @@ struct BandPlacementTests {
     private struct RegionAndOverlayItem: DisplayItem, Equatable {
         let id: String
         let code: String
-        func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 60 }
-        func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-            -> any DisplayPreparedItem
-        {
+        func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+            CGSize(width: constraint.width, height: 60)
+        }
+        func prepare(
+            for constraint: DisplaySizeConstraint, context: DisplayContext,
+            previous: (any DisplayPreparedItem)?
+        ) -> any DisplayPreparedItem {
             let wide = WideCodeTestItem(id: id, code: code).prepare(
-                width: width, context: context, previous: nil)
+                for: constraint, context: context, previous: nil)
             let prepared = wide as? WideCodeTestItem.Prepared
-            return Prepared(wide: prepared)
+            return Prepared(wide: prepared, width: constraint.width)
         }
         struct Prepared: ScrollableRegionPreparedItem, OverlayPreparedItem {
             let wide: WideCodeTestItem.Prepared?
-            var height: CGFloat { wide?.height ?? 60 }
+            let width: CGFloat
+            var size: CGSize { wide?.size ?? CGSize(width: width, height: 60) }
             var scrollableRegion: DisplayScrollableRegion? { wide?.scrollableRegion }
             func overlaySlots() -> [DisplayOverlaySlot] {
                 [
@@ -412,22 +428,32 @@ struct BandPlacementTests {
                 TestTextItem(id: "spacer", text: "spacer"),
                 RegionAndOverlayItem(id: "m#0", code: long),
                 TestTextItem(id: "tail", text: "tail"),
-            ], measuredHeights: ["spacer": 400, "m#0": 60, "tail": 3_000])
+            ],
+            measuredSizes: [
+                "spacer": CGSize(width: 400, height: 400),
+                "m#0": CGSize(width: 400, height: 60),
+                "tail": CGSize(width: 400, height: 3_000),
+            ])
         let ctx = controller.context
+        let constraint = DisplaySizeConstraint(width: 400)
         let spacerEntry = PreparedEntry(
             itemID: "spacer", key: controller.currentKey(forItemAt: 0),
-            content: controller.items[0].prepare(width: 400, context: ctx, previous: nil))
+            content: controller.items[0].prepare(for: constraint, context: ctx, previous: nil))
         let codeEntry = PreparedEntry(
             itemID: "m#0", key: controller.currentKey(forItemAt: 1),
-            content: controller.items[1].prepare(width: 400, context: ctx, previous: nil))
+            content: controller.items[1].prepare(for: constraint, context: ctx, previous: nil))
         controller.storePreparedItem(spacerEntry)
         controller.storePreparedItem(codeEntry)
-        controller.setHeights(["spacer": 400, "m#0": codeEntry.height, "tail": 3_000])
+        controller.setSizes([
+            "spacer": CGSize(width: 400, height: 400),
+            "m#0": codeEntry.size,
+            "tail": CGSize(width: 400, height: 3_000),
+        ])
 
         let mounter = DisplayItemMounter(container: CALayer())
         let recorder = MountRecorder()
         mounter.delegate = recorder
-        let width = controller.columnWidth
+        let width = controller.itemWidth
         func place(at top: CGFloat) {
             mounter.place(
                 controller, visible: CGRect(x: 0, y: top, width: width, height: 400),
@@ -437,7 +463,7 @@ struct BandPlacementTests {
         #expect(recorder.regionOrigins["m#0"]?.y == 400)
         place(at: 1_050)
         #expect(recorder.regionOrigins["m#0"]?.y == 400)
-        controller.setHeights(["spacer": 450])
+        controller.setSizes(["spacer": CGSize(width: 400, height: 450)])
         mounter.invalidate()
         place(at: 1_100)
         #expect(recorder.regionOrigins["m#0"]?.y == 450)

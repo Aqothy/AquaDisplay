@@ -63,7 +63,6 @@
             mounter.delegate = self
             delegate = self
             contentView.controller = controller
-            contentView.columnX = { [weak self] in self?.columnX ?? 0 }
             contentView.scrollX = { [weak self] itemID in
                 self?.scrollableRegions[itemID]?.scrollX ?? 0
             }
@@ -309,7 +308,7 @@
 
         private func currentSelectionRects() -> [CGRect] {
             controller.currentSelectionRects(
-                columnX: columnX, scrollX: { scrollableRegions[$0]?.scrollX ?? 0 }, fullWidth: true)
+                scrollX: { scrollableRegions[$0]?.scrollX ?? 0 }, fullWidth: true)
         }
 
         private func notifySelectionGeometryIfChanged() {
@@ -356,7 +355,7 @@
         }
 
         private func placeItems() {
-            guard hasResolvedAppearance, controller.columnWidth > 0 else { return }
+            guard hasResolvedAppearance, controller.itemWidth > 0 else { return }
             if isContentVisible {
                 controller.ensureVisibleItemsReady(in: visibleRect)
             }
@@ -515,10 +514,6 @@
             }
             overlayPool.removeAll()
         }
-
-        public var columnX: CGFloat {
-            max(0, ((bounds.width - controller.columnWidth) / 2).rounded(.down))
-        }
     }
 
     private final class PassthroughView: UIView {
@@ -555,13 +550,13 @@
 
         @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
-            if let hit = controller.itemID(atDocumentPoint: point, columnX: columnX),
+            if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
             {
                 return
             }
             if let url = controller.link(
-                atDocumentPoint: point, columnX: columnX,
+                atDocumentPoint: point,
                 scrollX: { scrollableRegions[$0]?.scrollX ?? 0 })
             {
                 UIApplication.shared.open(url)

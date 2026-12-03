@@ -47,7 +47,7 @@
         public override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             let point = convert(event.locationInWindow, from: nil)
-            if let hit = controller.itemID(atDocumentPoint: point, columnX: columnX),
+            if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
             {
                 return
@@ -113,7 +113,7 @@
                         controller.setSelection(nil)
                         let point = convert(event.locationInWindow, from: nil)
                         if let url = controller.link(
-                            atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
+                            atDocumentPoint: point, scrollX: regionScrollX)
                         {
                             NSWorkspace.shared.open(url)
                         }
@@ -154,10 +154,8 @@
 
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            let linkURL = controller.link(
-                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
-            let hit = controller.strictTextPosition(
-                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
+            let linkURL = controller.link(atDocumentPoint: point, scrollX: regionScrollX)
+            let hit = controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX)
             if let hit, !isSelected(hit), !isPointNearSelection(point) {
                 controller.setSelection(controller.wordRange(around: hit))
             }
@@ -223,7 +221,7 @@
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             if let hit = controller.strictTextPosition(
-                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
+                atDocumentPoint: point, scrollX: regionScrollX)
             {
                 if !isSelected(hit), !isPointNearSelection(point),
                     let word = controller.wordRange(around: hit)
@@ -232,8 +230,7 @@
                     guard !text.isEmpty else { return }
                     let anchor =
                         controller.selectionRects(
-                            from: word.anchor, to: word.focus, columnX: columnX,
-                            scrollX: regionScrollX
+                            from: word.anchor, to: word.focus, scrollX: regionScrollX
                         )
                         .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
                     showDefinition(for: NSAttributedString(string: text), at: anchor)
@@ -331,7 +328,7 @@
 
         private func updateCursor(at point: CGPoint) {
             let geometry = controller.layout
-            guard !geometry.isEmpty, point.y >= 0, let index = geometry.index(at: point.y) else {
+            guard !geometry.isEmpty, let index = geometry.index(at: point) else {
                 NSCursor.arrow.set()
                 return
             }
@@ -342,7 +339,8 @@
                 NSCursor.arrow.set()
                 return
             }
-            var local = CGPoint(x: point.x - columnX, y: point.y - geometry.offset(at: index))
+            let frame = geometry.frame(forItemAt: index)
+            var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
             if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
                 local.y >= region.frame.minY
             {
@@ -378,7 +376,7 @@
             let rect = selectionAnchorRect
             let origin =
                 rect.isNull
-                ? NSPoint(x: columnX, y: visibleRect.midY) : NSPoint(x: rect.minX, y: rect.maxY)
+                ? NSPoint(x: bounds.midX, y: visibleRect.midY) : NSPoint(x: rect.minX, y: rect.maxY)
             showDefinition(for: NSAttributedString(string: text), at: origin)
         }
 
@@ -398,16 +396,12 @@
 
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
-        public var columnX: CGFloat {
-            max(0, ((bounds.width - controller.columnWidth) / 2).rounded(.down))
-        }
-
         private func regionScrollX(_ itemID: String) -> CGFloat {
             scrollableRegions[itemID]?.scrollX ?? 0
         }
 
         private func textPosition(at point: CGPoint) -> TextPosition? {
-            controller.textPosition(atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
+            controller.textPosition(atDocumentPoint: point, scrollX: regionScrollX)
         }
 
         private func isSelected(_ position: TextPosition) -> Bool {
@@ -423,7 +417,7 @@
         }
 
         private func currentSelectionRects() -> [CGRect] {
-            controller.currentSelectionRects(columnX: columnX, scrollX: regionScrollX)
+            controller.currentSelectionRects(scrollX: regionScrollX)
         }
     }
 

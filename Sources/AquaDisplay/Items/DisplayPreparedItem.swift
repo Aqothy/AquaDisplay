@@ -3,11 +3,11 @@ import CoreGraphics
 import Foundation
 
 public protocol DisplayPreparedItem: Sendable {
-    var height: CGFloat { get }
+    var size: CGSize { get }
     var backgroundShape: DisplayBackgroundShape? { get }
     var visualRevision: Int { get }
     var retainedBytes: Int { get }
-    func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect
+    func paintedBounds(in itemSize: CGSize) -> CGRect
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext)
     func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat
 }
@@ -17,17 +17,17 @@ extension DisplayPreparedItem {
     public var visualRevision: Int { 0 }
     public var retainedBytes: Int { 0 }
 
-    public func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
-        let rect = CGRect(x: 0, y: 0, width: max(0, itemWidth), height: max(0, itemHeight))
+    public func paintedBounds(in itemSize: CGSize) -> CGRect {
+        let rect = CGRect(
+            x: 0, y: 0, width: max(0, itemSize.width), height: max(0, itemSize.height))
         return rect.isEmpty ? .zero : rect
     }
 
     public func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { 0 }
 
-    public static func clampPaintedBounds(_ rect: CGRect, itemWidth: CGFloat, itemHeight: CGFloat)
-        -> CGRect
-    {
-        let itemRect = CGRect(x: 0, y: 0, width: max(0, itemWidth), height: max(0, itemHeight))
+    public static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize) -> CGRect {
+        let itemRect = CGRect(
+            x: 0, y: 0, width: max(0, itemSize.width), height: max(0, itemSize.height))
         guard !itemRect.isEmpty else { return .zero }
         var clipped = rect.integral.intersection(itemRect)
         guard !clipped.isNull, !clipped.isEmpty else { return .zero }
@@ -41,14 +41,14 @@ extension DisplayPreparedItem {
     }
 
     public static func tightTextBounds(
-        _ layout: TextLayout, at origin: CGPoint, itemWidth: CGFloat, itemHeight: CGFloat,
+        _ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize,
         expandsToFullWidth: Bool = false
     ) -> CGRect {
         guard !layout.lines.isEmpty else { return .zero }
         if expandsToFullWidth {
             return clampPaintedBounds(
-                CGRect(x: 0, y: origin.y - 4, width: itemWidth, height: layout.size.height + 8),
-                itemWidth: itemWidth, itemHeight: itemHeight)
+                CGRect(x: 0, y: origin.y - 4, width: itemSize.width, height: layout.size.height + 8),
+                in: itemSize)
         }
         let minLineX: CGFloat =
             if layout.lines.count <= 32 {
@@ -59,7 +59,7 @@ extension DisplayPreparedItem {
         let rect = CGRect(
             x: origin.x + minLineX - 4, y: origin.y - 2,
             width: max(0, layout.size.width - minLineX) + 8, height: layout.size.height + 4)
-        return clampPaintedBounds(rect, itemWidth: itemWidth, itemHeight: itemHeight)
+        return clampPaintedBounds(rect, in: itemSize)
     }
 }
 
@@ -180,13 +180,17 @@ public protocol OverlayPreparedItem: DisplayPreparedItem {
 }
 
 public struct EmptyPreparedItem: DisplayPreparedItem {
-    public let height: CGFloat
+    public let size: CGSize
 
-    public init(height: CGFloat = 1) {
-        self.height = max(1, height)
+    public init(size: CGSize) {
+        self.size = CGSize(width: max(0, size.width), height: max(1, size.height))
     }
 
-    public func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
+    public init(width: CGFloat = 0, height: CGFloat = 1) {
+        self.size = CGSize(width: max(0, width), height: max(1, height))
+    }
+
+    public func paintedBounds(in itemSize: CGSize) -> CGRect {
         .zero
     }
 

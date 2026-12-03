@@ -104,9 +104,11 @@ public protocol DisplayItem: Sendable {
     var groupID: String { get }
     var selectionGroupID: String? { get }
     func isContentEqual(to other: any DisplayItem) -> Bool
-    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
-        -> any DisplayPreparedItem
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem
 }
 
 extension DisplayItem {

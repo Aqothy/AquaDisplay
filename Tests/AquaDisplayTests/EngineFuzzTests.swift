@@ -137,7 +137,7 @@ struct EngineFuzzTests {
 
             if ordered.0 != ordered.1 {
                 let colRects = controller.columnSelectionRects(
-                    from: ordered.0, to: ordered.1, columnX: 0, scrollX: { _ in 0 })
+                    from: ordered.0, to: ordered.1, scrollX: { _ in 0 })
                 #expect(!colRects.isEmpty)
                 #expect(colRects.filter(\.isStart).count <= 1)
                 #expect(colRects.filter(\.isEnd).count <= 1)
@@ -154,7 +154,8 @@ struct EngineFuzzTests {
             id: "f", text: String(repeating: "Band raster invariant line.\n", count: 160))
         let entry = PreparedEntry(
             itemID: "f", key: key,
-            content: item.prepare(width: 420, context: context, previous: nil))
+            content: item.prepare(
+                for: DisplaySizeConstraint(width: 420), context: context, previous: nil))
         let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
         layer.show(itemID: "f", entry: entry, appearance: .testAppearance, scale: 2)

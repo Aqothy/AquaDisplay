@@ -213,11 +213,7 @@
 
         private func attachItemsLayer() {
             if itemsView.frame != bounds { itemsView.frame = bounds }
-            let colW = controller.columnWidth
-            let colX = max(0, ((bounds.width - colW) / 2).rounded(.down))
-            let overlayFrame = NSRect(
-                x: colX, y: 0, width: max(colW, bounds.width - colX), height: bounds.height)
-            if overlaysView.frame != overlayFrame { overlaysView.frame = overlayFrame }
+            if overlaysView.frame != bounds { overlaysView.frame = bounds }
         }
 
         public override func layout() {
@@ -331,7 +327,7 @@
         }
 
         private func placeItems() {
-            guard let clip, hasResolvedAppearance, controller.columnWidth > 0 else { return }
+            guard let clip, hasResolvedAppearance, controller.itemWidth > 0 else { return }
             if isContentVisible {
                 controller.ensureVisibleItemsReady(in: clip.documentVisibleRect)
             }
@@ -413,8 +409,7 @@
                 }
                 if view.superview == nil { overlaysView.addSubview(view) }
                 view.isHidden = false
-                let frame = slot.frame.offsetBy(
-                    dx: origin.x - overlaysView.frame.minX, dy: origin.y)
+                let frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
                 if view.frame != frame { view.frame = frame }
                 provider.configureOverlayView(view, for: slot)
                 next.append(MountedOverlay(slot: slot, view: view))
@@ -500,8 +495,9 @@
             }
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
-                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height,
-                columnX: columnX)
+                in: CGRect(
+                    x: 0, y: visible.minY - visible.height,
+                    width: bounds.width, height: visible.height * 3))
             var children: [Any] = items.map { item in
                 let element = DisplayAccessibilityElement()
                 element.setAccessibilityParent(self)

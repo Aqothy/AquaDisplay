@@ -3,10 +3,13 @@ import Foundation
 
 // Fenwick trees over item heights and selectable UTF-16 spans give O(log n) offset/hit/span queries,
 // with an O(1) splice shift log to avoid rehashing all IDs on mid-list edits.
-public struct ListLayout: Sendable {
+public struct ListLayout: DisplayLayout, Sendable {
     private struct Edit: Sendable { let start, removed, added: Int }
     private struct Entry: Sendable { let index, epoch: Int }
 
+    public var maxWidth: CGFloat?
+    public var horizontalPadding: CGFloat
+    public private(set) var viewportWidth: CGFloat = 0
     public private(set) var ids: [String] = []
     public private(set) var groups: [String] = []
     public private(set) var heights: [CGFloat] = []
@@ -21,11 +24,40 @@ public struct ListLayout: Sendable {
     private var hasDuplicateIDs = false
     private var hasScatteredGroups = false
 
-    public init() {}
+    public init(maxWidth: CGFloat? = nil, horizontalPadding: CGFloat = 0) {
+        self.maxWidth = maxWidth
+        self.horizontalPadding = max(0, horizontalPadding)
+    }
+
+    public var contentSize: CGSize { CGSize(width: viewportWidth, height: totalHeight) }
+    public var columnWidth: CGFloat { columnWidth(for: viewportWidth) }
+    public var columnX: CGFloat {
+        max(0, ((viewportWidth - columnWidth) / 2).rounded(.down))
+    }
+
+    public func columnWidth(for viewportWidth: CGFloat) -> CGFloat {
+        let available = max(0, viewportWidth - horizontalPadding * 2)
+        return (maxWidth.map { min($0, available) } ?? available).rounded(.down)
+    }
+
+    public mutating func setViewportWidth(_ width: CGFloat) {
+        viewportWidth = max(0, width)
+    }
+
+    public func constraint(forViewportWidth viewportWidth: CGFloat) -> DisplaySizeConstraint {
+        DisplaySizeConstraint(width: columnWidth(for: viewportWidth))
+    }
+
     public var count: Int { ids.count }
     public var isEmpty: Bool { ids.isEmpty }
     public func id(at index: Int) -> String { ids[index] }
     public func height(at index: Int) -> CGFloat { heights[index] }
+    public func size(at index: Int) -> CGSize { CGSize(width: columnWidth, height: heights[index]) }
+
+    public func frame(forItemAt index: Int) -> CGRect {
+        CGRect(x: columnX, y: prefix(index, in: tree), width: columnWidth, height: heights[index])
+    }
+
     @inline(__always) public func isSelectable(at index: Int) -> Bool { selectableSpans[index] > 0 }
     public func index(for id: String) -> Int? { indices[id].flatMap(resolve) }
     private func groupStart(for group: String) -> Int? { groupStarts[group].flatMap(resolve) }
@@ -40,15 +72,15 @@ public struct ListLayout: Sendable {
     }
 
     public mutating func replace(
-        ids: [String], groups: [String], measured: [String: CGFloat] = [:],
-        selectableSpans newSpans: [Int]? = nil, estimate: (Int) -> CGFloat
+        ids: [String], groups: [String], measured: [String: CGSize] = [:],
+        selectableSpans newSpans: [Int]? = nil, estimate: (Int) -> CGSize
     ) {
         // A snapshot: looking up through `self` while rebuilding it is measurably slower.
         let previous = self
         heights = ids.enumerated().map { position, id in
-            if let h = measured[id], h.isFinite { return Self.clamped(h) }
+            if let s = measured[id], s.height.isFinite { return Self.clamped(s.height) }
             if let old = previous.index(for: id) { return previous.heights[old] }
-            return Self.clamped(estimate(position))
+            return Self.clamped(estimate(position).height)
         }
         self.ids = ids
         self.groups = groups
@@ -59,12 +91,12 @@ public struct ListLayout: Sendable {
 
     public mutating func replaceItems(
         _ range: Range<Int>, ids newIDs: [String], groups newGroups: [String],
-        heights newHeights: [CGFloat], selectableSpans newSpans: [Int]? = nil
+        sizes newSizes: [CGSize], selectableSpans newSpans: [Int]? = nil
     ) {
         let start = range.lowerBound
         let oldCount = ids.count
         let delta = newIDs.count - range.count
-        let clamped = newHeights.map(Self.clamped)
+        let clamped = newSizes.map { Self.clamped($0.height) }
         let spans = newSpans ?? [Int](repeating: 0, count: newIDs.count)
 
         if delta == 0 {
@@ -152,6 +184,12 @@ public struct ListLayout: Sendable {
         }
     }
 
+    public mutating func setSizes(_ updates: [String: CGSize]) {
+        for (id, s) in updates where s.height.isFinite {
+            if let idx = index(for: id) { setHeight(s.height, at: idx) }
+        }
+    }
+
     public mutating func setHeights(_ updates: [String: CGFloat]) {
         for (id, h) in updates where h.isFinite {
             if let idx = index(for: id) { setHeight(h, at: idx) }
@@ -194,10 +232,30 @@ public struct ListLayout: Sendable {
     }
 
     public func indices(overlapping minY: CGFloat, _ maxY: CGFloat) -> ClosedRange<Int>? {
-        guard let first = index(at: minY), let last = index(at: max(minY, maxY - 0.001)) else {
-            return nil
-        }
+        guard !ids.isEmpty, maxY > 0, minY < totalHeight,
+            let first = index(at: max(0, minY)),
+            let last = index(at: max(max(0, minY), maxY - 0.001))
+        else { return nil }
         return first...max(first, last)
+    }
+
+    public func indices(overlapping rect: CGRect) -> [Int] {
+        guard !rect.isNull, !rect.isEmpty,
+            let range = indices(overlapping: rect.minY, rect.maxY)
+        else { return [] }
+        return Array(range)
+    }
+
+    public func index(at point: CGPoint) -> Int? {
+        guard point.y >= 0, point.y < totalHeight,
+            point.x >= columnX, point.x <= columnX + columnWidth
+        else { return nil }
+        return index(at: point.y)
+    }
+
+    public func indexClosest(to point: CGPoint) -> Int? {
+        guard !ids.isEmpty else { return nil }
+        return index(at: min(max(0, point.y), max(0, totalHeight - 0.001)))
     }
 
     public func readingPlace(

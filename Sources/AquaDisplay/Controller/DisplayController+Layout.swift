@@ -11,13 +11,14 @@ func releaseOffMain(_ values: some Collection & Sendable) {
 extension DisplayController {
     public func currentKey(forItemAt index: Int) -> LayoutKey {
         LayoutKey(
-            contentVersion: itemVersions[index], width: columnWidth,
+            contentVersion: itemVersions[index],
+            constraint: layout.constraint(forViewportWidth: viewportWidth),
             themeVersion: appearance.themeVersion)
     }
 
     public func storePreparedItem(_ entry: PreparedEntry) {
         insertPreparedItem(entry)
-        measuredItemHeights[entry.itemID] = entry.height
+        measuredItemSizes[entry.itemID] = entry.size
     }
 
     func insertPreparedItem(_ entry: PreparedEntry) {
@@ -38,10 +39,14 @@ extension DisplayController {
         max(1, (host?.viewport ?? lastViewport)?.visibleHeight ?? 800)
     }
 
+    private var queryWidth: CGFloat {
+        max(1, viewportWidth > 0 ? viewportWidth : ((host?.viewport ?? lastViewport)?.size.width ?? 1))
+    }
+
     func isNearViewport(itemAt index: Int) -> Bool {
         let screen = screenHeight
-        let (minY, height) = layout.span(at: index)
-        return minY + height >= viewportTop - 3 * screen && minY <= viewportTop + 4 * screen
+        let frame = layout.frame(forItemAt: index)
+        return frame.maxY >= viewportTop - 3 * screen && frame.minY <= viewportTop + 4 * screen
     }
 
     func trimPreparedItems() {
@@ -57,8 +62,8 @@ extension DisplayController {
                 far.append(id)
                 continue
             }
-            let (minY, height) = layout.span(at: index)
-            let distance = max(keepMin - (minY + height), minY - keepMax)
+            let frame = layout.frame(forItemAt: index)
+            let distance = max(keepMin - frame.maxY, frame.minY - keepMax)
             if distance > 9 * screen {
                 far.append(id)
             } else if distance > 3 * screen {
@@ -83,10 +88,11 @@ extension DisplayController {
     func dropFarPreparedItems(from top: CGFloat, screen: CGFloat) {
         guard preparedBytes > 0 else { return }
         var keptIDs = [selection?.anchor.itemID, selection?.focus.itemID].compactMap { $0 }
-        if let range = layout.indices(
-            overlapping: max(0, top - 3 * screen), top + 4 * screen)
-        {
-            keptIDs += items[range].map(\.id)
+        let minY = max(0, top - 3 * screen)
+        let keepRect = CGRect(
+            x: 0, y: minY, width: queryWidth, height: max(1, top + 4 * screen - minY))
+        for index in layout.indices(overlapping: keepRect) {
+            keptIDs.append(items[index].id)
         }
         let old = preparedItems
         preparedItems = [:]
@@ -117,12 +123,11 @@ extension DisplayController {
     }
 
     public func ensureVisibleItemsReady(in visible: CGRect) {
-        guard configuration.laysOutItems, columnWidth > 0, !isAwaitingInitialAlignment,
-            let range = layout.indices(overlapping: max(0, visible.minY), visible.maxY),
-            !isPrepared(range)
-        else { return }
+        guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
+        let indices = layout.indices(overlapping: visible)
+        guard !indices.isEmpty, !isPrepared(indices) else { return }
 
-        let expandables = range.compactMap {
+        let expandables = indices.compactMap {
             i -> (index: Int, source: any ExpandableDisplayItem, version: Int)? in
             (items[i] as? any ExpandableDisplayItem).map { (i, $0, itemVersions[i]) }
         }
@@ -138,15 +143,16 @@ extension DisplayController {
             applyExpandedItems(batch, shouldSchedule: false)
         }
         let currentMinY = host.map { $0.viewportTop - ($0.viewport?.topInset ?? 0) } ?? visible.minY
-        if let visibleRange = layout.indices(
-            overlapping: max(0, currentMinY), currentMinY + visible.height)
-        {
-            prepareNow(visibleRange)
+        let updatedRect = CGRect(
+            x: visible.minX, y: currentMinY, width: visible.width, height: visible.height)
+        let visibleIndices = layout.indices(overlapping: updatedRect)
+        if !visibleIndices.isEmpty {
+            prepareNow(visibleIndices)
         }
     }
 
-    private func prepareNow(_ range: ClosedRange<Int>) {
-        let requests = range.compactMap { i -> LayoutQueue.PrepareRequest? in
+    private func prepareNow(_ indices: [Int]) {
+        let requests = indices.compactMap { i -> LayoutQueue.PrepareRequest? in
             let item = items[i]
             guard !(item is any ExpandableDisplayItem),
                 preparedItems[item.id]?.key != currentKey(forItemAt: i)
@@ -154,24 +160,24 @@ extension DisplayController {
             return prepareRequest(forItemAt: i)
         }
         guard !requests.isEmpty else { return }
-        var heights: [String: CGFloat] = [:]
-        heights.reserveCapacity(requests.count)
+        var sizes: [String: CGSize] = [:]
+        sizes.reserveCapacity(requests.count)
         for entry in concurrentMap(requests, { $0.prepare() }) {
             storePreparedItem(entry)
-            heights[entry.itemID] = entry.height
+            sizes[entry.itemID] = entry.size
         }
-        setHeights(heights)
+        setSizes(sizes)
         trimPreparedItems()
     }
 
     private func viewportDistance(ofItemAt index: Int, top: CGFloat, screen: CGFloat) -> Int {
-        let (minY, height) = layout.span(at: index)
-        if minY + height < top { return Int(top - (minY + height)) }
-        return minY > top + screen ? Int(minY - (top + screen)) : 0
+        let frame = layout.frame(forItemAt: index)
+        if frame.maxY < top { return Int(top - frame.maxY) }
+        return frame.minY > top + screen ? Int(frame.minY - (top + screen)) : 0
     }
 
     func prefetch(_ indices: [Int]) {
-        guard configuration.laysOutItems, columnWidth > 0 else { return }
+        guard configuration.laysOutItems, itemWidth > 0 else { return }
         let (top, screen) = (viewportTop, screenHeight)
         let jobs = indices.compactMap {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
@@ -186,7 +192,7 @@ extension DisplayController {
         let visualChanged = appearance !== newAppearance
         appearance = newAppearance
         if versionChanged {
-            measuredItemHeights.removeAll()
+            measuredItemSizes.removeAll()
             if configuration.laysOutItems {
                 scheduleWork()
                 scheduleBackfill()
@@ -218,33 +224,46 @@ extension DisplayController {
         if moved > viewport.visibleHeight / 4 { scheduleWork() }
     }
 
-    func widthDidChange(_ viewportWidth: CGFloat) {
-        let width = columnWidth(for: viewportWidth)
-        guard width != columnWidth else { return }
-        let wasInitial = columnWidth == 0
-        columnWidth = width
+    func widthDidChange(_ newViewportWidth: CGFloat) {
+        let clamped = max(0, newViewportWidth)
+        guard clamped != viewportWidth else { return }
+        let oldWidth = viewportWidth
+        let wasInitial = itemWidth == 0
+        viewportWidth = clamped
+        layout.setViewportWidth(clamped)
+        guard itemWidth > 0 else { return }
         if wasInitial {
             applyRememberedSizesIfMatching()
-        } else {
-            measuredItemHeights.removeAll()
-            pauseBackfillBriefly(rebuildAfter: true)
-            isResizing = true
-            resizeSettleTask?.cancel()
-            resizeSettleTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let self else { return }
-                self.isResizing = false
-                self.host?.setNeedsItemPlacement()
-            }
-            if configuration.laysOutItems, !isAwaitingInitialAlignment,
-                let viewport = host?.viewport ?? lastViewport,
-                let range = layout.indices(
-                    overlapping: max(0, viewportTop - viewport.topInset),
-                    viewportTop + viewport.visibleHeight)
-            {
-                prepareNow(range)
-            }
+            adjusting { host?.setDocumentHeight(layout.totalHeight) }
+            scheduleWork()
+            return
         }
+        guard layout.invalidatesItemSizes(whenViewportWidthChangesFrom: oldWidth, to: clamped)
+        else {
+            adjusting { host?.setDocumentHeight(layout.totalHeight) }
+            host?.setNeedsItemPlacement()
+            return
+        }
+        measuredItemSizes.removeAll()
+        pauseBackfillBriefly(rebuildAfter: true)
+        isResizing = true
+        resizeSettleTask?.cancel()
+        resizeSettleTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self else { return }
+            self.isResizing = false
+            self.host?.setNeedsItemPlacement()
+        }
+        if configuration.laysOutItems, !isAwaitingInitialAlignment,
+            let viewport = host?.viewport ?? lastViewport
+        {
+            let rect = CGRect(
+                x: 0, y: viewportTop - viewport.topInset, width: viewport.size.width,
+                height: viewport.visibleHeight + viewport.topInset)
+            let indices = layout.indices(overlapping: rect)
+            if !indices.isEmpty { prepareNow(indices) }
+        }
+        adjusting { host?.setDocumentHeight(layout.totalHeight) }
         scheduleWork()
     }
 
@@ -279,20 +298,20 @@ extension DisplayController {
     }
 
     public func scheduleWork() {
-        guard configuration.laysOutItems, columnWidth > 0,
+        guard configuration.laysOutItems, itemWidth > 0,
             let viewport = host?.viewport ?? lastViewport
         else { return }
         let screen = max(1, viewport.visibleHeight)
         let top = isAwaitingInitialAlignment ? initialTargetTop(viewport).top : viewportTop
         let downward = abs(top - lastScheduledTop) > 4 ? top > lastScheduledTop : isScrollingDown
         lastScheduledTop = top
-        let (minY, maxY) = (
-            top - (downward ? 0.5 : 2.0) * screen, top + screen + (downward ? 2.0 : 0.5) * screen
-        )
-        let urgentJobs =
-            layout.indices(overlapping: max(0, minY), maxY)?.compactMap {
-                job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
-            } ?? []
+        let minY = max(0, top - (downward ? 0.5 : 2.0) * screen)
+        let maxY = top + screen + (downward ? 2.0 : 0.5) * screen
+        let workRect = CGRect(
+            x: 0, y: minY, width: max(1, viewport.size.width), height: max(1, maxY - minY))
+        let urgentJobs = layout.indices(overlapping: workRect).compactMap {
+            job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
+        }
         urgentGeneration &+= 1
         let gen = urgentGeneration
         Task { await queue.submit(urgent: urgentJobs, generation: gen, replacingUrgent: true) }
@@ -300,7 +319,7 @@ extension DisplayController {
     }
 
     func scheduleBackfill() {
-        guard configuration.laysOutItems, columnWidth > 0, !isAwaitingInitialAlignment,
+        guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport
         else { return }
         let (screen, top) = (max(1, viewport.visibleHeight), viewportTop)
@@ -310,7 +329,7 @@ extension DisplayController {
             guard
                 item is any ExpandableDisplayItem
                     || (preparedItems[item.id]?.key != currentKey(forItemAt: i)
-                        && measuredItemHeights[item.id] == nil),
+                        && measuredItemSizes[item.id] == nil),
                 let j = job(
                     for: i, priority: viewportDistance(ofItemAt: i, top: top, screen: screen))
             else { continue }
@@ -324,10 +343,11 @@ extension DisplayController {
     private func job(for index: Int, priority: Int) -> LayoutQueue.Job? {
         let item = items[index]
         if let exp = item as? any ExpandableDisplayItem {
+            let constraint = layout.constraint(forViewportWidth: viewportWidth)
             return .init(
                 id: "expand|\(exp.id)",
                 work: .expandAndPrepare(
-                    source: exp, sourceVersion: itemVersions[index], width: columnWidth,
+                    source: exp, sourceVersion: itemVersions[index], constraint: constraint,
                     context: context), priority: priority)
         }
         guard preparedItems[item.id]?.key != currentKey(forItemAt: index) else { return nil }
@@ -379,9 +399,10 @@ extension DisplayController {
         guard !results.isEmpty else { return }
 
         var newlyExpanded: [ExpandedBatchItem] = []
-        var heights: [String: CGFloat] = [:]
+        var sizes: [String: CGSize] = [:]
         var heightDeltaSum: CGFloat = 0
         var discarded: [PreparedEntry] = []
+        let expectedConstraint = layout.constraint(forViewportWidth: viewportWidth)
         for (result, isBackfill) in results {
             switch result {
             case .expanded(let source, let ver, let built, let entries):
@@ -392,7 +413,8 @@ extension DisplayController {
                 onExpanded?(source, built)
                 let match =
                     entries.first.map {
-                        $0.key.width == columnWidth && $0.key.themeVersion == appearance.themeVersion
+                        $0.key.constraint == expectedConstraint
+                            && $0.key.themeVersion == appearance.themeVersion
                     } == true
                 if !match { discarded.append(contentsOf: entries) }
                 newlyExpanded.append(
@@ -405,9 +427,9 @@ extension DisplayController {
                     discarded.append(entry)
                     continue
                 }
-                heights[entry.itemID] = entry.height
-                measuredItemHeights[entry.itemID] = entry.height
-                heightDeltaSum += abs(entry.height - layout.height(at: i))
+                sizes[entry.itemID] = entry.size
+                measuredItemSizes[entry.itemID] = entry.size
+                heightDeltaSum += abs(entry.size.height - layout.size(at: i).height)
                 if isBackfill && preparedBytes >= Self.preparedByteBudget
                     && !isNearViewport(itemAt: i)
                 {
@@ -417,7 +439,7 @@ extension DisplayController {
                 }
             }
         }
-        setHeights(heights)
+        setSizes(sizes)
         if !newlyExpanded.isEmpty {
             applyExpandedItems(newlyExpanded, shouldSchedule: isAwaitingInitialAlignment)
         }
@@ -460,7 +482,7 @@ extension DisplayController {
         var discarded: [PreparedEntry] = []
         for run in runs.reversed() {
             var replacement: [any DisplayItem] = []
-            var heights: [String: CGFloat] = [:]
+            var sizes: [String: CGSize] = [:]
             var prebuilt: [String: PreparedEntry] = [:]
             var projected = preparedBytes
             for i in run {
@@ -469,8 +491,8 @@ extension DisplayController {
                 guard let entries = batch.entries else { continue }
                 let keep = !batch.isBackfill || isNearViewport(itemAt: i)
                 for (child, entry) in zip(batch.items, entries) {
-                    heights[child.id] = entry.height
-                    measuredItemHeights[child.id] = entry.height
+                    sizes[child.id] = entry.size
+                    measuredItemSizes[child.id] = entry.size
                     if keep || projected < Self.preparedByteBudget {
                         prebuilt[child.id] = entry
                         projected += entry.content.retainedBytes
@@ -480,7 +502,7 @@ extension DisplayController {
                 }
             }
             replaceItems(
-                run, with: replacement, heights: heights, prebuilt: prebuilt,
+                run, with: replacement, sizes: sizes, prebuilt: prebuilt,
                 shouldSchedule: shouldSchedule)
         }
         releaseOffMain(discarded)
@@ -488,19 +510,22 @@ extension DisplayController {
 
     func isInitialScreenReady(_ viewport: DisplayViewport) -> Bool {
         guard configuration.laysOutItems else { return true }
-        guard columnWidth > 0 else { return false }
+        guard itemWidth > 0 else { return false }
         if openStarted.duration(to: .now) > .seconds(1) { return true }
         if isInitialAlignmentBlocked?() == true { return false }
         return isPrepared(top: initialTargetTop(viewport).top, viewport)
     }
 
     private func isPrepared(top: CGFloat, _ viewport: DisplayViewport) -> Bool {
-        layout.indices(overlapping: max(0, top - viewport.topInset), top + viewport.visibleHeight)
-            .map(isPrepared) ?? true
+        let minY = max(0, top - viewport.topInset)
+        let rect = CGRect(
+            x: 0, y: minY, width: max(1, viewport.size.width),
+            height: max(1, top + viewport.visibleHeight - minY))
+        return isPrepared(layout.indices(overlapping: rect))
     }
 
-    private func isPrepared(_ range: ClosedRange<Int>) -> Bool {
-        range.allSatisfy {
+    private func isPrepared(_ indices: [Int]) -> Bool {
+        indices.allSatisfy {
             !(items[$0] is any ExpandableDisplayItem)
                 && preparedItems[items[$0].id]?.key == currentKey(forItemAt: $0)
         }
