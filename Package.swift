@@ -2,18 +2,27 @@
 import PackageDescription
 
 let package = Package(
-    name: "AquaCanvas",
+    name: "AquaDisplay",
     platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
-        .library(name: "AquaCanvas", targets: ["AquaCanvas"])
+        .library(name: "AquaText", targets: ["AquaText"]),
+        .library(name: "AquaDisplay", targets: ["AquaDisplay"]),
     ],
     targets: [
         .target(
-            name: "AquaCanvas"
+            name: "AquaText"
+        ),
+        .target(
+            name: "AquaDisplay",
+            dependencies: ["AquaText"]
         ),
         .testTarget(
-            name: "AquaCanvasTests",
-            dependencies: ["AquaCanvas"]
+            name: "AquaTextTests",
+            dependencies: ["AquaText"]
+        ),
+        .testTarget(
+            name: "AquaDisplayTests",
+            dependencies: ["AquaDisplay", "AquaText"]
         ),
     ]
 )

@@ -1,0 +1,541 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Synchronization
+
+public struct TextColorSpan: Equatable, Sendable {
+    public let range: Range<Int>
+    public let color: TextColor
+
+    public init(range: Range<Int>, color: TextColor) {
+        self.range = range
+        self.color = color
+    }
+}
+
+// 16 bytes: `end` is the paragraph-local UTF-16 offset where the segment ends.
+public struct PreparedSegment: Equatable, Sendable {
+    public var end: UInt32
+    public var totalWidth: Float
+    public var visibleWidth: Float
+    // Bits 0..12 = metrics index (0 = zero, 1 = paragraph default, 2+ = extraMetrics[i-2]);
+    // bit 13 = isPrimaryOpp, bit 14 = isHardBreak, bit 15 = hasTrailingSpace.
+    public var metricsAndFlags: UInt16
+
+    @inline(__always) public var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
+    @inline(__always) public var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
+    @inline(__always) public var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
+    @inline(__always) public var hasTrailingSpace: Bool { (metricsAndFlags & 0x8000) != 0 }
+
+    @inline(__always)
+    init(
+        end: Int, totalWidth: Double, visibleWidth: Double, metricsIndex: UInt16,
+        isPrimaryOpp: Bool, isHardBreak: Bool = false, hasTrailingSpace: Bool = false
+    ) {
+        self.end = UInt32(end)
+        self.totalWidth = Float(totalWidth)
+        self.visibleWidth = Float(visibleWidth)
+        metricsAndFlags =
+            (metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
+            | (hasTrailingSpace ? 0x8000 : 0)
+    }
+}
+
+public final class PreparedText: Sendable {
+    private static let nextCacheID = Atomic<UInt64>(1)
+
+    // Packed to 24 bytes (down from 56).
+    public struct CodeLine: Equatable, Sendable {
+        private let byteStart: Int32
+        private let byteEnd: Int32
+        private let utf16Start: Int32
+        private let utf16End: Int32
+        private let packedWidth: Float
+        private let flags: UInt8
+
+        public var byteRange: Range<Int> { Int(byteStart)..<Int(byteEnd) }
+        public var utf16Range: Range<Int> { Int(utf16Start)..<Int(utf16End) }
+        public var width: CGFloat { CGFloat(packedWidth) }
+        public var isPureASCII: Bool { flags & 1 != 0 }
+        public var hasTabs: Bool { flags & 2 != 0 }
+        public var endsWithNewline: Bool { flags & 4 != 0 }
+
+        public init(
+            byteRange: Range<Int>, utf16Range: Range<Int>, width: CGFloat, isPureASCII: Bool,
+            hasTabs: Bool, endsWithNewline: Bool
+        ) {
+            byteStart = Int32(truncatingIfNeeded: byteRange.lowerBound)
+            byteEnd = Int32(truncatingIfNeeded: byteRange.upperBound)
+            utf16Start = Int32(truncatingIfNeeded: utf16Range.lowerBound)
+            utf16End = Int32(truncatingIfNeeded: utf16Range.upperBound)
+            packedWidth = Float(width)
+            flags = (isPureASCII ? 1 : 0) | (hasTabs ? 2 : 0) | (endsWithNewline ? 4 : 0)
+        }
+    }
+
+    public struct CoreTextHardLine: Sendable {
+        let start: Int32
+        let end: Int32
+        let visibleWidth: Float
+        let metrics: LineFontMetrics
+        let isHardBreak: Bool
+        let bidiIsRTL: Bool
+    }
+
+    public struct Paragraph: Sendable {
+        public let styled: StyledParagraph
+        public let range: Range<Int>
+        public let runSlice: Range<Int>
+        public let isRTL: Bool
+        public let defaultMetrics: LineFontMetrics
+        public let extraMetrics: [LineFontMetrics]
+        let content: Content
+        public let isPureASCII: Bool
+        public let hasInlineDecorations: Bool
+        public let hasBiDiUnits: Bool
+
+        // A paragraph is fitted from one or the other, so sharing a field saves a retain per copy.
+        enum Content: Sendable {
+            case segments([PreparedSegment])
+            case coreTextHardLines([CoreTextHardLine])
+        }
+
+        public var segments: [PreparedSegment] {
+            if case .segments(let segments) = content { segments } else { [] }
+        }
+
+        @inline(__always) func metrics(of segment: PreparedSegment) -> LineFontMetrics {
+            switch segment.metricsIndex {
+            case 0: .zero
+            case 1: defaultMetrics
+            case let index: extraMetrics[index - 2]
+            }
+        }
+    }
+
+    let cacheID = PreparedText.nextCacheID.wrappingAdd(1, ordering: .relaxed).oldValue
+    public let text: String
+    public let length: Int
+    public let runs: [StyledRun]
+    public let links: [URL]
+    public let options: TextLayoutOptions
+    public let paragraphs: [Paragraph]
+    public let codeLines: [CodeLine]?
+    public let codeFontTable: FontWidthTable?
+    public let codeTabInterval: CGFloat
+    public let hasComplexBiDi: Bool
+    public let retainedBytes: Int
+
+    public static let empty = PreparedText(StyledText(), options: TextLayoutOptions())
+
+    public init(
+        _ styled: StyledText, options: TextLayoutOptions = TextLayoutOptions(),
+        previous: PreparedText? = nil
+    ) {
+        text = styled.text
+        length = styled.length
+        runs = styled.runs
+        links = styled.links
+        self.options = options
+        codeLines = nil
+        codeFontTable = nil
+        codeTabInterval = 0
+
+        let styledParagraphs =
+            styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
+        var builtParagraphs: [Paragraph] = []
+        builtParagraphs.reserveCapacity(styledParagraphs.count)
+        var anyBiDi = false
+        var bytes = 128 + styled.runs.count * 48
+
+        let reusable = previous.flatMap {
+            $0.options.wraps == options.wraps
+                && $0.options.fixedLineHeight == options.fixedLineHeight
+                && $0.options.alignsRTLToWidth == options.alignsRTLToWidth
+                && $0.codeLines == nil ? $0 : nil
+        }
+        let sharedPrefix =
+            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0
+
+        var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
+        let asciiMode: Int =
+            if options.wraps && !styled.runs.contains(where: { $0.tabInterval > 0 }) {
+                styled.text.utf8.withContiguousStorageIfAvailable { buf -> Int in
+                    if Self.isPurePrintableASCIIOrLF(buf) { return 1 }
+                    let hasBOM =
+                        buf.count > 3 && buf.starts(with: [0xEF, 0xBB, 0xBF]) && buf[3] != 0x2D
+                    return hasBOM && Self.isPurePrintableASCIIOrLF(.init(rebasing: buf[3...]))
+                        ? 2 : 0
+                } ?? 0
+            } else {
+                0
+            }
+
+        func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
+            let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
+            var runCursor = 0
+            for pIdx in styledParagraphs.indices {
+                let sp = styledParagraphs[pIdx]
+                let pStart = sp.start
+                let pEnd =
+                    pIdx + 1 < styledParagraphs.count
+                    ? styledParagraphs[pIdx + 1].start : styled.length
+                guard pEnd > pStart else { continue }
+                let pRange = pStart..<pEnd
+                while runCursor < styled.runs.count,
+                    styled.runs[runCursor].range.upperBound <= pStart
+                { runCursor += 1 }
+                var runEnd = runCursor
+                while runEnd < styled.runs.count, styled.runs[runEnd].range.lowerBound < pEnd {
+                    runEnd += 1
+                }
+                let runSlice = runCursor..<runEnd
+
+                // Its own exit: sharing the tail below costs streaming updates 5%.
+                if pIdx < oldParagraphs.count {
+                    let old = oldParagraphs[pIdx]
+                    if old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
+                        Self.sameRuns(
+                            oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
+                    {
+                        builtParagraphs.append(old)
+                        if old.hasBiDiUnits { anyBiDi = true }
+                        bytes += Self.paragraphBytes(old)
+                        continue
+                    }
+                }
+                let para = prepareOne(sp, pRange, runSlice)
+                if para.hasBiDiUnits { anyBiDi = true }
+                bytes += Self.paragraphBytes(para)
+                builtParagraphs.append(para)
+            }
+        }
+
+        if asciiMode > 0 {
+            let hasBOM = asciiMode == 2
+            styled.text.utf8.withContiguousStorageIfAvailable { fullBytes in
+                buildAll { sp, pRange, runSlice in
+                    // The BOM is one UTF-16 unit but three UTF-8 bytes.
+                    let bomLead = hasBOM && pRange.lowerBound == 0
+                    let shift = hasBOM ? 2 : 0
+                    let bytes = fullBytes[
+                        (bomLead ? 3 : pRange.lowerBound + shift)..<(pRange.upperBound + shift)]
+                    return Self.preparePureASCIIParagraph(
+                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
+                        units: .init(rebasing: bytes),
+                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache),
+                        leadingBOM: bomLead)
+                }
+            }
+        } else {
+            let ns = styled.text as NSString
+            var reusableTokenizer: CFStringTokenizer?
+            var sparseCache = ParagraphMeasurer.SparseWordCache()
+            buildAll { sp, pRange, runSlice in
+                Self.prepareParagraph(
+                    styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
+                    nsString: ns, options: options,
+                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
+                    sparseCache: &sparseCache)
+            }
+            if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
+        }
+
+        paragraphs = builtParagraphs
+        hasComplexBiDi = anyBiDi
+        retainedBytes = bytes
+    }
+
+    public init(
+        code: String,
+        font: TextFont,
+        lineHeight: CGFloat? = nil,
+        tabInterval: CGFloat = 0,
+        colorSpans: [TextColorSpan] = [],
+        defaultColor: TextColor = .primary
+    ) {
+        let table = FontWidthTable.table(for: font)
+        var runs: [StyledRun] = []
+        let total = code.utf16.count
+        var cursor = 0
+        func appendRun(to end: Int, color: TextColor = defaultColor) {
+            guard end > cursor else { return }
+            runs.append(
+                .init(
+                    range: cursor..<end, font: font, style: TextRunStyle(color: color),
+                    tabInterval: tabInterval))
+            cursor = end
+        }
+        for span in colorSpans
+        where span.range.lowerBound >= cursor && span.range.upperBound <= total {
+            appendRun(to: span.range.lowerBound)
+            appendRun(to: span.range.upperBound, color: span.color)
+        }
+        appendRun(to: total)
+
+        let scanned = Self.scanCodeLines(code: code, table: table, tabInterval: tabInterval)
+
+        text = code
+        length = total
+        self.runs = runs
+        links = []
+        options = TextLayoutOptions(
+            lineSpacing: 0, wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight)
+        codeFontTable = table
+        codeTabInterval = tabInterval
+        paragraphs = [
+            Paragraph(
+                styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,
+                isRTL: false,
+                defaultMetrics: table.baseMetrics, extraMetrics: [], content: .segments([]),
+                isPureASCII: false,
+                hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi)
+        ]
+        codeLines = scanned.lines
+        hasComplexBiDi = scanned.hasBiDi
+        retainedBytes = 128 + scanned.lines.count * MemoryLayout<CodeLine>.stride + runs.count * 48
+    }
+
+    public func fit(width: CGFloat, expectedLineCount: Int = 0) -> TextLayout {
+        guard length > 0 else { return .empty }
+        if let codeLines, let codeFontTable {
+            return fitCode(codeLines, table: codeFontTable, width: width)
+        }
+        var fitter = LineFitter(prepared: self, width: width, expectedLineCount: expectedLineCount)
+        for index in paragraphs.indices { fitter.fit(paragraphAt: index) }
+        return TextLayout(
+            prepared: self, availableWidth: width,
+            size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)),
+            lines: fitter.lines, hasComplexBiDi: hasComplexBiDi)
+    }
+
+    struct RunFonts {
+        var tables: [FontWidthTable] = []
+        var hasInlineDecorations = false
+        var hasTabs = false
+        init(
+            _ runSlice: Range<Int>, of runs: [StyledRun],
+            cache: inout [(font: CTFont, table: FontWidthTable)]
+        ) {
+            tables.reserveCapacity(runSlice.count)
+            for run in runs[runSlice] {
+                let s = run.style
+                if s.backgroundColor != nil || s.isUnderlined || s.isStruck || s.linkIndex != nil {
+                    hasInlineDecorations = true
+                }
+                if run.tabInterval > 0 { hasTabs = true }
+                let font = run.font.font
+                if let hit = cache.first(where: { $0.font === font || CFEqual($0.font, font) }) {
+                    tables.append(hit.table)
+                } else {
+                    let t = FontWidthTable.table(for: font)
+                    cache.append((font, t))
+                    tables.append(t)
+                }
+            }
+        }
+        var defaultMetrics: LineFontMetrics { tables[0].baseMetrics }
+    }
+
+    struct SegmentMetrics {
+        let defaultMetrics: LineFontMetrics
+        private(set) var extras: [LineFontMetrics] = []
+        private var indices: [LineFontMetrics: UInt16] = [:]
+        init(defaultMetrics: LineFontMetrics) { self.defaultMetrics = defaultMetrics }
+        mutating func index(of metrics: LineFontMetrics) -> UInt16 {
+            if metrics.isZero { return 0 }
+            if metrics == defaultMetrics { return 1 }
+            if let existing = indices[metrics] { return existing }
+            extras.append(metrics)
+            let idx = UInt16(extras.count + 1)
+            indices[metrics] = idx
+            return idx
+        }
+    }
+
+    private static func prepareParagraph(
+        styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
+        nsString: NSString, options: TextLayoutOptions,
+        reusableTokenizer: inout CFStringTokenizer?,
+        fontTableCache: inout [(font: CTFont, table: FontWidthTable)],
+        sparseCache: inout ParagraphMeasurer.SparseWordCache
+    ) -> Paragraph {
+        let (pStart, pLen) = (range.lowerBound, range.count)
+        let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
+        var units = [UInt16](repeating: 0, count: pLen)
+        nsString.getCharacters(&units, range: NSRange(location: pStart, length: pLen))
+
+        var nonASCIICount = 0
+        var hasBiDiUnits = false
+        var hasControlOrTab = !options.wraps || fonts.hasTabs
+        for u in units {
+            if u >= 0x80 {
+                nonASCIICount += 1
+                if TextLayoutEngine.isBiDiCodeUnit(u) { hasBiDiUnits = true }
+            } else if (u < 0x20 && u != 0x0A) || u == 0x7F {
+                hasControlOrTab = true
+            }
+        }
+        let isRTL =
+            hasBiDiUnits && options.wraps && options.alignsRTLToWidth
+            && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart)
+
+        if hasControlOrTab {
+            return Paragraph(
+                styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
+                defaultMetrics: fonts.defaultMetrics, extraMetrics: [],
+                content: .coreTextHardLines(
+                    measureCoreTextHardLines(
+                        units: units, pStart: pStart, nsString: nsString, runs: allRuns,
+                        runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
+                        wraps: options.wraps)),
+                isPureASCII: false,
+                hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
+        }
+        let leadingBOM =
+            nonASCIICount == 1 && pLen > 1 && units[0] == 0xFEFF && units[1] != 0x2D
+        if nonASCIICount == 0 || leadingBOM {
+            return units.withUnsafeBufferPointer {
+                preparePureASCIIParagraph(
+                    styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
+                    units: .init(rebasing: $0[(leadingBOM ? 1 : 0)...]), fonts: fonts,
+                    leadingBOM: leadingBOM)
+            }
+        }
+
+        let primaryOpps = tokenizeRange(
+            nsString, range: CFRange(location: pStart, length: pLen), reusable: &reusableTokenizer)
+        var measurer = ParagraphMeasurer(
+            units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
+            tables: fonts.tables)
+        measurer.measure(hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount, cache: &sparseCache)
+        let (unitW, unitMetrics) = (measurer.widths, measurer.metrics)
+
+        var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
+        var segs: [PreparedSegment] = []
+        segs.reserveCapacity(primaryOpps.count + 4)
+        func emit(_ segStart: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
+            let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
+            var tot: Double = 0
+            var vis: Double = 0
+            var m = LineFontMetrics.zero
+            for i in segStart..<segEnd {
+                m.formMax(unitMetrics[i])
+                if !TextLayoutEngine.endsLine(units[i]) {
+                    tot += Double(unitW[i])
+                    if i < visEnd { vis = tot }
+                }
+            }
+            segs.append(
+                PreparedSegment(
+                    end: segEnd, totalWidth: tot, visibleWidth: vis,
+                    metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
+                    isHardBreak: isHard,
+                    hasTrailingSpace: visEnd < segEnd && !isHard
+                        && FontWidthTable.isBreakableWhitespace(units[visEnd])))
+        }
+        var prev = 0
+        for opp in primaryOpps where opp > prev {
+            var segStart = prev
+            var i = prev
+            while i < opp {
+                let u16 = units[i]
+                if TextLayoutEngine.endsLine(u16) {
+                    let breakEnd =
+                        (u16 == 0x0D && i + 1 < opp && units[i + 1] == 0x0A) ? i + 2 : i + 1
+                    emit(segStart, breakEnd, isPrimary: true, isHard: true)
+                    segStart = breakEnd
+                    i = breakEnd
+                } else if FontWidthTable.isBreakableWhitespace(u16) {
+                    while i < opp && FontWidthTable.isBreakableWhitespace(units[i]) { i += 1 }
+                    if i < opp && !TextLayoutEngine.endsLine(units[i]) {
+                        emit(segStart, i, isPrimary: false, isHard: false)
+                        segStart = i
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            if segStart < opp { emit(segStart, opp, isPrimary: true, isHard: false) }
+            prev = opp
+        }
+
+        return Paragraph(
+            styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
+            defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
+            content: .segments(segs), isPureASCII: false,
+            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
+    }
+
+    static func tokenizeRange(
+        _ text: NSString, range: CFRange, reusable: inout CFStringTokenizer?
+    ) -> [Int] {
+        let tok: CFStringTokenizer =
+            reusable ?? tokenizers.checkOut()
+            ?? CFStringTokenizerCreate(nil, text, range, kCFStringTokenizerUnitLineBreak, nil)
+        CFStringTokenizerSetString(tok, text, range)
+        reusable = tok
+        var out: [Int] = []
+        out.reserveCapacity(max(8, range.length / 5))
+        while !CFStringTokenizerAdvanceToNextToken(tok).isEmpty {
+            let r = CFStringTokenizerGetCurrentTokenRange(tok)
+            out.append(r.location + r.length - range.location)
+        }
+        if out.last != range.length { out.append(range.length) }
+        return out
+    }
+
+    // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
+    private final class TokenizerPool: Sendable {
+        private struct Idle: @unchecked Sendable { let tokenizer: CFStringTokenizer }
+        private let idle = Mutex<[Idle]>([])
+        func checkOut() -> CFStringTokenizer? { idle.withLock { $0.popLast() }?.tokenizer }
+        func checkIn(_ tokenizer: CFStringTokenizer) {
+            CFStringTokenizerSetString(tokenizer, "" as CFString, CFRange(location: 0, length: 0))
+            let entry = Idle(tokenizer: tokenizer)
+            idle.withLock { if $0.count < 8 { $0.append(entry) } }
+        }
+    }
+    private static let tokenizers = TokenizerPool()
+
+    static func visibleEnd(in units: [UInt16], from start: Int, to end: Int) -> Int {
+        var v = end
+        while v > start {
+            let u = units[v - 1]
+            if FontWidthTable.isTrailingWhitespace(u) || TextLayoutEngine.endsLine(u)
+                || FontWidthTable.isTrailingIgnorable(u)
+            {
+                v -= 1
+            } else {
+                break
+            }
+        }
+        return v
+    }
+
+    private static func sameRuns(
+        _ a: [StyledRun], _ aRange: Range<Int>, _ b: [StyledRun], _ bRange: Range<Int>,
+        clippedTo pRange: Range<Int>
+    ) -> Bool {
+        guard aRange.count == bRange.count else { return false }
+        for k in 0..<aRange.count {
+            let (x, y) = (a[aRange.lowerBound + k], b[bRange.lowerBound + k])
+            guard
+                max(x.range.lowerBound, pRange.lowerBound)
+                    == max(y.range.lowerBound, pRange.lowerBound),
+                min(x.range.upperBound, pRange.upperBound)
+                    == min(y.range.upperBound, pRange.upperBound),
+                x.style == y.style, x.tabInterval == y.tabInterval,
+                x.font.font === y.font.font || CFEqual(x.font.font, y.font.font)
+            else { return false }
+        }
+        return true
+    }
+
+    private static func paragraphBytes(_ p: Paragraph) -> Int {
+        switch p.content {
+        case .segments(let segments): segments.count * MemoryLayout<PreparedSegment>.stride + 96
+        case .coreTextHardLines(let lines): lines.count * MemoryLayout<CoreTextHardLine>.stride + 96
+        }
+    }
+}

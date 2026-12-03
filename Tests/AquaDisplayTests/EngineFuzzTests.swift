@@ -1,0 +1,180 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Testing
+
+@testable import AquaDisplay
+@testable import AquaText
+
+struct EngineFuzzTests {
+    private static let scale: Int = {
+        max(1, Int(ProcessInfo.processInfo.environment["AQUACANVAS_FUZZ_SCALE"] ?? "") ?? 1)
+    }()
+
+    @MainActor
+    @Test(arguments: 0..<3)
+    func preparedTextMatchesCoreTextLineBreaksAcrossScripts(seed: UInt64) {
+        var rng = TestRNG(seed: 0xF022_0001 ^ seed)
+        let bodyFont = TestFonts.body
+        let boldFont = TestFonts.body.with(bold: true, italic: false)
+        let codeFont = TestFonts.code
+        let pieces = [
+            "alpha ", "beta-gamma ", "12:34 ", "$(.5) ", "AVToWaVe ", "日本語 ", "Кириллица ",
+            "مرحبا ", "שלום ", "हिन्दी ", "👩🏽‍💻 ", "🇨🇦 ", "café ", "a\tb ", "line\nnext ",
+            "superlongunbrokenidentifier0123456789 ", "— ", "«quoted» ",
+        ]
+        let widths: [CGFloat] = [120, 240, 420, 680]
+        let iterations = 25 * Self.scale
+
+        for _ in 0..<iterations {
+            var styled = StyledText()
+            let count = rng.int(in: 3..<24)
+            for _ in 0..<count {
+                let piece = rng.pick(pieces)
+                let font: TextFont =
+                    switch rng.int(in: 0..<6) {
+                    case 0: boldFont
+                    case 1: codeFont
+                    default: bodyFont
+                    }
+                styled.append(piece, font: font, style: TextRunStyle())
+            }
+            let opts = TextLayoutOptions(lineSpacing: 2)
+            let prepared = PreparedText(styled, options: opts)
+            let ns = styled.text as NSString
+            let fullAttr = StyledText.attributedSlice(
+                of: ns, range: 0..<styled.length, runs: styled.runs, baseWritingDirection: nil)
+            let typesetter = CTTypesetterCreateWithAttributedString(fullAttr)
+
+            for width in widths {
+                let layout = prepared.fit(width: width)
+                // Coverage invariant: lines partition 0..<length continuously.
+                var cursor = 0
+                for line in layout.lines {
+                    #expect(line.range.lowerBound == cursor)
+                    #expect(line.range.upperBound > line.range.lowerBound)
+                    #expect(line.height > 0)
+                    #expect(line.width.isFinite)
+                    cursor = line.range.upperBound
+                }
+                #expect(cursor == styled.length)
+
+                // Compare line breaks against CTTypesetter on single-paragraph runs without hard breaks.
+                if !styled.text.contains("\n") && !styled.text.contains("\t") {
+                    var ctCursor = 0
+                    var ctRanges: [Range<Int>] = []
+                    while ctCursor < styled.length {
+                        let len = CTTypesetterSuggestLineBreak(typesetter, ctCursor, Double(width))
+                        guard len > 0 else { break }
+                        ctRanges.append(ctCursor..<(ctCursor + len))
+                        ctCursor += len
+                    }
+                    #expect(
+                        layout.lines.map(\.range) == ctRanges,
+                        "width=\(width) text=\(styled.text.debugDescription)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    @Test(arguments: 0..<2)
+    func selectionOffsetsAndNavigationStayConsistent(seed: UInt64) {
+        var rng = TestRNG(seed: 0x5E1E_C700 ^ seed)
+        let config = CanvasConfiguration(
+            laysOutItems: true,
+            scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
+        let controller = CanvasController(configuration: config)
+        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 480, height: 400)))
+        let samples = [
+            "Hello world",
+            "Emoji 👩🏽‍💻 and flags 🇨🇦",
+            "مرحبا بالعالم test",
+            "Multiple\nlines\nin one item",
+            "café naïve résumé",
+        ]
+        var items: [any CanvasItem] = []
+        for idx in 0..<12 {
+            if idx.isMultiple(of: 4) {
+                items.append(
+                    TestTextItem(id: "non-\(idx)", text: "Header \(idx)", isSelectable: false))
+            } else {
+                items.append(
+                    TestTextItem(
+                        id: "sel-\(idx)", text: rng.pick(samples), selectionGroupID: "g\(idx / 3)"))
+            }
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 480, height: 5_000))
+
+        let selectableIndices = controller.items.indices.filter {
+            controller.isItemSelectable(controller.items[$0])
+        }
+        func randomPosition() -> TextPosition {
+            let idx = rng.pick(selectableIndices)
+            let len = controller.selectableLength(ofItemAt: idx) ?? 0
+            var offset = rng.int(in: 0..<(len + 1))
+            if offset > 0, offset < len, let text = controller.selectableText(ofItemAt: idx) {
+                let ns = text as NSString
+                if !TextLayoutEngine.startsCluster(ns, at: offset) {
+                    offset = TextLayoutEngine.clusterRange(in: ns, at: offset).location
+                }
+            }
+            return TextPosition(itemID: controller.items[idx].id, offset: offset)
+        }
+        for _ in 0..<(30 * Self.scale) {
+            let posA = randomPosition()
+            let posB = randomPosition()
+
+            let ab = controller.offset(from: posA, to: posB)
+            let ba = controller.offset(from: posB, to: posA)
+            #expect(ab == -ba)
+
+            let ordered = controller.isBefore(posA, posB) == true ? (posA, posB) : (posB, posA)
+            let slice = controller.text(from: ordered.0, to: ordered.1)
+            #expect(slice.utf16.count == controller.offset(from: ordered.0, to: ordered.1))
+
+            if ordered.0 != ordered.1 {
+                let colRects = controller.columnSelectionRects(
+                    from: ordered.0, to: ordered.1, columnX: 0, scrollX: { _ in 0 })
+                #expect(!colRects.isEmpty)
+                #expect(colRects.filter(\.isStart).count <= 1)
+                #expect(colRects.filter(\.isEnd).count <= 1)
+            }
+        }
+    }
+
+    @MainActor
+    @Test func bandLayerMaintainsCoverageAndReleaseInvariants() {
+        var rng = TestRNG(seed: 0xBA4D_1001)
+        let context = DisplayContext(appearance: .testAppearance)
+        let key = LayoutKey(contentVersion: 0, width: 420, themeVersion: context.themeVersion)
+        let item = TestTextItem(
+            id: "f", text: String(repeating: "Band raster invariant line.\n", count: 160))
+        let entry = PreparedEntry(
+            itemID: "f", key: key, content: item.prepare(width: 420, context: context, previous: nil))
+        let layer = CanvasItemLayer()
+        layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
+        layer.show(
+            itemID: "f", entry: entry, appearance: .testAppearance, drawsScrollableRegion: true,
+            scale: 2)
+
+        for _ in 0..<(20 * Self.scale) {
+            let maxY = max(1, Int(entry.height) - 300)
+            let y = CGFloat(rng.int(in: 0..<maxY))
+            let visible = CGRect(x: 0, y: y, width: 420, height: 300)
+            layer.drawBands(in: visible, visible: visible)
+            let bands = (layer.sublayers ?? []).compactMap { $0 as? CanvasBandLayer }
+            for band in bands where band.frame.intersects(visible) {
+                #expect(band.isCurrent)
+                #expect(band.contents != nil)
+            }
+            let keep = visible.insetBy(dx: 0, dy: -200)
+            layer.releaseBands(outside: keep)
+            for band in bands where !band.frame.intersects(keep) {
+                #expect(band.contents == nil)
+            }
+        }
+    }
+}
