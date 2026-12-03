@@ -53,6 +53,7 @@
 
     final class DisplayTextInputView: UIView, UITextInput {
         weak var controller: DisplayController?
+        weak var overlaysView: UIView?
         var scrollX: (String) -> CGFloat = { _ in 0 }
         var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         var onTapItem: ((String, CGPoint) -> Bool)?
@@ -450,7 +451,7 @@
                 ordered.append((item.frame.minY, element))
             }
             itemElements = kept
-            for view in subviews where !view.isHidden && view is UIControl {
+            for view in overlaysView?.subviews ?? [] where !view.isHidden {
                 ordered.append((view.frame.minY, view))
             }
             return ordered.sorted { $0.y < $1.y }.map(\.element)

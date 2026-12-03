@@ -10,21 +10,24 @@
             set { contentView.menuActions = newValue }
         }
         public var overlayProvider: (any DisplayOverlayProvider)? {
-            didSet { overlayProviderDidChange(previous: oldValue) }
+            get { overlayHost.provider }
+            set {
+                if overlayHost.setProvider(newValue) {
+                    mounter.invalidateOverlays()
+                    setNeedsLayout()
+                }
+            }
         }
         public var onTapItem: ((String, CGPoint) -> Bool)? {
             get { contentView.onTapItem }
             set { contentView.onTapItem = newValue }
         }
 
-        private struct MountedOverlay {
-            var slot: DisplayOverlaySlot
-            let view: DisplayPlatformView
-        }
-
         let contentView = DisplayTextInputView()
         private let itemsView = UIView()
         private let scrollableRegionsView = PassthroughView()
+        private let overlaysView = PassthroughView()
+        private let overlayHost: DisplayOverlayHost
         let mounter: DisplayItemMounter
         private var hasResolvedAppearance = false
         private var updateLink: UIUpdateLink?
@@ -33,8 +36,6 @@
         private var laidOutSize = CGSize.zero
         var scrollableRegions: [String: DisplayScrollableRegionScroller] = [:]
         private var scrollableRegionPool: [DisplayScrollableRegionScroller] = []
-        private var mountedOverlays: [String: [MountedOverlay]] = [:]
-        private var overlayPool: [String: [DisplayPlatformView]] = [:]
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
@@ -57,12 +58,15 @@
 
         public init(controller: DisplayController) {
             self.controller = controller
+            overlayHost = DisplayOverlayHost(container: overlaysView)
             mounter = DisplayItemMounter(container: itemsView.layer)
             mounter.drawsSelection = false
             super.init(frame: .zero)
             mounter.delegate = self
             delegate = self
             contentView.controller = controller
+            contentView.overlaysView = overlaysView
+            tapDelegate.overlaysView = overlaysView
             contentView.scrollX = { [weak self] itemID in
                 self?.scrollableRegions[itemID]?.scrollX ?? 0
             }
@@ -75,6 +79,7 @@
             itemsView.isUserInteractionEnabled = false
             contentView.addSubview(itemsView)
             contentView.addSubview(scrollableRegionsView)
+            contentView.addSubview(overlaysView)
             contentView.alpha = 0
             addSubview(contentView)
             NotificationCenter.default.addObserver(
@@ -137,7 +142,7 @@
             }
             for scroller in scrollableRegionPool { discard(scroller) }
             scrollableRegionPool.removeAll()
-            drainOverlayPool()
+            overlayHost.drainPool()
             BandRasterizer.drainSurfacePool()
         }
 
@@ -172,9 +177,9 @@
             setNeedsLayout()
         }
 
-        // Allow vertical drags starting on overlay controls to scroll instead of sticking on UIControl.
+        // Allow vertical drags starting on overlay controls to scroll instead of sticking on controls.
         public override func touchesShouldCancel(in view: UIView) -> Bool {
-            if view is UIControl { return true }
+            if view is UIControl || view.isDescendant(of: overlaysView) { return true }
             return super.touchesShouldCancel(in: view)
         }
 
@@ -212,29 +217,7 @@
         }
 
         public func reloadOverlays() {
-            guard let provider = overlayProvider else {
-                removeAllMountedOverlays(using: nil)
-                return
-            }
-            for mounted in mountedOverlays.values {
-                for entry in mounted {
-                    entry.view.isHidden = false
-                    provider.configureOverlayView(entry.view, for: entry.slot)
-                }
-            }
-        }
-
-        private func overlayProviderDidChange(previous: (any DisplayOverlayProvider)?) {
-            if overlayProvider == nil {
-                removeAllMountedOverlays(using: previous)
-                return
-            }
-            if previous == nil {
-                mounter.invalidate()
-                setNeedsLayout()
-            } else {
-                reloadOverlays()
-            }
+            overlayHost.reload()
         }
 
         // MARK: DisplayViewportHost
@@ -260,6 +243,7 @@
                 contentView.frame = frame
                 itemsView.frame = contentView.bounds
                 scrollableRegionsView.frame = contentView.bounds
+                overlaysView.frame = contentView.bounds
             }
         }
 
@@ -442,77 +426,15 @@
         }
 
         func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-            guard let provider = overlayProvider else {
-                removeOverlays(itemID: itemID)
-                return
-            }
-            var existing = mountedOverlays[itemID] ?? []
-            var next: [MountedOverlay] = []
-            next.reserveCapacity(slots.count)
-            for slot in slots {
-                let view: DisplayPlatformView
-                if let match = existing.firstIndex(where: {
-                    $0.slot.id == slot.id && $0.slot.reuseIdentifier == slot.reuseIdentifier
-                }) ?? existing.firstIndex(where: {
-                    $0.slot.reuseIdentifier == slot.reuseIdentifier
-                }) {
-                    view = existing.remove(at: match).view
-                } else if let pooled = overlayPool[slot.reuseIdentifier]?.popLast() {
-                    view = pooled
-                } else {
-                    view = provider.makeOverlayView(reuseIdentifier: slot.reuseIdentifier)
-                    contentView.addSubview(view)
-                }
-                if view.superview == nil { contentView.addSubview(view) }
-                view.isHidden = false
-                let frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
-                if view.frame != frame { view.frame = frame }
-                provider.configureOverlayView(view, for: slot)
-                next.append(MountedOverlay(slot: slot, view: view))
-            }
-            for unused in existing {
-                recycleOverlay(
-                    unused.view, reuseIdentifier: unused.slot.reuseIdentifier, provider: provider)
-            }
-            mountedOverlays[itemID] = next
+            overlayHost.show(itemID: itemID, slots: slots, origin: origin)
+        }
+
+        func moveOverlays(itemID: String, origin: CGPoint) {
+            overlayHost.move(itemID: itemID, origin: origin)
         }
 
         func removeOverlays(itemID: String) {
-            for mounted in mountedOverlays.removeValue(forKey: itemID) ?? [] {
-                recycleOverlay(
-                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier,
-                    provider: overlayProvider)
-            }
-        }
-
-        private func removeAllMountedOverlays(using provider: (any DisplayOverlayProvider)?) {
-            for mounted in mountedOverlays.values.joined() {
-                recycleOverlay(
-                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier, provider: provider)
-            }
-            mountedOverlays.removeAll()
-        }
-
-        private func recycleOverlay(
-            _ view: DisplayPlatformView, reuseIdentifier: String,
-            provider: (any DisplayOverlayProvider)?
-        ) {
-            provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
-            view.isHidden = true
-            var bucket = overlayPool[reuseIdentifier] ?? []
-            if bucket.count < 16 {
-                bucket.append(view)
-                overlayPool[reuseIdentifier] = bucket
-            } else {
-                view.removeFromSuperview()
-            }
-        }
-
-        private func drainOverlayPool() {
-            for views in overlayPool.values {
-                for view in views { view.removeFromSuperview() }
-            }
-            overlayPool.removeAll()
+            overlayHost.remove(itemID: itemID)
         }
     }
 
@@ -524,12 +446,17 @@
     }
 
     // Separate delegate object so UIScrollView doesn't conform to UIGestureRecognizerDelegate and
-    // intercept its own panGestureRecognizer on UIControls.
+    // intercept its own panGestureRecognizer on overlay views.
     final class DisplayTapGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+        weak var overlaysView: UIView?
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
         ) -> Bool {
-            !(touch.view is UIControl)
+            if let overlaysView, touch.view?.isDescendant(of: overlaysView) == true {
+                return false
+            }
+            return !(touch.view is UIControl)
         }
     }
 

@@ -136,6 +136,7 @@ final class DisplayItemLayer: CALayer {
     var hasScrollableRegion = false
     var hasOverlays = false
     var overlaysKey: LayoutKey?
+    var overlaysVisualRevision = 0
     var overlaysOrigin: CGPoint?
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
@@ -268,6 +269,7 @@ final class DisplayItemLayer: CALayer {
         hasScrollableRegion = false
         hasOverlays = false
         overlaysKey = nil
+        overlaysVisualRevision = 0
         overlaysOrigin = nil
         selectedRange = nil
         selectionLayer?.isHidden = true

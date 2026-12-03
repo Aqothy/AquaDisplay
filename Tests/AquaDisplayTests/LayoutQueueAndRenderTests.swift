@@ -369,6 +369,8 @@ struct BandPlacementTests {
     private final class MountRecorder: DisplayItemMounterDelegate {
         var regionOrigins: [String: CGPoint] = [:]
         var overlayOrigins: [String: CGPoint] = [:]
+        var showOverlayCalls = 0
+        var moveOverlayCalls = 0
         func showScrollableRegion(
             itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
             drawn: CGRect, visible: CGRect
@@ -376,6 +378,11 @@ struct BandPlacementTests {
         func removeScrollableRegion(itemID: String) { regionOrigins[itemID] = nil }
         func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {}
         func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
+            showOverlayCalls += 1
+            overlayOrigins[itemID] = origin
+        }
+        func moveOverlays(itemID: String, origin: CGPoint) {
+            moveOverlayCalls += 1
             overlayOrigins[itemID] = origin
         }
         func removeOverlays(itemID: String) { overlayOrigins[itemID] = nil }
@@ -461,6 +468,8 @@ struct BandPlacementTests {
         }
         place(at: 0)
         #expect(recorder.regionOrigins["m#0"]?.y == 400)
+        #expect(recorder.showOverlayCalls == 1)
+        #expect(recorder.moveOverlayCalls == 0)
         place(at: 1_050)
         #expect(recorder.regionOrigins["m#0"]?.y == 400)
         controller.setSizes(["spacer": CGSize(width: 400, height: 450)])
@@ -468,5 +477,50 @@ struct BandPlacementTests {
         place(at: 1_100)
         #expect(recorder.regionOrigins["m#0"]?.y == 450)
         #expect(recorder.overlayOrigins["m#0"]?.y == 450)
+        #expect(recorder.showOverlayCalls == 1)
+        #expect(recorder.moveOverlayCalls == 1)
+    }
+
+    @Test func visualRevisionUpdateRefreshesOverlaysUnderSameLayoutKey() {
+        struct RevisionOverlayPrepared: OverlayPreparedItem {
+            let visualRevision: Int
+            var size: CGSize { CGSize(width: 300, height: 50) }
+            func overlaySlots() -> [DisplayOverlaySlot] {
+                [
+                    DisplayOverlaySlot(
+                        id: "badge", reuseIdentifier: "badge",
+                        frame: CGRect(x: 0, y: 0, width: 24, height: 24),
+                        payload: "rev-\(visualRevision)")
+                ]
+            }
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                laysOutItems: false,
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 200)))
+        controller.attach(host)
+        controller.setItems([TestTextItem(id: "r0", text: "item")])
+        let key = controller.currentKey(forItemAt: 0)
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "r0", key: key, content: RevisionOverlayPrepared(visualRevision: 1)))
+        let mounter = DisplayItemMounter(container: CALayer())
+        let recorder = MountRecorder()
+        mounter.delegate = recorder
+        let visible = CGRect(x: 0, y: 0, width: 300, height: 200)
+        mounter.place(
+            controller, visible: visible, documentWidth: 300, appearance: .testAppearance,
+            scale: 2, showsContent: true)
+        #expect(recorder.showOverlayCalls == 1)
+
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "r0", key: key, content: RevisionOverlayPrepared(visualRevision: 2)))
+        mounter.invalidate()
+        mounter.place(
+            controller, visible: visible, documentWidth: 300, appearance: .testAppearance,
+            scale: 2, showsContent: true)
+        #expect(recorder.showOverlayCalls == 2)
     }
 }

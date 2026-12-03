@@ -141,12 +141,14 @@
             let provider = RecordingOverlayProvider()
             let (window, scrollView, document) = makeHostedView(
                 controller: controller, size: NSSize(width: 500, height: 300))
-            document.overlayProvider = provider
             for _ in 0..<80 where controller.isAwaitingInitialAlignment {
                 try await Task.sleep(for: .milliseconds(10))
             }
             withExtendedLifetime(window) {
+                // Mount items once while overlayProvider is still nil, then attach provider late.
                 document.needsLayout = true
+                document.layoutSubtreeIfNeeded()
+                document.overlayProvider = provider
                 document.layoutSubtreeIfNeeded()
                 let initialCreated = provider.createdCount
                 #expect(initialCreated > 0)
@@ -162,6 +164,72 @@
                 #expect(provider.configured["o39"] == "Badge 39")
                 #expect(provider.createdCount < items.count)
             }
+        }
+
+        @Test func overlayHostHandlesLateProviderSwapAndExactSlotReuse() {
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+            let host = DisplayOverlayHost(container: container)
+
+            final class TaggedProvider: DisplayOverlayProvider {
+                let tag: String
+                var created: [NSView] = []
+                var recycled: [NSView] = []
+                var configured: [(ObjectIdentifier, String)] = []
+                init(tag: String) { self.tag = tag }
+                func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView {
+                    let view = NSView()
+                    created.append(view)
+                    return view
+                }
+                func configureOverlayView(
+                    _ view: DisplayPlatformView, for slot: DisplayOverlaySlot
+                ) {
+                    configured.append((ObjectIdentifier(view), slot.id))
+                }
+                func prepareOverlayViewForReuse(
+                    _ view: DisplayPlatformView, reuseIdentifier: String
+                ) {
+                    recycled.append(view)
+                }
+            }
+
+            // 1. Late provider assignment mounts overlays cleanly.
+            let slotA = DisplayOverlaySlot(
+                id: "a", reuseIdentifier: "btn", frame: CGRect(x: 0, y: 0, width: 20, height: 20),
+                payload: "a")
+            let slotB = DisplayOverlaySlot(
+                id: "b", reuseIdentifier: "btn", frame: CGRect(x: 30, y: 0, width: 20, height: 20),
+                payload: "b")
+            let providerA = TaggedProvider(tag: "A")
+            #expect(host.setProvider(providerA))
+            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            let viewA = providerA.created[0]
+            #expect(container.subviews.count == 1)
+
+            // 2. Inserting slotB before slotA preserves slotA's exact view identity instead of stealing it.
+            host.show(itemID: "item0", slots: [slotB, slotA], origin: .zero)
+            #expect(providerA.created.count == 2)
+            #expect(providerA.configured.suffix(2).last?.0 == ObjectIdentifier(viewA))
+            #expect(providerA.configured.suffix(2).last?.1 == "a")
+
+            // 3. Replacing slotB with slotC recycles slotB via prepareOverlayViewForReuse before reuse.
+            let slotC = DisplayOverlaySlot(
+                id: "c", reuseIdentifier: "btn", frame: CGRect(x: 60, y: 0, width: 20, height: 20),
+                payload: "c")
+            host.show(itemID: "item0", slots: [slotC, slotA], origin: .zero)
+            #expect(providerA.recycled.count == 1)
+            #expect(providerA.created.count == 2)
+
+            // 4. Clearing provider removes all views (including pooled views) from container.
+            #expect(!host.setProvider(nil))
+            #expect(container.subviews.isEmpty)
+
+            // 5. Swapping to providerB never hands providerA's views to providerB.
+            let providerB = TaggedProvider(tag: "B")
+            #expect(host.setProvider(providerB))
+            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            #expect(providerB.created.count == 1)
+            #expect(container.subviews.count == 1)
         }
     }
 

@@ -9,6 +9,7 @@ protocol DisplayItemMounterDelegate: AnyObject {
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
     func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint)
+    func moveOverlays(itemID: String, origin: CGPoint)
     func removeOverlays(itemID: String)
 }
 
@@ -40,6 +41,14 @@ final class DisplayItemMounter {
     }
 
     func invalidate() {
+        isStale = true
+    }
+
+    func invalidateOverlays() {
+        for layer in mounted.values {
+            layer.overlaysKey = nil
+            layer.overlaysOrigin = nil
+        }
         isStale = true
     }
 
@@ -164,13 +173,9 @@ final class DisplayItemMounter {
                         layer.placedFrame.origin = frame.origin
                         layer.frame = layer.placedFrame
                         let origin = layer.placedFrame.origin
-                        if layer.hasOverlays,
-                            let entry = controller.preparedItems[id],
-                            let overlayItem = entry.content as? any OverlayPreparedItem
-                        {
+                        if layer.hasOverlays {
                             layer.overlaysOrigin = origin
-                            delegate?.showOverlays(
-                                itemID: id, slots: overlayItem.overlaySlots(), origin: origin)
+                            delegate?.moveOverlays(itemID: id, origin: origin)
                         }
                         if layer.hasScrollableRegion,
                             let entry = controller.preparedItems[id],
@@ -240,8 +245,12 @@ final class DisplayItemMounter {
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
         layer.releaseBands(outside: local.insetBy(dx: 0, dy: -visible.height))
         let origin = frame.origin
-        if layer.overlaysKey != entry.key || layer.overlaysOrigin != origin {
+        let overlaysChanged =
+            layer.overlaysKey != entry.key
+            || layer.overlaysVisualRevision != entry.content.visualRevision
+        if overlaysChanged {
             layer.overlaysKey = entry.key
+            layer.overlaysVisualRevision = entry.content.visualRevision
             layer.overlaysOrigin = origin
             let slots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
             if !slots.isEmpty {
@@ -250,6 +259,11 @@ final class DisplayItemMounter {
             } else if layer.hasOverlays {
                 layer.hasOverlays = false
                 delegate?.removeOverlays(itemID: item.id)
+            }
+        } else if layer.overlaysOrigin != origin {
+            layer.overlaysOrigin = origin
+            if layer.hasOverlays {
+                delegate?.moveOverlays(itemID: item.id, origin: origin)
             }
         }
         if let region {

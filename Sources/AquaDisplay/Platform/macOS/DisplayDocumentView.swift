@@ -29,7 +29,13 @@
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         public var overlayProvider: (any DisplayOverlayProvider)? {
-            didSet { overlayProviderDidChange(previous: oldValue) }
+            get { overlayHost.provider }
+            set {
+                if overlayHost.setProvider(newValue) {
+                    mounter.invalidateOverlays()
+                    needsLayout = true
+                }
+            }
         }
         public var onTapItem: ((String, CGPoint) -> Bool)?
         public var displayAccessibilityLabel: String = "Content"
@@ -57,15 +63,9 @@
             }
         }
 
-        private struct MountedOverlay {
-            var slot: DisplayOverlaySlot
-            let view: DisplayPlatformView
-        }
-
-        private var mountedOverlays: [String: [MountedOverlay]] = [:]
-        private var overlayPool: [String: [DisplayPlatformView]] = [:]
         private let itemsView = DisplayItemsView()
         private let overlaysView = OverlaysContainerView()
+        private let overlayHost: DisplayOverlayHost
         let mounter: DisplayItemMounter
         var scrollableRegions: [String: DisplayScrollableRegionView] = [:]
         private var scrollableRegionPool: [DisplayScrollableRegionView] = []
@@ -94,6 +94,7 @@
 
         public init(controller: DisplayController) {
             self.controller = controller
+            overlayHost = DisplayOverlayHost(container: overlaysView)
             mounter = DisplayItemMounter(container: itemsView.itemsLayer)
             super.init(frame: .zero)
             mounter.delegate = self
@@ -127,7 +128,7 @@
                 mounter.releaseOffscreen(keeping: .null)
                 for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
                 scrollableRegionPool.removeAll()
-                drainOverlayPool()
+                overlayHost.drainPool()
                 BandRasterizer.drainSurfacePool()
                 return
             }
@@ -228,29 +229,7 @@
         }
 
         public func reloadOverlays() {
-            guard let provider = overlayProvider else {
-                removeAllMountedOverlays(using: nil)
-                return
-            }
-            for mounted in mountedOverlays.values {
-                for entry in mounted {
-                    entry.view.isHidden = false
-                    provider.configureOverlayView(entry.view, for: entry.slot)
-                }
-            }
-        }
-
-        private func overlayProviderDidChange(previous: (any DisplayOverlayProvider)?) {
-            if overlayProvider == nil {
-                removeAllMountedOverlays(using: previous)
-                return
-            }
-            if previous == nil {
-                mounter.invalidate()
-                needsLayout = true
-            } else {
-                reloadOverlays()
-            }
+            overlayHost.reload()
         }
 
         // MARK: DisplayViewportHost
@@ -386,78 +365,15 @@
         }
 
         func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-            guard let provider = overlayProvider else {
-                removeOverlays(itemID: itemID)
-                return
-            }
-            var existing = mountedOverlays[itemID] ?? []
-            var next: [MountedOverlay] = []
-            next.reserveCapacity(slots.count)
-            for slot in slots {
-                let view: DisplayPlatformView
-                if let match = existing.firstIndex(where: {
-                    $0.slot.id == slot.id && $0.slot.reuseIdentifier == slot.reuseIdentifier
-                }) ?? existing.firstIndex(where: {
-                    $0.slot.reuseIdentifier == slot.reuseIdentifier
-                }) {
-                    view = existing.remove(at: match).view
-                } else if let pooled = overlayPool[slot.reuseIdentifier]?.popLast() {
-                    view = pooled
-                } else {
-                    view = provider.makeOverlayView(reuseIdentifier: slot.reuseIdentifier)
-                    overlaysView.addSubview(view)
-                }
-                if view.superview == nil { overlaysView.addSubview(view) }
-                view.isHidden = false
-                let frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
-                if view.frame != frame { view.frame = frame }
-                provider.configureOverlayView(view, for: slot)
-                next.append(MountedOverlay(slot: slot, view: view))
-            }
-            for unused in existing {
-                recycleOverlay(
-                    unused.view, reuseIdentifier: unused.slot.reuseIdentifier, provider: provider)
-            }
-            mountedOverlays[itemID] = next
+            overlayHost.show(itemID: itemID, slots: slots, origin: origin)
+        }
+
+        func moveOverlays(itemID: String, origin: CGPoint) {
+            overlayHost.move(itemID: itemID, origin: origin)
         }
 
         func removeOverlays(itemID: String) {
-            for mounted in mountedOverlays.removeValue(forKey: itemID) ?? [] {
-                recycleOverlay(
-                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier,
-                    provider: overlayProvider)
-            }
-        }
-
-        private func removeAllMountedOverlays(using provider: (any DisplayOverlayProvider)?) {
-            for mounted in mountedOverlays.values.joined() {
-                recycleOverlay(
-                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier, provider: provider)
-            }
-            mountedOverlays.removeAll()
-        }
-
-        // Keep pooled controls attached and hidden so scroll recycling does not trigger SwiftUI host re-layout.
-        private func recycleOverlay(
-            _ view: DisplayPlatformView, reuseIdentifier: String,
-            provider: (any DisplayOverlayProvider)?
-        ) {
-            provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
-            view.isHidden = true
-            var bucket = overlayPool[reuseIdentifier] ?? []
-            if bucket.count < 16 {
-                bucket.append(view)
-                overlayPool[reuseIdentifier] = bucket
-            } else {
-                view.removeFromSuperview()
-            }
-        }
-
-        private func drainOverlayPool() {
-            for views in overlayPool.values {
-                for view in views { view.removeFromSuperview() }
-            }
-            overlayPool.removeAll()
+            overlayHost.remove(itemID: itemID)
         }
 
         func removeScrollableRegion(itemID: String) {
