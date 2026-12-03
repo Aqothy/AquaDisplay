@@ -88,7 +88,7 @@ struct ListLayoutTests {
                     "seed \(seed) step \(step) id \(id)")
             }
             for group in everGroups {
-                let saved = CanvasSavedPlace(
+                let saved = DisplaySavedPlace(
                     anchorID: "\u{0}missing", offsetIntoItem: 0, groupID: group, offsetIntoGroup: 7)
                 #expect(
                     layout.offset(for: saved) == rebuilt.offset(for: saved),
@@ -102,7 +102,7 @@ struct ListLayoutTests {
         layout.replace(ids: ["a0", "a1", "a2"], groups: ["a", "a", "a"]) { _ in 10 }
         layout.replaceItems(1..<1, ids: ["b0"], groups: ["b"], heights: [10])
         layout.replaceItems(0..<1, ids: ["c0"], groups: ["c"], heights: [10])
-        let place = CanvasSavedPlace(
+        let place = DisplaySavedPlace(
             anchorID: "a0", offsetIntoItem: 0, groupID: "a", offsetIntoGroup: 0)
         #expect(layout.offset(for: place) == 20)
     }

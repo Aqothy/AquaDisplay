@@ -5,7 +5,7 @@ import Synchronization
 
 @MainActor
 @Observable
-public final class CanvasController {
+public final class DisplayController {
     // Nonisolated to avoid the Swift isolated-deinit back-deployment runtime bug (swiftlang/swift#88036).
     nonisolated deinit {
         let retained = (
@@ -33,22 +33,22 @@ public final class CanvasController {
 
     public private(set) var isEndVisible = true
 
-    @ObservationIgnored public let configuration: CanvasConfiguration
-    @ObservationIgnored public private(set) weak var host: (any CanvasViewportHost)?
-    @ObservationIgnored public private(set) var items: [any CanvasItem] = []
+    @ObservationIgnored public let configuration: DisplayConfiguration
+    @ObservationIgnored public private(set) weak var host: (any DisplayViewportHost)?
+    @ObservationIgnored public private(set) var items: [any DisplayItem] = []
     @ObservationIgnored public private(set) var itemVersions: [Int] = []
-    // Mirrors `items[i].selectionGroupID`: avoids 19× slower existential dispatch during select-in-group.
+    // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
     @ObservationIgnored var itemSelectionGroups: [String?] = []
     @ObservationIgnored public internal(set) var layout = ListLayout()
     @ObservationIgnored var follow: FollowState
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private var updateDepth = 0
     @ObservationIgnored private var baselineTop: CGFloat = 0
-    @ObservationIgnored public private(set) var lastViewport: CanvasViewport?
+    @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
     @ObservationIgnored public private(set) var isAwaitingInitialAlignment = true
     @ObservationIgnored private var detachedPlace: ReadingPlace?
     @ObservationIgnored private var detachedTop: CGFloat = 0
-    @ObservationIgnored public var pendingRestorePlace: CanvasSavedPlace?
+    @ObservationIgnored public var pendingRestorePlace: DisplaySavedPlace?
     @ObservationIgnored public private(set) var endJump:
         (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
@@ -60,16 +60,16 @@ public final class CanvasController {
         (@MainActor (_ base: DisplayAppearance) -> DisplayAppearance)?
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
     @ObservationIgnored public var columnWidth: CGFloat = 0
-    @ObservationIgnored public internal(set) var preparedItems: [String: PreparedEntry] = [:]
+    @ObservationIgnored var preparedItems: [String: PreparedEntry] = [:]
     @ObservationIgnored var preparedBytes = 0
     @ObservationIgnored var nextTrimBytes = 32 * 1024 * 1024
     static let preparedByteBudget = 32 * 1024 * 1024
-    @ObservationIgnored public var measuredItemHeights: [String: CGFloat] = [:]
-    @ObservationIgnored public var rememberedSizes: CanvasMeasuredSizes?
+    @ObservationIgnored var measuredItemHeights: [String: CGFloat] = [:]
+    @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
     @ObservationIgnored var lastScheduledTop: CGFloat = 0
-    @ObservationIgnored public var isScrollingDown = true
+    @ObservationIgnored var isScrollingDown = true
     @ObservationIgnored public var openStarted = ContinuousClock.now
     @ObservationIgnored var backfillResumeTask: Task<Void, Never>?
     @ObservationIgnored var isResizing = false
@@ -89,19 +89,19 @@ public final class CanvasController {
     }
 
     @ObservationIgnored public var scrollableRegionOffsets: [String: CGFloat] = [:]
-    @ObservationIgnored public var selection: CanvasSelection?
+    @ObservationIgnored public var selection: DisplaySelection?
     @ObservationIgnored public var onFrameTick: (() -> Void)?
     @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
     @ObservationIgnored public var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
     @ObservationIgnored public var onExpanded:
-        ((_ source: any ExpandableCanvasItem, _ expanded: [any CanvasItem]) -> Void)?
-    @ObservationIgnored public var onDetach: ((_ savedPlace: CanvasSavedPlace?) -> Void)?
+        ((_ source: any ExpandableDisplayItem, _ expanded: [any DisplayItem]) -> Void)?
+    @ObservationIgnored public var onDetach: ((_ savedPlace: DisplaySavedPlace?) -> Void)?
     @ObservationIgnored public var onDidShow: (() -> Void)?
     @ObservationIgnored public var onWarm: (() -> Void)?
     @ObservationIgnored public var isInitialAlignmentBlocked: (() -> Bool)?
 
     public init(
-        configuration: CanvasConfiguration = CanvasConfiguration(),
+        configuration: DisplayConfiguration = DisplayConfiguration(),
         appearance: DisplayAppearance = .fallback
     ) {
         self.configuration = configuration
@@ -110,6 +110,9 @@ public final class CanvasController {
     }
 
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
+    public var preparedCount: Int { preparedItems.count }
+    public var preparedRetainedBytes: Int { preparedBytes }
+    public var hasMeasuredSizes: Bool { !measuredItemHeights.isEmpty }
 
     public func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
@@ -133,7 +136,8 @@ public final class CanvasController {
         externalNeedsFrameUpdates = needed
         updateFrameUpdates()
     }
-    public func updateFrameUpdates() {
+
+    func updateFrameUpdates() {
         host?.setNeedsFrameUpdates(endJump != nil || externalNeedsFrameUpdates)
     }
 
@@ -152,7 +156,7 @@ public final class CanvasController {
         }
     }
 
-    public func attach(_ host: any CanvasViewportHost) {
+    public func attach(_ host: any DisplayViewportHost) {
         self.host = host
         lastViewport = nil
         host.setContentVisible(!isAwaitingInitialAlignment)
@@ -165,7 +169,7 @@ public final class CanvasController {
         updateFrameUpdates()
     }
 
-    public func detach(_ host: any CanvasViewportHost) {
+    public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
         if endJump != nil, let viewport = host.viewport {
             endJump = nil
@@ -256,7 +260,7 @@ public final class CanvasController {
         viewportDidMove()
     }
 
-    private func viewportBecameAvailable(_ viewport: CanvasViewport) {
+    private func viewportBecameAvailable(_ viewport: DisplayViewport) {
         lastViewport = viewport
         let wasAwaiting = isAwaitingInitialAlignment
         if columnWidth != columnWidth(for: viewport.size.width) {
@@ -282,7 +286,7 @@ public final class CanvasController {
         viewportDidMove()
     }
 
-    public func setItems(_ newItems: [any CanvasItem], measuredHeights: [String: CGFloat] = [:]) {
+    public func setItems(_ newItems: [any DisplayItem], measuredHeights: [String: CGFloat] = [:]) {
         var matchedPrefix = 0
         let versions = newItems.map { item in
             guard let i = layout.index(for: item.id) else { return 0 }
@@ -325,12 +329,18 @@ public final class CanvasController {
         changeGeometry(preservesIDs: true) { layout.setHeights(heights) }
     }
 
+    public func recordMeasuredHeights(_ heights: [String: CGFloat]) {
+        guard !heights.isEmpty else { return }
+        for (id, height) in heights { measuredItemHeights[id] = height }
+        setHeights(heights)
+    }
+
     public func replaceItems(
-        _ range: Range<Int>, with replacement: [any CanvasItem],
+        _ range: Range<Int>, with replacement: [any DisplayItem],
         heights: [String: CGFloat] = [:], prebuilt: [String: PreparedEntry] = [:],
         shouldSchedule: Bool = true
     ) {
-        var old: [String: (item: any CanvasItem, version: Int, height: CGFloat)] = [:]
+        var old: [String: (item: any DisplayItem, version: Int, height: CGFloat)] = [:]
         for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.height(at: i)) }
         let width = columnWidth > 0 ? columnWidth : 600
         var newVersions: [Int] = []
@@ -349,17 +359,14 @@ public final class CanvasController {
                 newVersions.append(0)
             }
             let entry = prebuilt[id]
-            if let entry {
-                storePreparedItem(entry)
-                measuredItemHeights[id] = entry.height
-            }
+            if let entry { storePreparedItem(entry) }
             let h =
                 heights[id] ?? entry?.height ?? (sameContent ? previous?.height : nil)
                 ?? rememberedHeight(for: item)
             newHeights.append(h ?? item.estimatedHeight(width: width, context: context))
         }
 
-        var remappedSelection: CanvasSelection?
+        var remappedSelection: DisplaySelection?
         if !old.isEmpty {
             let kept = Set(replacement.lazy.map(\.id))
             for id in old.keys where !kept.contains(id) {
@@ -372,7 +379,7 @@ public final class CanvasController {
                 let f = remapRemovedPosition(
                     current.focus, old: old, kept: kept, replacement: replacement)
                 if a != current.anchor || f != current.focus {
-                    remappedSelection = CanvasSelection(anchor: a, focus: f)
+                    remappedSelection = DisplaySelection(anchor: a, focus: f)
                 }
             }
         }
@@ -395,8 +402,8 @@ public final class CanvasController {
 
     private func remapRemovedPosition(
         _ position: TextPosition,
-        old: [String: (item: any CanvasItem, version: Int, height: CGFloat)],
-        kept: Set<String>, replacement: [any CanvasItem]
+        old: [String: (item: any DisplayItem, version: Int, height: CGFloat)],
+        kept: Set<String>, replacement: [any DisplayItem]
     ) -> TextPosition {
         guard !kept.contains(position.itemID), let removed = old[position.itemID]?.item else {
             return position
@@ -405,8 +412,8 @@ public final class CanvasController {
         guard let first = matching.first, let last = matching.last else { return position }
         if position.offset <= 0 { return TextPosition(itemID: first.id, offset: 0) }
         let lastLen =
-            (last as? any SelectableCanvasItem)?.selectableUTF16Length(context: context) ?? 0
-        if let oldLen = (removed as? any SelectableCanvasItem)?.selectableUTF16Length(
+            (last as? any SelectableDisplayItem)?.selectableUTF16Length(context: context) ?? 0
+        if let oldLen = (removed as? any SelectableDisplayItem)?.selectableUTF16Length(
             context: context),
             position.offset >= oldLen
         {
@@ -416,7 +423,7 @@ public final class CanvasController {
         for (idx, item) in matching.enumerated() {
             if idx > 0 { remaining = max(0, remaining - 1) }
             let len =
-                (item as? any SelectableCanvasItem)?.selectableUTF16Length(context: context) ?? 0
+                (item as? any SelectableDisplayItem)?.selectableUTF16Length(context: context) ?? 0
             if remaining <= len { return TextPosition(itemID: item.id, offset: remaining) }
             remaining -= len
         }
@@ -424,7 +431,7 @@ public final class CanvasController {
     }
 
     public func updateItems(
-        _ updates: [(index: Int, item: any CanvasItem)], heights: [String: CGFloat] = [:],
+        _ updates: [(index: Int, item: any DisplayItem)], heights: [String: CGFloat] = [:],
         prebuilt: [String: PreparedEntry] = [:]
     ) {
         var resolvedHeights = heights
@@ -442,7 +449,6 @@ public final class CanvasController {
                 itemSelectionGroups[index] = item.selectionGroupID
                 if let entry = prebuilt[item.id] {
                     storePreparedItem(entry)
-                    measuredItemHeights[item.id] = entry.height
                     resolvedHeights[item.id] = entry.height
                 }
                 if changed { layout.setSelectableSpan(selectableSpan(for: item), at: index) }
@@ -451,16 +457,16 @@ public final class CanvasController {
         }
     }
 
-    func isItemSelectable(_ item: any CanvasItem) -> Bool {
-        (item as? any SelectableCanvasItem)?.isSelectable ?? false
+    func isItemSelectable(_ item: any DisplayItem) -> Bool {
+        (item as? any SelectableDisplayItem)?.isSelectable ?? false
     }
 
-    private func selectableSpan(for item: any CanvasItem) -> Int {
-        guard let s = item as? any SelectableCanvasItem, s.isSelectable else { return 0 }
+    private func selectableSpan(for item: any DisplayItem) -> Int {
+        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return 0 }
         return 1 + (s.selectableUTF16Length(context: context) ?? 0)
     }
 
-    public func changeGeometry(
+    func changeGeometry(
         preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, _ change: () -> Void
     ) {
         let follows = isFollowingEnd
@@ -514,7 +520,7 @@ public final class CanvasController {
         updateFrameUpdates()
     }
 
-    public func stepEndJump() {
+    func stepEndJump() {
         guard let jump = endJump, let viewport = host?.viewport else {
             endJump = nil
             return
@@ -533,11 +539,11 @@ public final class CanvasController {
         configuration.scrollBehavior.columnWidth(viewportWidth)
     }
     public var viewportTop: CGFloat { host?.viewportTop ?? detachedTop }
-    public func endTop(_ viewport: CanvasViewport) -> CGFloat {
+    public func endTop(_ viewport: DisplayViewport) -> CGFloat {
         max(0, layout.totalHeight - viewport.visibleHeight)
     }
 
-    private func isNearEnd(top: CGFloat, _ viewport: CanvasViewport) -> Bool {
+    private func isNearEnd(top: CGFloat, _ viewport: DisplayViewport) -> Bool {
         layout.totalHeight - (top + viewport.visibleHeight) <= ScrollFollowPolicy.nearEndDistance
     }
 
@@ -568,35 +574,35 @@ public final class CanvasController {
         }
     }
 
-    public func savedPlace() -> CanvasSavedPlace? {
+    public func savedPlace() -> DisplaySavedPlace? {
         guard !isAwaitingInitialAlignment, !isFollowing, !layout.isEmpty else { return nil }
         let top = host.map { $0.viewport != nil ? $0.viewportTop : baselineTop } ?? detachedTop
         return layout.readingPlace(atViewportTop: top).map {
-            CanvasSavedPlace(
+            DisplaySavedPlace(
                 anchorID: $0.anchorID, offsetIntoItem: $0.offsetIntoItem, groupID: $0.groupID,
                 offsetIntoGroup: $0.offsetIntoGroup)
         }
     }
 
-    public func restoreSavedPlace(_ saved: CanvasSavedPlace) {
+    public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
         if isAwaitingInitialAlignment { pendingRestorePlace = saved }
     }
 
-    public func seedMeasuredSizes(_ sizes: CanvasMeasuredSizes) {
+    public func seedMeasuredSizes(_ sizes: DisplayMeasuredSizes) {
         rememberedSizes = sizes
         applyRememberedSizesIfMatching()
     }
 
-    func rememberedHeight(for item: any CanvasItem) -> CGFloat? {
+    func rememberedHeight(for item: any DisplayItem) -> CGFloat? {
         if let h = measuredItemHeights[item.id] { return h }
         guard let r = rememberedSizes, columnWidth > 0, r.width == columnWidth,
             r.themeVersion == appearance.themeVersion
         else { return nil }
         return r.itemHeights[item.id]
-            ?? (item is any ExpandableCanvasItem ? r.groupHeights[item.groupID] : nil)
+            ?? (item is any ExpandableDisplayItem ? r.groupHeights[item.groupID] : nil)
     }
 
-    public func applyRememberedSizesIfMatching() {
+    func applyRememberedSizesIfMatching() {
         guard let r = rememberedSizes, columnWidth > 0, r.width == columnWidth,
             r.themeVersion == appearance.themeVersion, !items.isEmpty
         else { return }
@@ -604,7 +610,7 @@ public final class CanvasController {
         for item in items where preparedItems[item.id] == nil && measuredItemHeights[item.id] == nil
         {
             if let h = r.itemHeights[item.id]
-                ?? (item is any ExpandableCanvasItem ? r.groupHeights[item.groupID] : nil)
+                ?? (item is any ExpandableDisplayItem ? r.groupHeights[item.groupID] : nil)
             {
                 updates[item.id] = h
             }
@@ -614,7 +620,7 @@ public final class CanvasController {
 
     public func measuredSizesBuilder(
         excludingItemIDs: Set<String> = [], excludingGroupIDs: Set<String> = []
-    ) -> @Sendable () -> CanvasMeasuredSizes? {
+    ) -> @Sendable () -> DisplayMeasuredSizes? {
         let (width, themeVersion, snapshotItems, measured, remembered) = (
             columnWidth, appearance.themeVersion, items, measuredItemHeights, rememberedSizes
         )
@@ -631,13 +637,13 @@ public final class CanvasController {
             guard !itemHeights.isEmpty || !groupHeights.isEmpty else { return nil }
             var totals: [String: (sum: CGFloat, complete: Bool)] = [:]
             for item in snapshotItems
-            where !excludingGroupIDs.contains(item.groupID) && !(item is any ExpandableCanvasItem) {
+            where !excludingGroupIDs.contains(item.groupID) && !(item is any ExpandableDisplayItem) {
                 var e = totals[item.groupID] ?? (0, true)
                 if let h = itemHeights[item.id] { e.sum += h } else { e.complete = false }
                 totals[item.groupID] = e
             }
             for (g, e) in totals where e.complete && e.sum > 0 { groupHeights[g] = e.sum }
-            return CanvasMeasuredSizes(
+            return DisplayMeasuredSizes(
                 width: width, themeVersion: themeVersion, itemHeights: itemHeights,
                 groupHeights: groupHeights)
         }
@@ -645,12 +651,12 @@ public final class CanvasController {
 
     public func snapshotMeasuredSizes(
         excludingItemIDs: Set<String> = [], excludingGroupIDs: Set<String> = []
-    ) -> CanvasMeasuredSizes? {
+    ) -> DisplayMeasuredSizes? {
         measuredSizesBuilder(
             excludingItemIDs: excludingItemIDs, excludingGroupIDs: excludingGroupIDs)()
     }
 
-    public func initialTargetTop(_ viewport: CanvasViewport) -> (top: CGFloat, restored: Bool) {
+    func initialTargetTop(_ viewport: DisplayViewport) -> (top: CGFloat, restored: Bool) {
         if let saved = pendingRestorePlace, let offset = layout.offset(for: saved) {
             return (min(max(0, offset), endTop(viewport)), true)
         }
@@ -686,6 +692,6 @@ public final class CanvasController {
         move(to: target.top)
         host.setContentVisible(true)
         host.setNeedsItemPlacement()
-        canvasDidShow()
+        displayDidShow()
     }
 }

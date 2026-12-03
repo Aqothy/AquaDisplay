@@ -22,7 +22,7 @@ public struct StyledRun: Equatable, Sendable {
 }
 
 public struct StyledText: Sendable {
-    public static let styleKey = NSAttributedString.Key("AquaCanvasStyleIndex")
+    public static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
     public var text = ""
     public private(set) var length = 0

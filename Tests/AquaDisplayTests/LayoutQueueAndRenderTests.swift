@@ -2,14 +2,19 @@ import CoreGraphics
 import Dispatch
 import Foundation
 import IOSurface
+import ObjectiveC
 import QuartzCore
 import Synchronization
 import Testing
 
+#if os(macOS)
+    import AppKit
+#endif
+
 @testable import AquaDisplay
 @testable import AquaText
 
-private struct GatedItem: CanvasItem {
+private struct GatedItem: DisplayItem {
     final class Gate: @unchecked Sendable {
         let started = Mutex<Bool>(false)
         let release = DispatchSemaphore(value: 0)
@@ -23,14 +28,14 @@ private struct GatedItem: CanvasItem {
     let gate: Gate?
     let runs: Counter
 
-    func isContentEqual(to other: any CanvasItem) -> Bool {
+    func isContentEqual(to other: any DisplayItem) -> Bool {
         (other as? GatedItem)?.id == id
     }
 
     func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 40 }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
-        -> any CanvasPreparedItem
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+        -> any DisplayPreparedItem
     {
         let count = runs.value.withLock {
             $0 += 1
@@ -126,25 +131,19 @@ struct LayoutQueueAndRenderTests {
     }
 }
 
-private struct TopRowFill: CanvasPreparedItem {
+private struct TopRowFill: DisplayPreparedItem {
     let height: CGFloat
-    func draw(
-        in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-        drawsScrollableRegion: Bool
-    ) {
+    func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
         context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
     }
 }
 
-private struct DirectTextPrepared: CanvasPreparedItem {
+private struct DirectTextPrepared: DisplayPreparedItem {
     let layout: TextLayout
     let origin: CGPoint
     var height: CGFloat { max(1, ceil(origin.y + layout.size.height)) }
-    func draw(
-        in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-        drawsScrollableRegion: Bool
-    ) {
+    func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
         TextRenderer.draw(
             layout, at: origin, clip: clip, colors: displayContext.colors, in: context)
     }
@@ -160,10 +159,9 @@ struct BandPlacementTests {
             BandRasterizer.bitmap(
                 BandRaster(
                     content: TopRowFill(height: 37), appearance: .fallback,
-                    drawsScrollableRegion: true, rect: rect,
-                    scale: 1, colorSpace: CanvasItemLayer.colorSpace)))
+                    rect: rect, scale: 1, colorSpace: DisplayRasterizer.defaultColorSpace)))
         #expect(bitmap.surface.height > 37)
-        let band = CanvasBandLayer()
+        let band = DisplayBandLayer()
         band.frame = rect
         band.show(bitmap, generation: band.generation)
         let root = CALayer()
@@ -175,7 +173,7 @@ struct BandPlacementTests {
         let context = try #require(
             CGContext(
                 data: nil, width: 40, height: 37, bitsPerComponent: 8, bytesPerRow: 160,
-                space: CanvasItemLayer.colorSpace,
+                space: DisplayRasterizer.defaultColorSpace,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         root.render(in: context)
         let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
@@ -196,7 +194,7 @@ struct BandPlacementTests {
                 st, width: 300, options: TextLayoutOptions(lineSpacing: 2))
             return BandRaster(
                 content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 8, y: 8)),
-                appearance: appearance, drawsScrollableRegion: true, rect: bandRect, scale: 2,
+                appearance: appearance, rect: bandRect, scale: 2,
                 colorSpace: sRGB)
         }
 
@@ -222,5 +220,227 @@ struct BandPlacementTests {
         BandRasterizer.drainSurfacePool()
         let fresh = try #require(BandRasterizer.bitmap(shortRaster))
         #expect(readBytes(reused.surface) == readBytes(fresh.surface))
+    }
+
+    @Test func publicRasterizerProducesSurfaceCoveringBandDimensions() throws {
+        let content = TopRowFill(height: 37)
+        let rect = CGRect(x: 0, y: 0, width: 40, height: 37)
+        let surface = try #require(
+            DisplayRasterizer.rasterize(
+                content, rect: rect, appearance: .fallback, scale: 2,
+                colorSpace: DisplayRasterizer.defaultColorSpace))
+        #expect(surface.width >= 80)
+        #expect(surface.height >= 74)
+    }
+
+    private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
+        let context = DisplayContext(appearance: .testAppearance)
+        let item = TestTextItem(id: "row", text: text)
+        let key = LayoutKey(contentVersion: version, width: 400, themeVersion: context.themeVersion)
+        return PreparedEntry(
+            itemID: "row", key: key,
+            content: item.prepare(width: 400, context: context, previous: nil))
+    }
+
+    private func mountedLayer(_ entry: PreparedEntry, appearance: DisplayAppearance)
+        -> DisplayItemLayer
+    {
+        let layer = DisplayItemLayer()
+        layer.frame = CGRect(x: 0, y: 0, width: entry.key.width, height: entry.height)
+        layer.show(itemID: "row", entry: entry, appearance: appearance, scale: 2)
+        layer.drawBands(in: layer.bounds, visible: layer.bounds)
+        return layer
+    }
+
+    @Test func streamedBlockShowsNewTextWithNewSize() {
+        let appearance = DisplayAppearance.testAppearance
+        let before = preparedParagraph("The first words", version: 0)
+        let after = preparedParagraph(
+            String(repeating: "the first words and many more after them ", count: 8), version: 1)
+        let layer = mountedLayer(before, appearance: appearance)
+        layer.frame.size.height = after.height
+        layer.show(itemID: "row", entry: after, appearance: appearance, scale: 2)
+        layer.drawBands(in: layer.bounds, visible: layer.bounds)
+        let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
+        #expect(!bands.isEmpty)
+        #expect(bands.allSatisfy { $0.isCurrent && $0.contents != nil })
+        let expectedBounds = after.content.paintedBounds(itemWidth: 400, itemHeight: after.height)
+        #expect(bands.map(\.frame) == DisplayItemLayer.bandFrames(in: expectedBounds))
+    }
+
+    @Test func bandTakesNewerBitmapOnlyAndIgnoresPreReleaseBitmaps() {
+        let band = DisplayBandLayer()
+        band.invalidate()
+        let first = band.generation
+        band.invalidate()
+        band.invalidate()
+        let current = band.generation
+        #expect(band.wants(first))
+        band.show(nil, generation: first + 1)
+        #expect(!band.wants(first))
+        #expect(band.wants(current))
+        #expect(!band.isCurrent)
+
+        band.release()
+        #expect(!band.wants(current))
+        band.invalidate()
+        #expect(band.wants(band.generation))
+    }
+
+    private final class FreedThread: Sendable {
+        let onMain = Mutex<Bool?>(nil)
+    }
+
+    private final class FreedMarker: Sendable {
+        let thread: FreedThread
+        init(_ thread: FreedThread) { self.thread = thread }
+        deinit { thread.onMain.withLock { $0 = Thread.isMainThread } }
+    }
+
+    private static let freedMarkerKey = UnsafeMutableRawPointer.allocate(
+        byteCount: 1, alignment: 1)
+
+    @Test(arguments: [false, true])
+    func bandFreesOldBitmapOffMainThread(replacing: Bool) async throws {
+        let raster = BandRaster(
+            content: EmptyPreparedItem(), appearance: .testAppearance,
+            rect: CGRect(x: 0, y: 0, width: 333, height: 333), scale: 2,
+            colorSpace: DisplayRasterizer.defaultColorSpace)
+        let band = DisplayBandLayer()
+        let freed = FreedThread()
+        do {
+            let bitmap = try #require(BandRasterizer.bitmap(raster))
+            objc_setAssociatedObject(
+                bitmap.surface, Self.freedMarkerKey, FreedMarker(freed),
+                .OBJC_ASSOCIATION_RETAIN)
+            band.show(bitmap, generation: band.generation)
+        }
+        if replacing {
+            band.show(BandRasterizer.bitmap(raster), generation: band.generation)
+        } else {
+            band.release()
+        }
+        for _ in 0..<200 where freed.onMain.withLock({ $0 }) == nil {
+            BandRasterizer.drainSurfacePool()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(freed.onMain.withLock { $0 } == false)
+    }
+
+    @Test func colorSpaceChangeInvalidatesMountedBands() throws {
+        let appearance = DisplayAppearance.testAppearance
+        let before = preparedParagraph("Colors", version: 0)
+        let layer = mountedLayer(before, appearance: appearance)
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        layer.show(
+            itemID: "row", entry: before, appearance: appearance, scale: 2, colorSpace: displayP3)
+        let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
+        #expect(!bands.isEmpty)
+        #expect(bands.allSatisfy { !$0.isCurrent })
+    }
+
+    #if os(macOS)
+        @Test func increasedContrastInvalidatesMountedBands() throws {
+            let normal = DisplayAppearance.system(for: try #require(NSAppearance(named: .aqua)))
+            let contrast = DisplayAppearance.system(
+                for: try #require(NSAppearance(named: .accessibilityHighContrastAqua)))
+            #expect(normal.isDark == contrast.isDark)
+            let layout = preparedParagraph("Contrast", version: 0)
+            let layer = mountedLayer(layout, appearance: normal)
+            layer.show(itemID: "row", entry: layout, appearance: contrast, scale: 2)
+            let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
+            #expect(!bands.isEmpty)
+            #expect(bands.allSatisfy { !$0.isCurrent })
+        }
+    #endif
+
+    private final class MountRecorder: DisplayItemMounterDelegate {
+        var regionOrigins: [String: CGPoint] = [:]
+        var overlayOrigins: [String: CGPoint] = [:]
+        func showScrollableRegion(
+            itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
+            drawn: CGRect, visible: CGRect
+        ) { regionOrigins[itemID] = origin }
+        func removeScrollableRegion(itemID: String) { regionOrigins[itemID] = nil }
+        func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {}
+        func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
+            overlayOrigins[itemID] = origin
+        }
+        func removeOverlays(itemID: String) { overlayOrigins[itemID] = nil }
+    }
+
+    private struct RegionAndOverlayItem: DisplayItem, Equatable {
+        let id: String
+        let code: String
+        func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 60 }
+        func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+            -> any DisplayPreparedItem
+        {
+            let wide = WideCodeTestItem(id: id, code: code).prepare(
+                width: width, context: context, previous: nil)
+            let prepared = wide as? WideCodeTestItem.Prepared
+            return Prepared(wide: prepared)
+        }
+        struct Prepared: ScrollableRegionPreparedItem, OverlayPreparedItem {
+            let wide: WideCodeTestItem.Prepared?
+            var height: CGFloat { wide?.height ?? 60 }
+            var scrollableRegion: DisplayScrollableRegion? { wide?.scrollableRegion }
+            func overlaySlots() -> [DisplayOverlaySlot] {
+                [
+                    DisplayOverlaySlot(
+                        id: "btn", reuseIdentifier: "btn",
+                        frame: CGRect(x: 0, y: 0, width: 24, height: 24), payload: "copy")
+                ]
+            }
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+                wide?.draw(in: context, clip: clip, displayContext: displayContext)
+            }
+        }
+    }
+
+    @Test func keptItemScrollableRegionAndOverlaysFollowOriginChanges() {
+        let config = DisplayConfiguration(
+            laysOutItems: false,
+            scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 400)))
+        controller.attach(host)
+        let long = Array(repeating: String(repeating: "wide ", count: 60), count: 4)
+            .joined(separator: "\n")
+        controller.setItems(
+            [
+                TestTextItem(id: "spacer", text: "spacer"),
+                RegionAndOverlayItem(id: "m#0", code: long),
+                TestTextItem(id: "tail", text: "tail"),
+            ], measuredHeights: ["spacer": 400, "m#0": 60, "tail": 3_000])
+        let ctx = controller.context
+        let spacerEntry = PreparedEntry(
+            itemID: "spacer", key: controller.currentKey(forItemAt: 0),
+            content: controller.items[0].prepare(width: 400, context: ctx, previous: nil))
+        let codeEntry = PreparedEntry(
+            itemID: "m#0", key: controller.currentKey(forItemAt: 1),
+            content: controller.items[1].prepare(width: 400, context: ctx, previous: nil))
+        controller.storePreparedItem(spacerEntry)
+        controller.storePreparedItem(codeEntry)
+        controller.setHeights(["spacer": 400, "m#0": codeEntry.height, "tail": 3_000])
+
+        let mounter = DisplayItemMounter(container: CALayer())
+        let recorder = MountRecorder()
+        mounter.delegate = recorder
+        let width = controller.columnWidth
+        func place(at top: CGFloat) {
+            mounter.place(
+                controller, visible: CGRect(x: 0, y: top, width: width, height: 400),
+                documentWidth: width, appearance: .testAppearance, scale: 2, showsContent: true)
+        }
+        place(at: 0)
+        #expect(recorder.regionOrigins["m#0"]?.y == 400)
+        place(at: 1_050)
+        #expect(recorder.regionOrigins["m#0"]?.y == 400)
+        controller.setHeights(["spacer": 450])
+        mounter.invalidate()
+        place(at: 1_100)
+        #expect(recorder.regionOrigins["m#0"]?.y == 450)
+        #expect(recorder.overlayOrigins["m#0"]?.y == 450)
     }
 }

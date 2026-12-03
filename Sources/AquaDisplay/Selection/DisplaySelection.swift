@@ -11,7 +11,7 @@ public struct TextPosition: Hashable, Sendable {
     }
 }
 
-public struct CanvasSelection: Hashable, Sendable {
+public struct DisplaySelection: Hashable, Sendable {
     public var anchor: TextPosition
     public var focus: TextPosition
 
@@ -27,16 +27,16 @@ public struct CanvasSelection: Hashable, Sendable {
     public var isEmpty: Bool { anchor == focus }
 }
 
-public struct CanvasSelectionContext: Sendable {
+public struct DisplaySelectionContext: Sendable {
     public let selectedText: String
-    public let selection: CanvasSelection
+    public let selection: DisplaySelection
     public let itemIDs: [String]
     public let groupIDs: [String]
     public let selectionGroupIDs: [String]
 
     public init(
         selectedText: String,
-        selection: CanvasSelection,
+        selection: DisplaySelection,
         itemIDs: [String],
         groupIDs: [String],
         selectionGroupIDs: [String]

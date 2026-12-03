@@ -3,16 +3,16 @@
     import QuartzCore
 
     // Layer-hosting NSView (layer set before wantsLayer) so AppKit doesn't synchronize sublayers with subviews.
-    final class CanvasRowsView: NSView {
-        let rowsLayer = CALayer()
+    final class DisplayItemsView: NSView {
+        let itemsLayer = CALayer()
 
         nonisolated override var isFlipped: Bool { true }
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
-            rowsLayer.isGeometryFlipped = true
-            rowsLayer.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
-            layer = rowsLayer
+            itemsLayer.isGeometryFlipped = true
+            itemsLayer.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            layer = itemsLayer
             wantsLayer = true
         }
 
@@ -25,22 +25,16 @@
     }
 
     // Opted into AppKit responsive scrolling (no scrollWheel or draw overrides).
-    public final class CanvasDocumentView: NSView, CanvasViewportHost, CanvasItemMounterDelegate {
-        public let controller: CanvasController
-        public var menuActions: ((CanvasSelectionContext) -> [CanvasMenuAction])?
-        public var accessoryMenu: ((String) -> CanvasMenu?)? {
-            didSet {
-                guard (oldValue == nil) != (accessoryMenu == nil) else { return }
-                for button in accessoryButtons.values.joined() {
-                    if case .menu = button.accessory { button.isHidden = accessoryMenu == nil }
-                }
-            }
+    public final class DisplayDocumentView: NSView, DisplayViewportHost, DisplayItemMounterDelegate {
+        public let controller: DisplayController
+        public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
+        public var overlayProvider: (any DisplayOverlayProvider)? {
+            didSet { overlayProviderDidChange(previous: oldValue) }
         }
-        public var onResolveCopy: ((String) -> String)?
         public var onTapItem: ((String, CGPoint) -> Bool)?
-        public var canvasAccessibilityLabel: String = "Canvas"
+        public var displayAccessibilityLabel: String = "Content"
 
-        private final class AccessoriesContainerView: NSView {
+        private final class OverlaysContainerView: NSView {
             nonisolated override var isFlipped: Bool { true }
             override var wantsUpdateLayer: Bool { true }
 
@@ -63,13 +57,18 @@
             }
         }
 
-        private var accessoryButtons: [String: [CanvasAccessoryButton]] = [:]
-        private var accessoryPool: [CanvasAccessoryButton] = []
-        private let rowsView = CanvasRowsView()
-        private let accessoriesView = AccessoriesContainerView()
-        public let mounter: CanvasItemMounter
-        public private(set) var wideBlocks: [String: CanvasWideBlockScrollView] = [:]
-        private var wideBlockPool: [CanvasWideBlockScrollView] = []
+        private struct MountedOverlay {
+            var slot: DisplayOverlaySlot
+            let view: DisplayPlatformView
+        }
+
+        private var mountedOverlays: [String: [MountedOverlay]] = [:]
+        private var overlayPool: [String: [DisplayPlatformView]] = [:]
+        private let itemsView = DisplayItemsView()
+        private let overlaysView = OverlaysContainerView()
+        let mounter: DisplayItemMounter
+        var scrollableRegions: [String: DisplayScrollableRegionView] = [:]
+        private var scrollableRegionPool: [DisplayScrollableRegionView] = []
         private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
         private var needsFrames = false
@@ -84,15 +83,24 @@
         public override static var isCompatibleWithResponsiveScrolling: Bool { true }
         public override var wantsUpdateLayer: Bool { true }
 
-        public init(controller: CanvasController) {
+        public var tracksPlacementMetrics: Bool {
+            get { mounter.tracksPlacementMetrics }
+            set { mounter.tracksPlacementMetrics = newValue }
+        }
+
+        public var placementMetrics: DisplayPlacementMetrics { mounter.placementMetrics }
+
+        public var scrollableRegionViews: [String: DisplayPlatformScrollView] { scrollableRegions }
+
+        public init(controller: DisplayController) {
             self.controller = controller
-            mounter = CanvasItemMounter(container: rowsView.rowsLayer)
+            mounter = DisplayItemMounter(container: itemsView.itemsLayer)
             super.init(frame: .zero)
             mounter.delegate = self
             wantsLayer = true
             layerContentsRedrawPolicy = .never
-            addSubview(rowsView)
-            addSubview(accessoriesView)
+            addSubview(itemsView)
+            addSubview(overlaysView)
             alphaValue = 0
         }
 
@@ -106,7 +114,7 @@
         private var clip: NSClipView? { enclosingScrollView?.contentView }
         public var scale: CGFloat { window?.backingScaleFactor ?? 2 }
         public var colorSpace: CGColorSpace {
-            window?.colorSpace?.cgColorSpace ?? CanvasItemLayer.colorSpace
+            window?.colorSpace?.cgColorSpace ?? DisplayRasterizer.defaultColorSpace
         }
 
         public override func viewDidMoveToWindow() {
@@ -117,10 +125,9 @@
                 displayLink?.invalidate()
                 displayLink = nil
                 mounter.releaseOffscreen(keeping: .null)
-                for scroller in wideBlockPool { scroller.removeFromSuperview() }
-                wideBlockPool.removeAll()
-                for button in accessoryPool { button.removeFromSuperview() }
-                accessoryPool.removeAll()
+                for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
+                scrollableRegionPool.removeAll()
+                drainOverlayPool()
                 BandRasterizer.drainSurfacePool()
                 return
             }
@@ -201,16 +208,16 @@
 
         public override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
-            attachRowsLayer()
+            attachItemsLayer()
         }
 
-        private func attachRowsLayer() {
-            if rowsView.frame != bounds { rowsView.frame = bounds }
+        private func attachItemsLayer() {
+            if itemsView.frame != bounds { itemsView.frame = bounds }
             let colW = controller.columnWidth
             let colX = max(0, ((bounds.width - colW) / 2).rounded(.down))
-            let accFrame = NSRect(
+            let overlayFrame = NSRect(
                 x: colX, y: 0, width: max(colW, bounds.width - colX), height: bounds.height)
-            if accessoriesView.frame != accFrame { accessoriesView.frame = accFrame }
+            if overlaysView.frame != overlayFrame { overlaysView.frame = overlayFrame }
         }
 
         public override func layout() {
@@ -224,11 +231,37 @@
             super.prepareContent(in: rect)
         }
 
-        // MARK: CanvasViewportHost
+        public func reloadOverlays() {
+            guard let provider = overlayProvider else {
+                removeAllMountedOverlays(using: nil)
+                return
+            }
+            for mounted in mountedOverlays.values {
+                for entry in mounted {
+                    entry.view.isHidden = false
+                    provider.configureOverlayView(entry.view, for: entry.slot)
+                }
+            }
+        }
 
-        public var viewport: CanvasViewport? {
+        private func overlayProviderDidChange(previous: (any DisplayOverlayProvider)?) {
+            if overlayProvider == nil {
+                removeAllMountedOverlays(using: previous)
+                return
+            }
+            if previous == nil {
+                mounter.invalidate()
+                needsLayout = true
+            } else {
+                reloadOverlays()
+            }
+        }
+
+        // MARK: DisplayViewportHost
+
+        public var viewport: DisplayViewport? {
             guard let clip, clip.bounds.width > 0, clip.bounds.height > 0 else { return nil }
-            return CanvasViewport(
+            return DisplayViewport(
                 size: clip.bounds.size, topInset: clip.contentInsets.top,
                 bottomInset: clip.contentInsets.bottom)
         }
@@ -302,7 +335,7 @@
             if isContentVisible {
                 controller.ensureVisibleItemsReady(in: clip.documentVisibleRect)
             }
-            attachRowsLayer()
+            attachItemsLayer()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
@@ -312,23 +345,24 @@
                 scale: scale, colorSpace: colorSpace, showsContent: isContentVisible)
         }
 
-        // MARK: CanvasItemMounterDelegate
+        // MARK: DisplayItemMounterDelegate
 
-        public func showScrollableRegion(
-            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint,
+        func showScrollableRegion(
+            itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
             drawn: CGRect,
             visible: CGRect
         ) {
             let scroller =
-                wideBlocks[itemID] ?? wideBlockPool.popLast() ?? CanvasWideBlockScrollView()
-            if wideBlocks[itemID] == nil {
-                wideBlocks[itemID] = scroller
+                scrollableRegions[itemID] ?? scrollableRegionPool.popLast()
+                ?? DisplayScrollableRegionView()
+            if scrollableRegions[itemID] == nil {
+                scrollableRegions[itemID] = scroller
                 scroller.outerScrollView = enclosingScrollView
                 if scroller.superview == nil {
-                    addSubview(scroller, positioned: .below, relativeTo: accessoriesView)
+                    addSubview(scroller, positioned: .below, relativeTo: overlaysView)
                 }
                 scroller.isHidden = false
-                scroller.onReaderScroll = { [weak self] in self?.wideBlockDidScroll($0) }
+                scroller.onReaderScroll = { [weak self] in self?.scrollableRegionDidScroll($0) }
             }
             let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
             if scroller.frame != frame { scroller.frame = frame }
@@ -343,81 +377,107 @@
                 drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
 
-        private func wideBlockDidScroll(_ scroller: CanvasWideBlockScrollView) {
+        private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionView) {
             guard let itemID = scroller.itemID else { return }
             controller.scrollableRegionOffsets[itemID] = scroller.scrollX
             controller.pauseBackfillBriefly(rebuildAfter: false)
         }
 
-        public func showScrollableRegionSelection(
+        func showScrollableRegionSelection(
             itemID: String, range: Range<Int>?, color: CGColor
         ) {
-            wideBlocks[itemID]?.showSelection(range, color: color)
+            scrollableRegions[itemID]?.showSelection(range, color: color)
         }
 
-        public func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint)
-        {
-            var buttons = accessoryButtons[itemID] ?? []
-            while buttons.count > accessories.count { recycle(buttons.removeLast()) }
-            while buttons.count < accessories.count {
-                let kind = accessories[buttons.count].kind
-                let button: CanvasAccessoryButton
-                if let match = accessoryPool.lastIndex(where: { $0.matchesKind(of: kind) }) {
-                    button = accessoryPool.remove(at: match)
-                } else {
-                    button = accessoryPool.popLast() ?? CanvasAccessoryButton()
-                }
-                if button.superview == nil { accessoriesView.addSubview(button) }
-                buttons.append(button)
+        func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
+            guard let provider = overlayProvider else {
+                removeOverlays(itemID: itemID)
+                return
             }
-            for (button, accessory) in zip(buttons, accessories) {
-                if case .menu = accessory.kind {
-                    button.isHidden = accessoryMenu == nil
+            var existing = mountedOverlays[itemID] ?? []
+            var next: [MountedOverlay] = []
+            next.reserveCapacity(slots.count)
+            for slot in slots {
+                let view: DisplayPlatformView
+                if let match = existing.firstIndex(where: {
+                    $0.slot.id == slot.id && $0.slot.reuseIdentifier == slot.reuseIdentifier
+                }) ?? existing.firstIndex(where: {
+                    $0.slot.reuseIdentifier == slot.reuseIdentifier
+                }) {
+                    view = existing.remove(at: match).view
+                } else if let pooled = overlayPool[slot.reuseIdentifier]?.popLast() {
+                    view = pooled
                 } else {
-                    button.isHidden = false
+                    view = provider.makeOverlayView(reuseIdentifier: slot.reuseIdentifier)
+                    overlaysView.addSubview(view)
                 }
-                let frame = accessory.frame.offsetBy(
-                    dx: origin.x - accessoriesView.frame.minX, dy: origin.y)
-                if button.frame != frame { button.frame = frame }
-                button.show(accessory.kind)
-                button.onResolveCopy = { [weak self] id in self?.onResolveCopy?(id) ?? "" }
-                button.onMenu = { [weak self] id, button in
-                    guard let menu = self?.accessoryMenu?(id) else { return }
-                    NSMenu(menu).popUp(
-                        positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
-                }
+                if view.superview == nil { overlaysView.addSubview(view) }
+                view.isHidden = false
+                let frame = slot.frame.offsetBy(
+                    dx: origin.x - overlaysView.frame.minX, dy: origin.y)
+                if view.frame != frame { view.frame = frame }
+                provider.configureOverlayView(view, for: slot)
+                next.append(MountedOverlay(slot: slot, view: view))
             }
-            accessoryButtons[itemID] = buttons
+            for unused in existing {
+                recycleOverlay(
+                    unused.view, reuseIdentifier: unused.slot.reuseIdentifier, provider: provider)
+            }
+            mountedOverlays[itemID] = next
         }
 
-        public func removeAccessories(itemID: String) {
-            for button in accessoryButtons.removeValue(forKey: itemID) ?? [] { recycle(button) }
+        func removeOverlays(itemID: String) {
+            for mounted in mountedOverlays.removeValue(forKey: itemID) ?? [] {
+                recycleOverlay(
+                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier,
+                    provider: overlayProvider)
+            }
+        }
+
+        private func removeAllMountedOverlays(using provider: (any DisplayOverlayProvider)?) {
+            for mounted in mountedOverlays.values.joined() {
+                recycleOverlay(
+                    mounted.view, reuseIdentifier: mounted.slot.reuseIdentifier, provider: provider)
+            }
+            mountedOverlays.removeAll()
         }
 
         // Keep pooled controls attached and hidden so scroll recycling does not trigger SwiftUI host re-layout.
-        private func recycle(_ button: CanvasAccessoryButton) {
-            button.resetForReuse()
-            button.isHidden = true
-            if accessoryPool.count < 16 {
-                accessoryPool.append(button)
+        private func recycleOverlay(
+            _ view: DisplayPlatformView, reuseIdentifier: String,
+            provider: (any DisplayOverlayProvider)?
+        ) {
+            provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
+            view.isHidden = true
+            var bucket = overlayPool[reuseIdentifier] ?? []
+            if bucket.count < 16 {
+                bucket.append(view)
+                overlayPool[reuseIdentifier] = bucket
             } else {
-                button.removeFromSuperview()
+                view.removeFromSuperview()
             }
         }
 
-        public func removeScrollableRegion(itemID: String) {
-            guard let scroller = wideBlocks.removeValue(forKey: itemID) else { return }
+        private func drainOverlayPool() {
+            for views in overlayPool.values {
+                for view in views { view.removeFromSuperview() }
+            }
+            overlayPool.removeAll()
+        }
+
+        func removeScrollableRegion(itemID: String) {
+            guard let scroller = scrollableRegions.removeValue(forKey: itemID) else { return }
             scroller.resetForReuse()
             scroller.isHidden = true
-            if wideBlockPool.count < 8 {
-                wideBlockPool.append(scroller)
+            if scrollableRegionPool.count < 8 {
+                scrollableRegionPool.append(scroller)
             } else {
                 scroller.removeFromSuperview()
             }
         }
     }
 
-    final class CanvasAccessibilityElement: NSAccessibilityElement {
+    final class DisplayAccessibilityElement: NSAccessibilityElement {
         var onPress: (@MainActor () -> Void)?
 
         override func accessibilityPerformPress() -> Bool {
@@ -427,12 +487,12 @@
         }
     }
 
-    extension CanvasDocumentView {
+    extension DisplayDocumentView {
         public override func isAccessibilityElement() -> Bool { false }
 
         public override func accessibilityRole() -> NSAccessibility.Role? { .group }
 
-        public override func accessibilityLabel() -> String? { canvasAccessibilityLabel }
+        public override func accessibilityLabel() -> String? { displayAccessibilityLabel }
 
         public override func accessibilityChildren() -> [Any]? {
             guard let window, let clip = enclosingScrollView?.contentView else {
@@ -443,7 +503,7 @@
                 minY: visible.minY - visible.height, maxY: visible.maxY + visible.height,
                 columnX: columnX)
             var children: [Any] = items.map { item in
-                let element = CanvasAccessibilityElement()
+                let element = DisplayAccessibilityElement()
                 element.setAccessibilityParent(self)
                 element.setAccessibilityFrame(window.convertToScreen(convert(item.frame, to: nil)))
                 switch item.role {

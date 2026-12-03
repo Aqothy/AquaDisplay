@@ -69,8 +69,8 @@ extension DisplayAppearance {
 }
 
 @MainActor
-final class FakeCanvasHost: CanvasViewportHost {
-    var viewport: CanvasViewport?
+final class FakeDisplayHost: DisplayViewportHost {
+    var viewport: DisplayViewport?
     var viewportTop: CGFloat = 0
     var scale: CGFloat = 2
     var documentHeight: CGFloat = 0
@@ -81,7 +81,7 @@ final class FakeCanvasHost: CanvasViewportHost {
     var animatesJumps = false
     var stopDecelerationCount = 0
 
-    init(viewport: CanvasViewport? = CanvasViewport(size: CGSize(width: 640, height: 480))) {
+    init(viewport: DisplayViewport? = DisplayViewport(size: CGSize(width: 640, height: 480))) {
         self.viewport = viewport
     }
 
@@ -115,13 +115,13 @@ final class FakeCanvasHost: CanvasViewportHost {
         stopDecelerationCount += 1
     }
 
-    func simulateReaderScroll(to top: CGFloat, controller: CanvasController) {
+    func simulateReaderScroll(to top: CGFloat, controller: DisplayController) {
         viewportTop = top
         controller.viewportDidChange()
     }
 }
 
-struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
+struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
     let id: String
     let groupID: String
     let selectionGroupID: String?
@@ -146,8 +146,8 @@ struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
         isSelectable ? text.utf16.count : nil
     }
     func selectableText(context: DisplayContext) -> String? { isSelectable ? text : nil }
-    func accessibilityDescriptor(context: DisplayContext) -> CanvasAccessibilityDescriptor? {
-        text.isEmpty ? nil : CanvasAccessibilityDescriptor(label: text)
+    func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+        text.isEmpty ? nil : DisplayAccessibilityDescriptor(label: text)
     }
 
     func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat {
@@ -159,8 +159,8 @@ struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
         return max(1, ceil(CGFloat(lines) * lineHeight + 12))
     }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
-        -> any CanvasPreparedItem
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+        -> any DisplayPreparedItem
     {
         let available = max(1, width)
         let styled = StyledText(text, font: TestFonts.body)
@@ -184,28 +184,23 @@ struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
             isSelectable ? [TextSegment(layout: layout, origin: origin, start: 0)] : []
         }
 
-        func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat)
-            -> CGRect
-        {
+        func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
             Self.tightTextBounds(layout, at: origin, itemWidth: itemWidth, itemHeight: itemHeight)
         }
 
-        func draw(
-            in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-            drawsScrollableRegion: Bool
-        ) {
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
             TextRenderer.draw(
                 layout, at: origin, clip: clip, colors: displayContext.colors, in: context)
         }
 
-        func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat {
+        func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat {
             guard let old = previous as? Prepared, old.origin == origin else { return 0 }
             return origin.y + TextDiff.unchangedHeight(old.layout, layout)
         }
     }
 }
 
-struct LazyPlaceholderItem: ExpandableCanvasItem, SelectableCanvasItem, Equatable {
+struct LazyPlaceholderItem: ExpandableDisplayItem, SelectableDisplayItem, Equatable {
     let id: String
     let groupID: String
     let selectionGroupID: String?
@@ -231,13 +226,13 @@ struct LazyPlaceholderItem: ExpandableCanvasItem, SelectableCanvasItem, Equatabl
 
     func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { estimated }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
-        -> any CanvasPreparedItem
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+        -> any DisplayPreparedItem
     {
         EmptyPreparedItem(height: estimated)
     }
 
-    func expand(context: DisplayContext) -> [any CanvasItem] {
+    func expand(context: DisplayContext) -> [any DisplayItem] {
         expandedParts.enumerated().map { idx, part in
             TestTextItem(
                 id: "\(groupID)#\(idx)", text: part, groupID: groupID,
@@ -252,7 +247,7 @@ struct LazyPlaceholderItem: ExpandableCanvasItem, SelectableCanvasItem, Equatabl
     }
 }
 
-struct WideCodeTestItem: SelectableCanvasItem, Equatable {
+struct WideCodeTestItem: SelectableDisplayItem, Equatable {
     let id: String
     let code: String
 
@@ -260,8 +255,8 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
     func selectableText(context: DisplayContext) -> String? { code }
     func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { 60 }
 
-    func prepare(width: CGFloat, context: DisplayContext, previous: (any CanvasPreparedItem)?)
-        -> any CanvasPreparedItem
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+        -> any DisplayPreparedItem
     {
         let prepared = PreparedText(
             code: code, font: TestFonts.code, lineHeight: TestFonts.code.lineHeight + 4,
@@ -281,19 +276,16 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
         var selectableString: String { layout.string }
         var selectableLength: Int { layout.length }
 
-        var scrollableRegion: CanvasScrollableRegion? {
+        var scrollableRegion: DisplayScrollableRegion? {
             guard layout.size.width + 16 > width else { return nil }
-            return CanvasScrollableRegion(
+            return DisplayScrollableRegion(
                 content: Body(layout: layout),
                 frame: CGRect(x: 0, y: 0, width: width, height: height),
                 contentWidth: layout.size.width + 16)
         }
 
-        func draw(
-            in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-            drawsScrollableRegion: Bool
-        ) {
-            guard drawsScrollableRegion else { return }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            guard scrollableRegion == nil else { return }
             TextRenderer.draw(
                 layout, at: CGPoint(x: 8, y: 8), clip: clip, colors: displayContext.colors,
                 in: context)
@@ -305,14 +297,41 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
             var textSegments: [TextSegment] {
                 [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)]
             }
-            func draw(
-                in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-                drawsScrollableRegion: Bool
-            ) {
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
                 TextRenderer.draw(
                     layout, at: CGPoint(x: 8, y: 8), clip: clip, colors: displayContext.colors,
                     in: context)
             }
         }
+    }
+}
+
+struct OverlayTestItem: DisplayItem, Equatable {
+    let id: String
+    let label: String
+    let height: CGFloat
+
+    func estimatedHeight(width: CGFloat, context: DisplayContext) -> CGFloat { height }
+
+    func prepare(width: CGFloat, context: DisplayContext, previous: (any DisplayPreparedItem)?)
+        -> any DisplayPreparedItem
+    {
+        Prepared(
+            height: height,
+            slots: [
+                DisplayOverlaySlot(
+                    id: id,
+                    reuseIdentifier: "badge",
+                    frame: CGRect(x: 8, y: 6, width: 48, height: 24),
+                    payload: label)
+            ])
+    }
+
+    struct Prepared: OverlayPreparedItem {
+        let height: CGFloat
+        let slots: [DisplayOverlaySlot]
+
+        func overlaySlots() -> [DisplayOverlaySlot] { slots }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
     }
 }

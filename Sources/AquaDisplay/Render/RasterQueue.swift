@@ -9,7 +9,7 @@ final class RasterQueue {
     static let shared = RasterQueue()
 
     private struct Job {
-        weak var band: CanvasBandLayer?
+        weak var band: DisplayBandLayer?
         let generation: Int
         let raster: BandRaster
         let priority: CGFloat
@@ -30,7 +30,7 @@ final class RasterQueue {
     private let concurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
     private let inbox = Inbox()
 
-    func submit(_ band: CanvasBandLayer, raster: BandRaster, priority: CGFloat) {
+    func submit(_ band: DisplayBandLayer, raster: BandRaster, priority: CGFloat) {
         band.pendingGeneration = band.generation
         nextToken += 1
         waiting[nextToken] = Job(

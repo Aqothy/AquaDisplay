@@ -1,17 +1,17 @@
 import IOSurface
 import QuartzCore
 
-public final class CanvasBandLayer: CALayer {
-    public private(set) var generation = 0
-    public private(set) var shownGeneration: Int?
-    public var pendingGeneration: Int?
+final class DisplayBandLayer: CALayer {
+    private(set) var generation = 0
+    private(set) var shownGeneration: Int?
+    var pendingGeneration: Int?
     private var oldestWanted = 0
     private var shownColorSpaceName: String?
 
-    public var isCurrent: Bool { shownGeneration == generation }
-    public var isPending: Bool { pendingGeneration == generation }
+    var isCurrent: Bool { shownGeneration == generation }
+    var isPending: Bool { pendingGeneration == generation }
 
-    public override init() {
+    override init() {
         super.init()
         needsDisplayOnBoundsChange = false
         isOpaque = false
@@ -22,7 +22,7 @@ public final class CanvasBandLayer: CALayer {
         masksToBounds = true
     }
 
-    public override init(layer: Any) {
+    override init(layer: Any) {
         super.init(layer: layer)
     }
 
@@ -31,25 +31,25 @@ public final class CanvasBandLayer: CALayer {
         fatalError("init(coder:) has not been implemented")
     }
 
-    public override func action(forKey event: String) -> (any CAAction)? { nil }
+    override func action(forKey event: String) -> (any CAAction)? { nil }
 
-    public func invalidate() {
+    func invalidate() {
         generation &+= 1
     }
 
-    public func wants(_ generation: Int) -> Bool {
+    func wants(_ generation: Int) -> Bool {
         generation >= oldestWanted && shownGeneration.map { generation > $0 } ?? true
     }
 
     @MainActor
-    public func show(_ bitmap: BandBitmap?, generation: Int) {
+    func show(_ bitmap: BandBitmap?, generation: Int) {
         replaceContents(with: bitmap)
         shownGeneration = generation
         if pendingGeneration == generation { pendingGeneration = nil }
     }
 
     @MainActor
-    public func release() {
+    func release() {
         replaceContents(with: nil)
         shownGeneration = nil
         pendingGeneration = nil
@@ -88,11 +88,11 @@ public final class CanvasBandLayer: CALayer {
     }
 }
 
-public final class CanvasItemLayer: CALayer {
-    public static let bandWidth: CGFloat = 768
-    public static let bandHeight: CGFloat = 512
+final class DisplayItemLayer: CALayer {
+    static let bandWidth: CGFloat = 768
+    static let bandHeight: CGFloat = 512
 
-    public static func bandFrames(in bounds: CGRect) -> [CGRect] {
+    static func bandFrames(in bounds: CGRect) -> [CGRect] {
         guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return [] }
         let rows = Int(ceil(bounds.height / bandHeight))
         let cols = Int(ceil(bounds.width / bandWidth))
@@ -115,13 +115,12 @@ public final class CanvasItemLayer: CALayer {
         let row: Int
     }
 
-    public private(set) var itemID: String?
-    public private(set) var layoutKey: LayoutKey?
-    public private(set) var content: any CanvasPreparedItem = EmptyPreparedItem()
-    public private(set) var drawsScrollableRegion = true
-    // The painted bounds split into a grid of bands (768 × 512 pt), created only where drawn.
-    private var tiles: [TileKey: CanvasBandLayer] = [:]
-    private var tilePool: [CanvasBandLayer] = []
+    private(set) var itemID: String?
+    private(set) var layoutKey: LayoutKey?
+    private(set) var content: any DisplayPreparedItem = EmptyPreparedItem()
+    // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
+    private var tiles: [TileKey: DisplayBandLayer] = [:]
+    private var tilePool: [DisplayBandLayer] = []
     private var paintedRect: CGRect = .zero
     private var colCount = 0
     private var rowCount = 0
@@ -135,22 +134,21 @@ public final class CanvasItemLayer: CALayer {
     var placementStamp = 0
     var placedFrame: CGRect = .null
     var hasScrollableRegion = false
-    var hasAccessories = false
-    var accessoriesKey: LayoutKey?
-    var accessoriesOrigin: CGPoint?
+    var hasOverlays = false
+    var overlaysKey: LayoutKey?
+    var overlaysOrigin: CGPoint?
 
-    public override func action(forKey event: String) -> (any CAAction)? { nil }
+    override func action(forKey event: String) -> (any CAAction)? { nil }
 
     @MainActor
-    public func show(
+    func show(
         itemID: String, entry: PreparedEntry, appearance: DisplayAppearance,
-        drawsScrollableRegion: Bool,
         scale: CGFloat,
-        colorSpace: CGColorSpace = CanvasItemLayer.colorSpace
+        colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
     ) {
         let sameItem =
             self.itemID == itemID && self.appearance === appearance
-            && self.drawsScrollableRegion == drawsScrollableRegion && contentsScale == scale
+            && contentsScale == scale
             && bandColorSpace == colorSpace
         guard
             !sameItem || layoutKey != entry.key
@@ -162,20 +160,17 @@ public final class CanvasItemLayer: CALayer {
         self.itemID = itemID
         layoutKey = entry.key
         self.appearance = appearance
-        self.drawsScrollableRegion = drawsScrollableRegion
         contentsScale = scale
         bandColorSpace = colorSpace
         content = entry.content
         configureShape(appearance: appearance)
         configureBands(
-            bounds: entry.content.paintedBounds(
-                drawsScrollableRegion: drawsScrollableRegion, itemWidth: bounds.width,
-                itemHeight: entry.height),
+            bounds: entry.content.paintedBounds(itemWidth: bounds.width, itemHeight: entry.height),
             scale: scale, unchangedHeight: unchanged)
         if selectedRange != nil { drawSelection() }
     }
 
-    public func showSelection(_ range: Range<Int>?, color: CGColor) {
+    func showSelection(_ range: Range<Int>?, color: CGColor) {
         guard range != selectedRange || color != selectionColor else { return }
         selectedRange = range
         selectionColor = color
@@ -185,7 +180,7 @@ public final class CanvasItemLayer: CALayer {
     private func drawSelection() {
         let hasRegion = (content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
         guard let range = selectedRange, let color = selectionColor,
-            drawsScrollableRegion || !hasRegion,
+            !hasRegion,
             let selectable = content as? any SelectablePreparedItem
         else {
             selectionLayer?.isHidden = true
@@ -201,11 +196,8 @@ public final class CanvasItemLayer: CALayer {
         layer.isHidden = false
     }
 
-    public static let colorSpace =
-        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
     @MainActor
-    public func drawBands(in rect: CGRect, visible: CGRect) {
+    func drawBands(in rect: CGRect, visible: CGRect) {
         drawBands(in: rect, visible: visible, frameDraws: nil)
     }
 
@@ -236,16 +228,15 @@ public final class CanvasItemLayer: CALayer {
 
     @MainActor
     private func submitBand(
-        _ band: CanvasBandLayer, appearance: DisplayAppearance, visible: CGRect,
+        _ band: DisplayBandLayer, appearance: DisplayAppearance, visible: CGRect,
         draws: FrameBandDraws
     ) {
         guard !band.isCurrent else { return }
         let syncForVisible = !visible.isNull && band.frame.intersects(visible)
         guard syncForVisible || !band.isPending else { return }
         let raster = BandRaster(
-            content: content, appearance: appearance, drawsScrollableRegion: drawsScrollableRegion,
-            rect: band.frame,
-            scale: contentsScale, colorSpace: bandColorSpace ?? Self.colorSpace)
+            content: content, appearance: appearance, rect: band.frame,
+            scale: contentsScale, colorSpace: bandColorSpace ?? DisplayRasterizer.defaultColorSpace)
         if syncForVisible {
             draws.add(band, raster)
             return
@@ -262,21 +253,21 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    public func releaseBands(outside rect: CGRect) {
+    func releaseBands(outside rect: CGRect) {
         for (key, band) in tiles where !band.frame.intersects(rect) { recycle(key, band) }
     }
 
     @MainActor
-    public func resetForReuse() {
+    func resetForReuse() {
         itemID = nil
         layoutKey = nil
         content = EmptyPreparedItem()
         bandColorSpace = nil
         placedFrame = .null
         hasScrollableRegion = false
-        hasAccessories = false
-        accessoriesKey = nil
-        accessoriesOrigin = nil
+        hasOverlays = false
+        overlaysKey = nil
+        overlaysOrigin = nil
         selectedRange = nil
         selectionLayer?.isHidden = true
         selectionLayer?.path = nil
@@ -297,9 +288,9 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    private func tile(_ key: TileKey, frame: CGRect) -> CanvasBandLayer {
+    private func tile(_ key: TileKey, frame: CGRect) -> DisplayBandLayer {
         if let existing = tiles[key] { return existing }
-        let band = tilePool.popLast() ?? CanvasBandLayer()
+        let band = tilePool.popLast() ?? DisplayBandLayer()
         band.frame = frame
         band.contentsScale = contentsScale
         band.invalidate()
@@ -309,7 +300,7 @@ public final class CanvasItemLayer: CALayer {
     }
 
     @MainActor
-    private func recycle(_ key: TileKey, _ band: CanvasBandLayer) {
+    private func recycle(_ key: TileKey, _ band: DisplayBandLayer) {
         tiles[key] = nil
         band.release()
         band.removeFromSuperlayer()

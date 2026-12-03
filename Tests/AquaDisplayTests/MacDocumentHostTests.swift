@@ -6,16 +6,42 @@
     @testable import AquaDisplay
 
     @MainActor
+    private final class RecordingOverlayProvider: DisplayOverlayProvider {
+        var createdCount = 0
+        var reusedCount = 0
+        var configured: [String: String] = [:]
+
+        func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView {
+            createdCount += 1
+            return NSButton()
+        }
+
+        func configureOverlayView(
+            _ view: DisplayPlatformView, for slot: DisplayOverlaySlot
+        ) {
+            if let button = view as? NSButton, let label = slot.payload as? String {
+                button.title = label
+                configured[slot.id] = label
+            }
+        }
+
+        func prepareOverlayViewForReuse(_ view: DisplayPlatformView, reuseIdentifier: String) {
+            reusedCount += 1
+            if let button = view as? NSButton { button.title = "" }
+        }
+    }
+
+    @MainActor
     struct MacDocumentHostTests {
         private func makeHostedView(
-            controller: CanvasController, size: NSSize = NSSize(width: 720, height: 480)
-        ) -> (window: NSWindow, scrollView: NSScrollView, document: CanvasDocumentView) {
+            controller: DisplayController, size: NSSize = NSSize(width: 720, height: 480)
+        ) -> (window: NSWindow, scrollView: NSScrollView, document: DisplayDocumentView) {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
             scrollView.hasVerticalScroller = true
-            let document = CanvasDocumentView(controller: controller)
+            let document = DisplayDocumentView(controller: controller)
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -23,11 +49,11 @@
         }
 
         @Test func initialAlignmentLandsOnEndAndShows() {
-            let config = CanvasConfiguration(
+            let config = DisplayConfiguration(
                 laysOutItems: false,
                 scrollBehavior: .centeredColumn(maxWidth: 680, anchorEdge: .bottom, pinsToEnd: true)
             )
-            let controller = CanvasController(configuration: config)
+            let controller = DisplayController(configuration: config)
             let items = (0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
             controller.setItems(
                 items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
@@ -38,14 +64,14 @@
             }
         }
 
-        @Test func wideBlockKeepsSidewaysOffsetAcrossRemounts() async throws {
-            let config = CanvasConfiguration(
+        @Test func scrollableRegionKeepsSidewaysOffsetAcrossRemounts() async throws {
+            let config = DisplayConfiguration(
                 laysOutItems: true,
                 scrollBehavior: .centeredColumn(maxWidth: 400, anchorEdge: .top, pinsToEnd: false))
-            let controller = CanvasController(configuration: config)
+            let controller = DisplayController(configuration: config)
             let longLine = String(
                 repeating: "let value = compute(alpha, beta, gamma) + ", count: 20)
-            let items: [any CanvasItem] =
+            let items: [any DisplayItem] =
                 [WideCodeTestItem(id: "code", code: longLine)]
                 + (0..<60).map { TestTextItem(id: "t\($0)", text: "Filler line \($0)") }
             controller.setItems(items)
@@ -58,7 +84,7 @@
                 #expect(!controller.isAwaitingInitialAlignment)
                 document.needsLayout = true
                 document.layoutSubtreeIfNeeded()
-                let scroller = try #require(document.wideBlocks["code"])
+                let scroller = try #require(document.scrollableRegions["code"])
                 scroller.contentView.scroll(to: NSPoint(x: 180, y: 0))
                 scroller.reflectScrolledClipView(scroller.contentView)
                 #expect(abs((controller.scrollableRegionOffsets["code"] ?? 0) - 180) < 2)
@@ -67,22 +93,22 @@
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: bottom))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
                 document.layoutSubtreeIfNeeded()
-                #expect(document.wideBlocks["code"] == nil)
+                #expect(document.scrollableRegions["code"] == nil)
 
                 scrollView.contentView.scroll(to: .zero)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
                 document.layoutSubtreeIfNeeded()
-                #expect(abs((document.wideBlocks["code"]?.scrollX ?? 0) - 180) < 2)
+                #expect(abs((document.scrollableRegions["code"]?.scrollX ?? 0) - 180) < 2)
             }
         }
 
         @Test func selectAllAndCopyProducesExactPlainText() async throws {
-            let config = CanvasConfiguration(
+            let config = DisplayConfiguration(
                 laysOutItems: true,
                 scrollBehavior: .centeredColumn(maxWidth: 500, anchorEdge: .top, pinsToEnd: false))
-            let controller = CanvasController(configuration: config)
-            let items: [any CanvasItem] = [
-                TestTextItem(id: "a", text: "Hello AquaCanvas"),
+            let controller = DisplayController(configuration: config)
+            let items: [any DisplayItem] = [
+                TestTextItem(id: "a", text: "Hello AquaDisplay"),
                 TestTextItem(id: "b", text: "Second line"),
             ]
             controller.setItems(items)
@@ -93,9 +119,104 @@
             withExtendedLifetime(window) {
                 #expect(!controller.isAwaitingInitialAlignment)
                 document.selectAll(nil)
-                #expect(controller.selectedText() == "Hello AquaCanvas\nSecond line")
+                #expect(controller.selectedText() == "Hello AquaDisplay\nSecond line")
                 #expect(document.selectionAnchorRect != .null)
             }
+        }
+
+        @Test func overlayProviderMountsReusesAndPoolsViewsAcrossScroll() async throws {
+            let config = DisplayConfiguration(
+                laysOutItems: true,
+                scrollBehavior: .centeredColumn(maxWidth: 400, anchorEdge: .top, pinsToEnd: false))
+            let controller = DisplayController(configuration: config)
+            let items: [any DisplayItem] = (0..<40).map {
+                OverlayTestItem(id: "o\($0)", label: "Badge \($0)", height: 60)
+            }
+            controller.setItems(items)
+            let provider = RecordingOverlayProvider()
+            let (window, scrollView, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 300))
+            document.overlayProvider = provider
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            withExtendedLifetime(window) {
+                document.needsLayout = true
+                document.layoutSubtreeIfNeeded()
+                let initialCreated = provider.createdCount
+                #expect(initialCreated > 0)
+                #expect(provider.configured["o0"] == "Badge 0")
+
+                let bottom = max(0, document.frame.height - scrollView.contentSize.height)
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                document.needsLayout = true
+                document.layoutSubtreeIfNeeded()
+
+                #expect(provider.reusedCount > 0)
+                #expect(provider.configured["o39"] == "Badge 39")
+                #expect(provider.createdCount < items.count)
+            }
+        }
+    }
+
+    @MainActor
+    struct MacScrollableRegionRoutingTests {
+        private final class RecordingScrollView: NSScrollView {
+            var received = 0
+            override func scrollWheel(with event: NSEvent) { received += 1 }
+        }
+
+        private func scrollEvent(
+            dx: Int32, dy: Int32, phase: CGScrollPhase?,
+            momentum: CGMomentumScrollPhase = .none
+        ) -> NSEvent? {
+            guard
+                let cg = CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy,
+                    wheel2: dx, wheel3: 0)
+            else { return nil }
+            if let phase {
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            }
+            cg.setIntegerValueField(
+                .scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
+            return NSEvent(cgEvent: cg)
+        }
+
+        private func make() -> (DisplayScrollableRegionView, RecordingScrollView) {
+            let outer = RecordingScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+            let region = DisplayScrollableRegionView(
+                frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+            region.outerScrollView = outer
+            return (region, outer)
+        }
+
+        @Test func verticalSwipeDriftingSidewaysScrollsOuterViewOnly() throws {
+            let (region, outer) = make()
+            region.scrollWheel(with: try #require(scrollEvent(dx: 0, dy: -12, phase: .began)))
+            region.scrollWheel(with: try #require(scrollEvent(dx: 9, dy: -2, phase: .changed)))
+            region.scrollWheel(with: try #require(scrollEvent(dx: 0, dy: 0, phase: .ended)))
+            region.scrollWheel(
+                with: try #require(scrollEvent(dx: 6, dy: -1, phase: nil, momentum: .begin)))
+            #expect(outer.received == 4)
+        }
+
+        @Test func horizontalSwipeStaysInRegionEvenWhenDriftingVertical() throws {
+            let (region, outer) = make()
+            region.scrollWheel(with: try #require(scrollEvent(dx: -12, dy: 1, phase: .began)))
+            region.scrollWheel(with: try #require(scrollEvent(dx: -1, dy: -20, phase: .changed)))
+            region.scrollWheel(
+                with: try #require(scrollEvent(dx: 0, dy: -8, phase: nil, momentum: .continuous)))
+            #expect(outer.received == 0)
+            region.scrollWheel(with: try #require(scrollEvent(dx: 0, dy: -5, phase: .began)))
+            #expect(outer.received == 1)
+        }
+
+        @Test func discreteMouseWheelRoutesToOuterView() throws {
+            let (region, outer) = make()
+            region.scrollWheel(with: try #require(scrollEvent(dx: 0, dy: -3, phase: nil)))
+            #expect(outer.received == 1)
         }
     }
 #endif

@@ -234,7 +234,7 @@ public struct ListLayout: Sendable {
         return nil
     }
 
-    public func offset(for saved: CanvasSavedPlace) -> CGFloat? {
+    public func offset(for saved: DisplaySavedPlace) -> CGFloat? {
         if let idx = index(for: saved.anchorID) {
             return offset(at: idx) + min(saved.offsetIntoItem, heights[idx])
         }

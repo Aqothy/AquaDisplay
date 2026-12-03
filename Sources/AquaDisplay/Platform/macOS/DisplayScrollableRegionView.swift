@@ -1,7 +1,7 @@
 #if os(macOS)
     import AppKit
 
-    final class CanvasWideBlockBodyView: NSView {
+    final class DisplayScrollableRegionBodyView: NSView {
         let tiles = ScrollableRegionTiles()
 
         nonisolated override var isFlipped: Bool { true }
@@ -32,16 +32,16 @@
     }
 
     // Latches each trackpad gesture to horizontal or vertical on first movement so vertical swipes
-    // over wide blocks route cleanly to the outer scroll view without mid-gesture axis flipping.
-    public final class CanvasWideBlockScrollView: NSScrollView {
-        public weak var outerScrollView: NSScrollView?
-        private let body = CanvasWideBlockBodyView()
-        public private(set) var itemID: String?
-        var onReaderScroll: ((CanvasWideBlockScrollView) -> Void)?
+    // over horizontally scrollable regions route cleanly to the outer scroll view without mid-gesture axis flipping.
+    final class DisplayScrollableRegionView: NSScrollView {
+        weak var outerScrollView: NSScrollView?
+        private let body = DisplayScrollableRegionBodyView()
+        private(set) var itemID: String?
+        var onReaderScroll: ((DisplayScrollableRegionView) -> Void)?
         private var isSettingOffset = false
         private var gestureAxis: NSEvent.GestureAxis?
 
-        public override init(frame frameRect: NSRect) {
+        override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             drawsBackground = false
             borderType = .noBorder
@@ -78,7 +78,7 @@
         }
 
         func show(
-            itemID: String, offset: CGFloat, region: CanvasScrollableRegion, key: LayoutKey,
+            itemID: String, offset: CGFloat, region: DisplayScrollableRegion, key: LayoutKey,
             appearance: DisplayAppearance, scale: CGFloat, colorSpace: CGColorSpace, drawn: CGRect,
             visible: CGRect, frameDraws: FrameBandDraws? = nil
         ) {
@@ -104,7 +104,7 @@
             body.tiles.layer.showSelection(range, color: color)
         }
 
-        public var scrollX: CGFloat { contentView.bounds.origin.x }
+        var scrollX: CGFloat { contentView.bounds.origin.x }
 
         func resetForReuse() {
             itemID = nil
@@ -115,7 +115,7 @@
             reflectScrolledClipView(contentView)
         }
 
-        public override func scrollWheel(with event: NSEvent) {
+        override func scrollWheel(with event: NSEvent) {
             let dx = abs(event.scrollingDeltaX)
             let dy = abs(event.scrollingDeltaY)
             let isGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty

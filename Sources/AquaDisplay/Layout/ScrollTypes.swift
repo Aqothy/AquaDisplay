@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public struct CanvasViewport: Equatable, Sendable {
+public struct DisplayViewport: Equatable, Sendable {
     public var size: CGSize
     public var topInset: CGFloat
     public var bottomInset: CGFloat
@@ -16,8 +16,8 @@ public struct CanvasViewport: Equatable, Sendable {
 }
 
 @MainActor
-public protocol CanvasViewportHost: AnyObject {
-    var viewport: CanvasViewport? { get }
+public protocol DisplayViewportHost: AnyObject {
+    var viewport: DisplayViewport? { get }
     var viewportTop: CGFloat { get }
     var scale: CGFloat { get }
     var colorSpace: CGColorSpace { get }
@@ -33,8 +33,8 @@ public protocol CanvasViewportHost: AnyObject {
     func stopDeceleration()
 }
 
-extension CanvasViewportHost {
-    public var colorSpace: CGColorSpace { CanvasItemLayer.colorSpace }
+extension DisplayViewportHost {
+    public var colorSpace: CGColorSpace { DisplayRasterizer.defaultColorSpace }
     public func setNeedsSelectionDisplay() {}
     public func selectedTextWillChange() {}
     public func selectedTextDidChange() {}
@@ -107,7 +107,7 @@ public struct ReadingPlace: Equatable, Sendable {
     }
 }
 
-public struct CanvasSavedPlace: Equatable, Sendable {
+public struct DisplaySavedPlace: Equatable, Sendable {
     public let anchorID: String
     public let offsetIntoItem: CGFloat
     public let groupID: String
@@ -123,7 +123,7 @@ public struct CanvasSavedPlace: Equatable, Sendable {
     }
 }
 
-public struct CanvasMeasuredSizes: Equatable, Sendable {
+public struct DisplayMeasuredSizes: Equatable, Sendable {
     public let width: CGFloat
     public let themeVersion: Int
     public var itemHeights: [String: CGFloat]

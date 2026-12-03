@@ -6,7 +6,7 @@ import Testing
 @testable import AquaText
 
 @MainActor
-struct CanvasControllerTests {
+struct DisplayControllerTests {
     @Test func followStateTransitions() {
         var follow = FollowState()
         #expect(follow.isFollowing)
@@ -38,11 +38,11 @@ struct CanvasControllerTests {
     }
 
     @Test func bottomAnchoredChatFollowsEndAndPreservesReadingPlaceOnPrepend() {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "i\($0)", text: "Message \($0)") }
         controller.setItems(
             initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
@@ -69,7 +69,7 @@ struct CanvasControllerTests {
     }
 
     @Test func setItemsForgetsHeightsOfChangedAndRemovedEvictedItems() {
-        let controller = CanvasController(configuration: CanvasConfiguration(laysOutItems: false))
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setItems(["same", "changed", "removed"].map { TestTextItem(id: $0, text: $0) })
         controller.measuredItemHeights = ["same": 10, "changed": 20, "removed": 30]
         controller.setItems([
@@ -80,7 +80,7 @@ struct CanvasControllerTests {
     }
 
     @Test func setItemsFastPathsMatchFullReplacementSemantics() {
-        let controller = CanvasController(configuration: CanvasConfiguration(laysOutItems: false))
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         let initial = [
             TestTextItem(id: "a", text: "v1"),
             TestTextItem(id: "b", text: "v1"),
@@ -101,7 +101,7 @@ struct CanvasControllerTests {
         #expect(controller.preparedItems.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [0, 1])
 
-        // Same IDs/order, every row changes content.
+        // Same IDs/order, every item changes content.
         controller.measuredItemHeights = ["a": 10, "b": 25]
         controller.setItems([
             TestTextItem(id: "a", text: "v2"),
@@ -143,11 +143,11 @@ struct CanvasControllerTests {
     }
 
     @Test func topAnchoredFeedStartsAtTopAndNeverPinsToEnd() {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let items = (0..<15).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
         controller.setItems(
             items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
@@ -166,16 +166,16 @@ struct CanvasControllerTests {
     }
 
     @Test func savedPlaceAndMeasuredSizesRoundTrip() throws {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
-        let first = CanvasController(configuration: config)
-        let host1 = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let first = DisplayController(configuration: config)
+        let host1 = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let items = (0..<20).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
         let heights = Dictionary(uniqueKeysWithValues: items.map { ($0.id, CGFloat(50)) })
         first.setItems(items, measuredHeights: heights)
         first.attach(host1)
-        for (id, h) in heights { first.measuredItemHeights[id] = h }
+        first.recordMeasuredHeights(heights)
         host1.simulateReaderScroll(to: 275, controller: first)
 
         let saved = try #require(first.savedPlace())
@@ -184,8 +184,8 @@ struct CanvasControllerTests {
         #expect(saved.offsetIntoItem == 25)
         #expect(snapshot.itemHeights["r5"] == 50)
 
-        let second = CanvasController(configuration: config)
-        let host2 = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let second = DisplayController(configuration: config)
+        let host2 = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         second.restoreSavedPlace(saved)
         second.seedMeasuredSizes(snapshot)
         second.setItems(items)
@@ -195,17 +195,17 @@ struct CanvasControllerTests {
     }
 
     @Test func expandableItemExpandsAndRemapsSelection() async throws {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: true,
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 600, height: 400)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
         let pending = LazyPlaceholderItem(
             id: "msg1#pending", groupID: "msg1", selectionGroupID: "msg1",
             sourceText: "Alpha\nBeta", expandedParts: ["Alpha", "Beta"], estimated: 80)
         controller.setItems([pending])
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "msg1#pending", offset: 0),
                 focus: TextPosition(itemID: "msg1#pending", offset: 10)))
         #expect(controller.selectedText() == "Alpha\nBeta")
@@ -221,12 +221,12 @@ struct CanvasControllerTests {
     }
 
     @Test func selectionAcrossItemsAndGroupSelection() throws {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: true,
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 500, height: 400)))
-        let items: [any CanvasItem] = [
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let items: [any DisplayItem] = [
             TestTextItem(id: "a", text: "First message line one", selectionGroupID: "g1"),
             TestTextItem(id: "b", text: "First message line two", selectionGroupID: "g1"),
             TestTextItem(id: "c", text: "Second message", selectionGroupID: "g2"),
@@ -241,7 +241,7 @@ struct CanvasControllerTests {
                 == "First message line one\nFirst message line two\nSecond message")
 
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "a", offset: 0),
                 focus: TextPosition(itemID: "a", offset: 5)))
         controller.selectCurrentGroup()
@@ -253,17 +253,17 @@ struct CanvasControllerTests {
     }
 
     @Test func removingSelectedItemsClearsStaleSelectionAndResumesBackfill() {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 500, height: 400)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
         controller.setItems([
             TestTextItem(id: "a", text: "Hello"), TestTextItem(id: "b", text: "World"),
         ])
         controller.attach(host)
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "a", offset: 0),
                 focus: TextPosition(itemID: "a", offset: 5)))
         #expect(controller.shouldPauseBackfill)
@@ -274,11 +274,11 @@ struct CanvasControllerTests {
     }
 
     @Test func leadingEdgeProximityFiresOncePerEntry() {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 600, height: 300)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
         var leadingHits = 0
         controller.onNearLeadingEdge = { leadingHits += 1 }
         let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
@@ -298,11 +298,11 @@ struct CanvasControllerTests {
     }
 
     @Test func selectingTextStopsBottomFollowingUntilReaderReturnsToEnd() {
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: false,
             scrollBehavior: .centeredColumn(maxWidth: 760, anchorEdge: .bottom, pinsToEnd: true))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
         controller.setItems(
             initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
@@ -313,7 +313,7 @@ struct CanvasControllerTests {
 
         // Selecting text stops bottom following so streaming growth below does not move the viewport.
         controller.setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: "m18", offset: 0),
                 focus: TextPosition(itemID: "m18", offset: 7)))
         #expect(!controller.isFollowing)

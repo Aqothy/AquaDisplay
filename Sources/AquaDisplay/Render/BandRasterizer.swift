@@ -4,51 +4,53 @@ import Foundation
 import IOSurface
 import Synchronization
 
-// Immutable once drawn; Core Animation composites IOSurface directly without a commit-time copy.
-public struct BandBitmap: @unchecked Sendable {
-    public let surface: IOSurface
-    let colorSpaceName: String?
+public enum DisplayRasterizer {
+    public static let tileSize = CGSize(
+        width: DisplayItemLayer.bandWidth, height: DisplayItemLayer.bandHeight)
+    public static let defaultColorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-    public init(surface: IOSurface) {
-        self.surface = surface
-        self.colorSpaceName = nil
+    public static func tileFrames(in bounds: CGRect) -> [CGRect] {
+        DisplayItemLayer.bandFrames(in: bounds)
     }
 
-    init(surface: IOSurface, colorSpaceName: String?) {
+    public static func rasterize(
+        _ item: any DisplayPreparedItem,
+        rect: CGRect,
+        appearance: DisplayAppearance = .fallback,
+        scale: CGFloat = 2,
+        colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
+    ) -> IOSurface? {
+        BandRasterizer.bitmap(
+            BandRaster(
+                content: item, appearance: appearance, rect: rect, scale: scale,
+                colorSpace: colorSpace))?.surface
+    }
+}
+
+// Immutable once drawn; Core Animation composites IOSurface directly without a commit-time copy.
+struct BandBitmap: @unchecked Sendable {
+    let surface: IOSurface
+    let colorSpaceName: String?
+
+    init(surface: IOSurface, colorSpaceName: String? = nil) {
         self.surface = surface
         self.colorSpaceName = colorSpaceName
     }
 }
 
-public struct BandRaster: Sendable {
-    public let content: any CanvasPreparedItem
-    public let appearance: DisplayAppearance
-    public let drawsScrollableRegion: Bool
-    public let rect: CGRect
-    public let scale: CGFloat
-    public let colorSpace: CGColorSpace
-
-    public init(
-        content: any CanvasPreparedItem,
-        appearance: DisplayAppearance,
-        drawsScrollableRegion: Bool,
-        rect: CGRect,
-        scale: CGFloat,
-        colorSpace: CGColorSpace
-    ) {
-        self.content = content
-        self.appearance = appearance
-        self.drawsScrollableRegion = drawsScrollableRegion
-        self.rect = rect
-        self.scale = scale
-        self.colorSpace = colorSpace
-    }
+struct BandRaster: Sendable {
+    let content: any DisplayPreparedItem
+    let appearance: DisplayAppearance
+    let rect: CGRect
+    let scale: CGFloat
+    let colorSpace: CGColorSpace
 }
 
-public enum BandRasterizer {
+enum BandRasterizer {
     fileprivate static let pixelFormat: UInt32 = 0x4247_5241  // 'BGRA'
 
-    public static func bitmap(_ raster: BandRaster) -> BandBitmap? {
+    static func bitmap(_ raster: BandRaster) -> BandBitmap? {
         let width = Int((raster.rect.width * raster.scale).rounded(.up))
         let height = Int((raster.rect.height * raster.scale).rounded(.up))
         guard width > 0, height > 0,
@@ -77,8 +79,7 @@ public enum BandRasterizer {
         context.translateBy(x: -raster.rect.minX, y: -raster.rect.minY)
         raster.content.draw(
             in: context, clip: raster.rect,
-            displayContext: DisplayContext(appearance: raster.appearance),
-            drawsScrollableRegion: raster.drawsScrollableRegion)
+            displayContext: DisplayContext(appearance: raster.appearance))
         context.flush()
         return BandBitmap(surface: surface, colorSpaceName: acquired.colorSpaceName)
     }
@@ -87,7 +88,7 @@ public enum BandRasterizer {
         BandSurfacePool.shared.recycle(bitmaps)
     }
 
-    public static func drainSurfacePool() {
+    static func drainSurfacePool() {
         BandSurfacePool.shared.drain()
     }
 }
@@ -241,10 +242,10 @@ private final class BandSurfacePool: @unchecked Sendable {
 
 @MainActor
 final class FrameBandDraws {
-    private var bands: [(band: CanvasBandLayer, generation: Int)] = []
+    private var bands: [(band: DisplayBandLayer, generation: Int)] = []
     private var rasters: [BandRaster] = []
 
-    func add(_ band: CanvasBandLayer, _ raster: BandRaster) {
+    func add(_ band: DisplayBandLayer, _ raster: BandRaster) {
         bands.append((band, band.generation))
         rasters.append(raster)
     }

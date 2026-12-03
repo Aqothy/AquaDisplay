@@ -2,16 +2,16 @@ import CoreGraphics
 import Foundation
 import Synchronization
 
-public actor LayoutQueue {
-    public struct PrepareRequest: Sendable {
-        public let item: any CanvasItem
-        public let key: LayoutKey
-        public let context: DisplayContext
-        public let previous: (any CanvasPreparedItem)?
+actor LayoutQueue {
+    struct PrepareRequest: Sendable {
+        let item: any DisplayItem
+        let key: LayoutKey
+        let context: DisplayContext
+        let previous: (any DisplayPreparedItem)?
 
-        public init(
-            item: any CanvasItem, key: LayoutKey, context: DisplayContext,
-            previous: (any CanvasPreparedItem)? = nil
+        init(
+            item: any DisplayItem, key: LayoutKey, context: DisplayContext,
+            previous: (any DisplayPreparedItem)? = nil
         ) {
             self.item = item
             self.key = key
@@ -26,30 +26,30 @@ public actor LayoutQueue {
         }
     }
 
-    public enum Work: Sendable {
+    enum Work: Sendable {
         case prepare(PrepareRequest)
         case expandAndPrepare(
-            source: any ExpandableCanvasItem,
+            source: any ExpandableDisplayItem,
             sourceVersion: Int,
             width: CGFloat,
             context: DisplayContext)
     }
 
-    public enum Result: Sendable {
+    enum Result: Sendable {
         case prepared(PreparedEntry)
         case expanded(
-            source: any ExpandableCanvasItem,
+            source: any ExpandableDisplayItem,
             sourceVersion: Int,
-            items: [any CanvasItem],
+            items: [any DisplayItem],
             entries: [PreparedEntry])
     }
 
-    public struct Job: Sendable {
-        public let id: String
-        public let work: Work
-        public let priority: Int
+    struct Job: Sendable {
+        let id: String
+        let work: Work
+        let priority: Int
 
-        public init(id: String, work: Work, priority: Int) {
+        init(id: String, work: Work, priority: Int) {
             self.id = id
             self.work = work
             self.priority = priority
@@ -72,12 +72,12 @@ public actor LayoutQueue {
     private let concurrency: Int
     private let deliver: @Sendable (Result, Bool) -> Void
 
-    public init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
+    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
         self.concurrency = concurrency
         self.deliver = deliver
     }
 
-    public nonisolated func setBackfillPaused(_ paused: Bool) {
+    nonisolated func setBackfillPaused(_ paused: Bool) {
         backfillPausedBox.withLock { $0 = paused }
     }
 
@@ -92,7 +92,7 @@ public actor LayoutQueue {
         }
     }
 
-    public func submit(urgent jobs: [Job], generation: Int, replacingUrgent: Bool) {
+    func submit(urgent jobs: [Job], generation: Int, replacingUrgent: Bool) {
         if generation < latestUrgentGeneration { return }
         if generation > latestUrgentGeneration {
             latestUrgentGeneration = generation
@@ -108,16 +108,16 @@ public actor LayoutQueue {
         pump()
     }
 
-    public func setBackfill(_ jobs: [Job]) {
+    func setBackfill(_ jobs: [Job]) {
         backfillStack = jobs.sorted { $0.priority > $1.priority }
         pump()
     }
 
-    public func resumeBackfillIfNeeded() {
+    func resumeBackfillIfNeeded() {
         pump()
     }
 
-    public func cancelAll() {
+    func cancelAll() {
         latestUrgentGeneration &+= 1
         urgent.removeAll()
         backfillStack.removeAll()

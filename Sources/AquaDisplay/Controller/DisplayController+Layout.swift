@@ -8,7 +8,7 @@ func releaseOffMain(_ values: some Collection & Sendable) {
     Task.detached(priority: .utility) { withExtendedLifetime(values) {} }
 }
 
-extension CanvasController {
+extension DisplayController {
     public func currentKey(forItemAt index: Int) -> LayoutKey {
         LayoutKey(
             contentVersion: itemVersions[index], width: columnWidth,
@@ -16,6 +16,11 @@ extension CanvasController {
     }
 
     public func storePreparedItem(_ entry: PreparedEntry) {
+        insertPreparedItem(entry)
+        measuredItemHeights[entry.itemID] = entry.height
+    }
+
+    func insertPreparedItem(_ entry: PreparedEntry) {
         if let old = preparedItems.updateValue(entry, forKey: entry.itemID) {
             preparedBytes -= old.content.retainedBytes
         }
@@ -23,7 +28,7 @@ extension CanvasController {
     }
 
     @discardableResult
-    public func removePreparedItem(for itemID: String) -> PreparedEntry? {
+    func removePreparedItem(for itemID: String) -> PreparedEntry? {
         let old = preparedItems.removeValue(forKey: itemID)
         preparedBytes -= old?.content.retainedBytes ?? 0
         return old
@@ -87,7 +92,7 @@ extension CanvasController {
         preparedItems = [:]
         preparedBytes = 0
         for id in keptIDs {
-            if let entry = old[id] { storePreparedItem(entry) }
+            if let entry = old[id] { insertPreparedItem(entry) }
         }
         nextTrimBytes = Self.preparedByteBudget
         releaseOffMain(old)
@@ -103,6 +108,10 @@ extension CanvasController {
         return LayoutQueue.PrepareRequest(item: item, key: key, context: context, previous: prev)
     }
 
+    public func preparedEntry(forItemID id: String) -> PreparedEntry? {
+        preparedItems[id]
+    }
+
     public func preparedEntry(forItemAt index: Int) -> PreparedEntry? {
         preparedItems[items[index].id]
     }
@@ -114,8 +123,8 @@ extension CanvasController {
         else { return }
 
         let expandables = range.compactMap {
-            i -> (index: Int, source: any ExpandableCanvasItem, version: Int)? in
-            (items[i] as? any ExpandableCanvasItem).map { (i, $0, itemVersions[i]) }
+            i -> (index: Int, source: any ExpandableDisplayItem, version: Int)? in
+            (items[i] as? any ExpandableDisplayItem).map { (i, $0, itemVersions[i]) }
         }
         if !expandables.isEmpty {
             let ctx = context
@@ -139,7 +148,7 @@ extension CanvasController {
     private func prepareNow(_ range: ClosedRange<Int>) {
         let requests = range.compactMap { i -> LayoutQueue.PrepareRequest? in
             let item = items[i]
-            guard !(item is any ExpandableCanvasItem),
+            guard !(item is any ExpandableDisplayItem),
                 preparedItems[item.id]?.key != currentKey(forItemAt: i)
             else { return nil }
             return prepareRequest(forItemAt: i)
@@ -150,7 +159,6 @@ extension CanvasController {
         for entry in concurrentMap(requests, { $0.prepare() }) {
             storePreparedItem(entry)
             heights[entry.itemID] = entry.height
-            measuredItemHeights[entry.itemID] = entry.height
         }
         setHeights(heights)
         trimPreparedItems()
@@ -162,7 +170,7 @@ extension CanvasController {
         return minY > top + screen ? Int(minY - (top + screen)) : 0
     }
 
-    public func prefetch(_ indices: [Int]) {
+    func prefetch(_ indices: [Int]) {
         guard configuration.laysOutItems, columnWidth > 0 else { return }
         let (top, screen) = (viewportTop, screenHeight)
         let jobs = indices.compactMap {
@@ -256,7 +264,7 @@ extension CanvasController {
         if !deferredBackfillResults.isEmpty { drainInbox() }
     }
 
-    public func pauseBackfillBriefly(rebuildAfter: Bool) {
+    public func pauseBackfillBriefly(rebuildAfter: Bool = false) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         isBackfillTemporarilyPaused = true
         if rebuildAfter { needsBackfillRebuild = true }
@@ -291,7 +299,7 @@ extension CanvasController {
         if urgentJobs.isEmpty { checkWarm() }
     }
 
-    public func scheduleBackfill() {
+    func scheduleBackfill() {
         guard configuration.laysOutItems, columnWidth > 0, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport
         else { return }
@@ -300,7 +308,7 @@ extension CanvasController {
         for i in items.indices {
             let item = items[i]
             guard
-                item is any ExpandableCanvasItem
+                item is any ExpandableDisplayItem
                     || (preparedItems[item.id]?.key != currentKey(forItemAt: i)
                         && measuredItemHeights[item.id] == nil),
                 let j = job(
@@ -315,7 +323,7 @@ extension CanvasController {
 
     private func job(for index: Int, priority: Int) -> LayoutQueue.Job? {
         let item = items[index]
-        if let exp = item as? any ExpandableCanvasItem {
+        if let exp = item as? any ExpandableDisplayItem {
             return .init(
                 id: "expand|\(exp.id)",
                 work: .expandAndPrepare(
@@ -331,9 +339,9 @@ extension CanvasController {
     func drainInbox() { updating { drainResults() } }
 
     private struct ExpandedBatchItem {
-        let source: any ExpandableCanvasItem
+        let source: any ExpandableDisplayItem
         let sourceVersion: Int
-        let items: [any CanvasItem]
+        let items: [any DisplayItem]
         let entries: [PreparedEntry]?
         let isBackfill: Bool
     }
@@ -405,7 +413,7 @@ extension CanvasController {
                 {
                     discarded.append(entry)
                 } else {
-                    storePreparedItem(entry)
+                    insertPreparedItem(entry)
                 }
             }
         }
@@ -425,7 +433,7 @@ extension CanvasController {
     }
 
     // Where an expandable still shows the content a finished expansion was built from.
-    private func currentIndex(of source: any ExpandableCanvasItem, version: Int) -> Int? {
+    private func currentIndex(of source: any ExpandableDisplayItem, version: Int) -> Int? {
         guard let i = layout.index(for: source.id), itemVersions[i] == version,
             items[i].isContentEqual(to: source)
         else { return nil }
@@ -451,7 +459,7 @@ extension CanvasController {
 
         var discarded: [PreparedEntry] = []
         for run in runs.reversed() {
-            var replacement: [any CanvasItem] = []
+            var replacement: [any DisplayItem] = []
             var heights: [String: CGFloat] = [:]
             var prebuilt: [String: PreparedEntry] = [:]
             var projected = preparedBytes
@@ -478,7 +486,7 @@ extension CanvasController {
         releaseOffMain(discarded)
     }
 
-    public func isInitialScreenReady(_ viewport: CanvasViewport) -> Bool {
+    func isInitialScreenReady(_ viewport: DisplayViewport) -> Bool {
         guard configuration.laysOutItems else { return true }
         guard columnWidth > 0 else { return false }
         if openStarted.duration(to: .now) > .seconds(1) { return true }
@@ -486,26 +494,26 @@ extension CanvasController {
         return isPrepared(top: initialTargetTop(viewport).top, viewport)
     }
 
-    private func isPrepared(top: CGFloat, _ viewport: CanvasViewport) -> Bool {
+    private func isPrepared(top: CGFloat, _ viewport: DisplayViewport) -> Bool {
         layout.indices(overlapping: max(0, top - viewport.topInset), top + viewport.visibleHeight)
             .map(isPrepared) ?? true
     }
 
     private func isPrepared(_ range: ClosedRange<Int>) -> Bool {
         range.allSatisfy {
-            !(items[$0] is any ExpandableCanvasItem)
+            !(items[$0] is any ExpandableDisplayItem)
                 && preparedItems[items[$0].id]?.key == currentKey(forItemAt: $0)
         }
     }
 
-    func canvasDidShow() {
+    func displayDidShow() {
         onDidShow?()
         notifyEdgeProximityIfNeeded()
         scheduleBackfill()
         checkWarm()
     }
 
-    public func checkWarm() {
+    func checkWarm() {
         guard configuration.laysOutItems, !items.isEmpty, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport, isPrepared(top: viewportTop, viewport)
         else { return }

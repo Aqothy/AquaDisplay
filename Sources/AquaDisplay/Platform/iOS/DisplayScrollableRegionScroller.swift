@@ -1,15 +1,15 @@
 #if os(iOS)
     import UIKit
 
-    public final class CanvasWideBlockScroller: UIScrollView, UIScrollViewDelegate {
+    final class DisplayScrollableRegionScroller: UIScrollView, UIScrollViewDelegate {
         private let body = UIView()
         private let tiles = ScrollableRegionTiles()
-        public private(set) var itemID: String?
+        private(set) var itemID: String?
         var onHorizontalScroll: (() -> Void)?
-        var onReaderScroll: ((CanvasWideBlockScroller) -> Void)?
+        var onReaderScroll: ((DisplayScrollableRegionScroller) -> Void)?
         private var isSettingOffset = false
 
-        public override init(frame: CGRect) {
+        override init(frame: CGRect) {
             super.init(frame: frame)
             delegate = self
             alwaysBounceVertical = false
@@ -29,13 +29,13 @@
         }
 
         // Only the bottom 12 pt scroll-indicator strip takes touches so the body passes touches to
-        // CanvasTextInputView for UIKit text selection; horizontal drags arrive via panGestureRecognizer
-        // attached to CanvasTextInputView.
-        public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        // DisplayTextInputView for UIKit text selection; horizontal drags arrive via panGestureRecognizer
+        // attached to DisplayTextInputView.
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
             super.point(inside: point, with: event) && point.y >= bounds.maxY - 12
         }
 
-        public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer)
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer)
             -> Bool
         {
             if gestureRecognizer === panGestureRecognizer {
@@ -49,7 +49,7 @@
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
-        public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
             tiles.scrolled(to: visibleColumns)
             if !isSettingOffset {
                 onHorizontalScroll?()
@@ -66,7 +66,7 @@
         }
 
         func show(
-            itemID: String, offset: CGFloat, region: CanvasScrollableRegion, key: LayoutKey,
+            itemID: String, offset: CGFloat, region: DisplayScrollableRegion, key: LayoutKey,
             appearance: DisplayAppearance, scale: CGFloat, colorSpace: CGColorSpace, drawn: CGRect,
             visible: CGRect, frameDraws: FrameBandDraws? = nil
         ) {
@@ -103,7 +103,7 @@
                     height: visible.height))
         }
 
-        public var scrollX: CGFloat { contentOffset.x }
+        var scrollX: CGFloat { contentOffset.x }
 
         func resetForReuse() {
             itemID = nil

@@ -8,7 +8,7 @@ import Testing
 
 struct EngineFuzzTests {
     private static let scale: Int = {
-        max(1, Int(ProcessInfo.processInfo.environment["AQUACANVAS_FUZZ_SCALE"] ?? "") ?? 1)
+        max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
     }()
 
     @MainActor
@@ -81,11 +81,11 @@ struct EngineFuzzTests {
     @Test(arguments: 0..<2)
     func selectionOffsetsAndNavigationStayConsistent(seed: UInt64) {
         var rng = TestRNG(seed: 0x5E1E_C700 ^ seed)
-        let config = CanvasConfiguration(
+        let config = DisplayConfiguration(
             laysOutItems: true,
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = CanvasController(configuration: config)
-        let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 480, height: 400)))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 480, height: 400)))
         let samples = [
             "Hello world",
             "Emoji 👩🏽‍💻 and flags 🇨🇦",
@@ -93,7 +93,7 @@ struct EngineFuzzTests {
             "Multiple\nlines\nin one item",
             "café naïve résumé",
         ]
-        var items: [any CanvasItem] = []
+        var items: [any DisplayItem] = []
         for idx in 0..<12 {
             if idx.isMultiple(of: 4) {
                 items.append(
@@ -153,19 +153,18 @@ struct EngineFuzzTests {
         let item = TestTextItem(
             id: "f", text: String(repeating: "Band raster invariant line.\n", count: 160))
         let entry = PreparedEntry(
-            itemID: "f", key: key, content: item.prepare(width: 420, context: context, previous: nil))
-        let layer = CanvasItemLayer()
+            itemID: "f", key: key,
+            content: item.prepare(width: 420, context: context, previous: nil))
+        let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
-        layer.show(
-            itemID: "f", entry: entry, appearance: .testAppearance, drawsScrollableRegion: true,
-            scale: 2)
+        layer.show(itemID: "f", entry: entry, appearance: .testAppearance, scale: 2)
 
         for _ in 0..<(20 * Self.scale) {
             let maxY = max(1, Int(entry.height) - 300)
             let y = CGFloat(rng.int(in: 0..<maxY))
             let visible = CGRect(x: 0, y: y, width: 420, height: 300)
             layer.drawBands(in: visible, visible: visible)
-            let bands = (layer.sublayers ?? []).compactMap { $0 as? CanvasBandLayer }
+            let bands = (layer.sublayers ?? []).compactMap { $0 as? DisplayBandLayer }
             for band in bands where band.frame.intersects(visible) {
                 #expect(band.isCurrent)
                 #expect(band.contents != nil)

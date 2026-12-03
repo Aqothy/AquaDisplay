@@ -1,24 +1,24 @@
 import QuartzCore
 
 @MainActor
-public protocol CanvasItemMounterDelegate: AnyObject {
+protocol DisplayItemMounterDelegate: AnyObject {
     func showScrollableRegion(
-        itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint,
+        itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
         drawn: CGRect,
         visible: CGRect)
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
-    func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint)
-    func removeAccessories(itemID: String)
+    func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint)
+    func removeOverlays(itemID: String)
 }
 
 @MainActor
-public final class CanvasItemMounter {
-    public let container: CALayer
-    public weak var delegate: (any CanvasItemMounterDelegate)?
-    private var mounted: [String: CanvasItemLayer] = [:]
+final class DisplayItemMounter {
+    let container: CALayer
+    weak var delegate: (any DisplayItemMounterDelegate)?
+    private var mounted: [String: DisplayItemLayer] = [:]
     private var hasSelection = false
-    private var pool: [CanvasItemLayer] = []
+    private var pool: [DisplayItemLayer] = []
     private var stamp = 0
     private var isStale = true
     private var placedTop: CGFloat = 0
@@ -27,27 +27,27 @@ public final class CanvasItemMounter {
     private var placedWidth: CGFloat = 0
     private var readySpan: ClosedRange<CGFloat>?
     private var preparedRect: CGRect = .null
-    public var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
-    public var drawsSelection = true
-    public var tracksPlacementMetrics = false
-    public private(set) var placementMetrics = CanvasPlacementMetrics()
+    var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
+    var drawsSelection = true
+    var tracksPlacementMetrics = false
+    private(set) var placementMetrics = DisplayPlacementMetrics()
     // Shared parallel visible-band draw batch active during `place(...)` so scrollable regions
-    // (code blocks, tables) join the same concurrentPerform pass as regular item bands.
+    // join the same concurrentPerform pass as regular item bands.
     var activeFrameDraws: FrameBandDraws?
 
-    public init(container: CALayer) {
+    init(container: CALayer) {
         self.container = container
     }
 
-    public func invalidate() {
+    func invalidate() {
         isStale = true
     }
 
-    public func prepare(_ rect: CGRect) {
+    func prepare(_ rect: CGRect) {
         preparedRect = rect
     }
 
-    public func releaseOffscreen(keeping visible: CGRect) {
+    func releaseOffscreen(keeping visible: CGRect) {
         for (id, layer) in mounted {
             if !layer.placedFrame.intersects(visible) {
                 unmount(id, layer)
@@ -61,7 +61,7 @@ public final class CanvasItemMounter {
         isStale = true
     }
 
-    public func needsPlacement(visible: CGRect) -> Bool {
+    func needsPlacement(visible: CGRect) -> Bool {
         if isStale || visible.width != placedWidth { return true }
         guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY)
         else { return true }
@@ -75,12 +75,12 @@ public final class CanvasItemMounter {
         return false
     }
 
-    public func place(
-        _ controller: CanvasController, visible: CGRect, documentWidth: CGFloat,
+    func place(
+        _ controller: DisplayController, visible: CGRect, documentWidth: CGFloat,
         appearance: DisplayAppearance,
         scale: CGFloat, colorSpace: CGColorSpace? = nil, showsContent: Bool
     ) {
-        let space = colorSpace ?? CanvasItemLayer.colorSpace
+        let space = colorSpace ?? DisplayRasterizer.defaultColorSpace
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
         let geometry = controller.layout
@@ -167,14 +167,13 @@ public final class CanvasItemMounter {
                         layer.placedFrame.origin.y = frame.minY
                         layer.frame = layer.placedFrame
                         let origin = layer.placedFrame.origin
-                        if layer.hasAccessories,
+                        if layer.hasOverlays,
                             let entry = controller.preparedItems[id],
-                            let accessoryItem = entry.content as? any AccessoryPreparedItem
+                            let overlayItem = entry.content as? any OverlayPreparedItem
                         {
-                            layer.accessoriesOrigin = origin
-                            delegate?.showAccessories(
-                                itemID: id, accessories: accessoryItem.accessories(), origin: origin
-                            )
+                            layer.overlaysOrigin = origin
+                            delegate?.showOverlays(
+                                itemID: id, slots: overlayItem.overlaySlots(), origin: origin)
                         }
                         if layer.hasScrollableRegion,
                             let entry = controller.preparedItems[id],
@@ -194,7 +193,7 @@ public final class CanvasItemMounter {
         }
     }
 
-    public func showSelection(_ controller: CanvasController) {
+    func showSelection(_ controller: DisplayController) {
         guard drawsSelection, hasSelection || controller.selection != nil else { return }
         hasSelection = controller.selection != nil
         let geometry = controller.layout
@@ -212,19 +211,19 @@ public final class CanvasItemMounter {
     }
 
     private func mount(
-        _ item: any CanvasItem, index: Int, frame: CGRect, entry: PreparedEntry,
-        controller: CanvasController,
+        _ item: any DisplayItem, index: Int, frame: CGRect, entry: PreparedEntry,
+        controller: DisplayController,
         documentWidth: CGFloat, visible: CGRect, drawn: CGRect, appearance: DisplayAppearance,
         scale: CGFloat,
         colorSpace: CGColorSpace, showsContent: Bool, frameDraws: FrameBandDraws
     ) {
         let width = entry.key.width
         let x = max(0, ((documentWidth - width) / 2).rounded(.down))
-        let layer: CanvasItemLayer
+        let layer: DisplayItemLayer
         if let existing = mounted[item.id] {
             layer = existing
         } else {
-            layer = pool.popLast() ?? CanvasItemLayer()
+            layer = pool.popLast() ?? DisplayItemLayer()
             container.addSublayer(layer)
             mounted[item.id] = layer
         }
@@ -237,9 +236,7 @@ public final class CanvasItemMounter {
         let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
         layer.show(
             itemID: item.id, entry: entry, appearance: appearance,
-            drawsScrollableRegion: region == nil,
-            scale: scale,
-            colorSpace: colorSpace)
+            scale: scale, colorSpace: colorSpace)
         layer.showSelection(
             hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
         let local = drawn.offsetBy(dx: -x, dy: -frame.minY)
@@ -247,16 +244,16 @@ public final class CanvasItemMounter {
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
         layer.releaseBands(outside: local.insetBy(dx: 0, dy: -visible.height))
         let origin = CGPoint(x: x, y: frame.minY)
-        if layer.accessoriesKey != entry.key || layer.accessoriesOrigin != origin {
-            layer.accessoriesKey = entry.key
-            layer.accessoriesOrigin = origin
-            let accessories = (entry.content as? any AccessoryPreparedItem)?.accessories() ?? []
-            if !accessories.isEmpty {
-                layer.hasAccessories = true
-                delegate?.showAccessories(itemID: item.id, accessories: accessories, origin: origin)
-            } else if layer.hasAccessories {
-                layer.hasAccessories = false
-                delegate?.removeAccessories(itemID: item.id)
+        if layer.overlaysKey != entry.key || layer.overlaysOrigin != origin {
+            layer.overlaysKey = entry.key
+            layer.overlaysOrigin = origin
+            let slots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
+            if !slots.isEmpty {
+                layer.hasOverlays = true
+                delegate?.showOverlays(itemID: item.id, slots: slots, origin: origin)
+            } else if layer.hasOverlays {
+                layer.hasOverlays = false
+                delegate?.removeOverlays(itemID: item.id)
             }
         }
         if let region {
@@ -274,10 +271,10 @@ public final class CanvasItemMounter {
         }
     }
 
-    private func unmount(_ id: String, _ layer: CanvasItemLayer) {
+    private func unmount(_ id: String, _ layer: DisplayItemLayer) {
         mounted[id] = nil
         if layer.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
-        if layer.hasAccessories { delegate?.removeAccessories(itemID: id) }
+        if layer.hasOverlays { delegate?.removeOverlays(itemID: id) }
         layer.removeFromSuperlayer()
         layer.resetForReuse()
         if pool.count < 48 { pool.append(layer) }

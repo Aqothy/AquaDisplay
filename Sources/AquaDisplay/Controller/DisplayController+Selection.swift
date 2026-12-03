@@ -2,8 +2,8 @@ import AquaText
 import CoreGraphics
 import Foundation
 
-extension CanvasController {
-    public func setSelection(_ newSelection: CanvasSelection?) {
+extension DisplayController {
+    public func setSelection(_ newSelection: DisplaySelection?) {
         guard newSelection != selection else { return }
         let had = selection != nil
         selection = newSelection
@@ -128,7 +128,7 @@ extension CanvasController {
         return from..<to
     }
 
-    public func selectionContext() -> CanvasSelectionContext? {
+    public func selectionContext() -> DisplaySelectionContext? {
         guard let selection, let ends = orderedSelection() else { return nil }
         let text = selectedText()
         guard !text.isEmpty else { return nil }
@@ -145,7 +145,7 @@ extension CanvasController {
                 selGroups.append(sg)
             }
         }
-        return CanvasSelectionContext(
+        return DisplaySelectionContext(
             selectedText: text, selection: selection, itemIDs: itemIDs, groupIDs: groupIDs,
             selectionGroupIDs: selGroups)
     }
@@ -162,10 +162,10 @@ extension CanvasController {
         guard let first = layout.index(for: start.itemID), let last = layout.index(for: end.itemID),
             first <= last
         else { return "" }
-        // Parallelize unexpanded item rendering (e.g. select-all over a large chat before backfill finishes).
-        let expandables: [(index: Int, item: any ExpandableCanvasItem)] = (first...last).compactMap
+        // Parallelize unexpanded item rendering (e.g. select-all over a large document before backfill finishes).
+        let expandables: [(index: Int, item: any ExpandableDisplayItem)] = (first...last).compactMap
         { i in
-            guard layout.isSelectable(at: i), let exp = items[i] as? any ExpandableCanvasItem else {
+            guard layout.isSelectable(at: i), let exp = items[i] as? any ExpandableDisplayItem else {
                 return nil
             }
             return (i, exp)
@@ -190,7 +190,7 @@ extension CanvasController {
             let itemText: String
             if let rendered = preRendered[i] {
                 (isExpandedRendered, itemText) = (true, rendered)
-            } else if expandables.count < 4, let exp = item as? any ExpandableCanvasItem,
+            } else if expandables.count < 4, let exp = item as? any ExpandableDisplayItem,
                 let rendered = exp.renderedSelectableText(context: context)
             {
                 (isExpandedRendered, itemText) = (true, rendered)
@@ -211,7 +211,7 @@ extension CanvasController {
                 if i == last {
                     if isExpandedRendered {
                         end.offset
-                            >= ((item as? any SelectableCanvasItem)?.selectableUTF16Length(
+                            >= ((item as? any SelectableDisplayItem)?.selectableUTF16Length(
                                 context: context) ?? count) ? count : min(end.offset, count)
                     } else {
                         min(end.offset, count)
@@ -534,17 +534,17 @@ extension CanvasController {
             let len = selectableLength(ofItemAt: last)
         else { return selectAll() }
         setSelection(
-            CanvasSelection(
+            DisplaySelection(
                 anchor: TextPosition(itemID: layout.id(at: first), offset: 0),
                 focus: TextPosition(itemID: layout.id(at: last), offset: len)))
     }
 
     public func selectAll() {
         guard let first = firstTextPosition, let last = lastTextPosition else { return }
-        setSelection(CanvasSelection(anchor: first, focus: last))
+        setSelection(DisplaySelection(anchor: first, focus: last))
     }
 
-    public func wordRange(around position: TextPosition) -> CanvasSelection? {
+    public func wordRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { string, offset in
             var found: NSRange?
             let para = string.paragraphRange(for: NSRange(location: offset, length: 0))
@@ -560,38 +560,38 @@ extension CanvasController {
         }
     }
 
-    public func characterRange(around position: TextPosition) -> CanvasSelection? {
+    public func characterRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { TextLayoutEngine.clusterRange(in: $0, at: $1) }
     }
 
-    public func paragraphRange(around position: TextPosition) -> CanvasSelection? {
+    public func paragraphRange(around position: TextPosition) -> DisplaySelection? {
         guard let i = layout.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
         let ns = text as NSString
         var r = ns.paragraphRange(
             for: NSRange(location: min(position.offset, ns.length), length: 0))
         while r.length > 0, ns.character(at: NSMaxRange(r) - 1) == 0x0A { r.length -= 1 }
-        return CanvasSelection(
+        return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: r.location),
             focus: .init(itemID: position.itemID, offset: NSMaxRange(r)))
     }
 
     private func rangeAround(_ position: TextPosition, range: (NSString, Int) -> NSRange)
-        -> CanvasSelection?
+        -> DisplaySelection?
     {
         guard let i = layout.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
         let ns = text as NSString
-        guard ns.length > 0 else { return CanvasSelection(caret: position) }
+        guard ns.length > 0 else { return DisplaySelection(caret: position) }
         let r = range(ns, min(position.offset, ns.length - 1))
-        return CanvasSelection(
+        return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: r.location),
             focus: .init(itemID: position.itemID, offset: NSMaxRange(r)))
     }
 
     public func selectableText(ofItemAt index: Int) -> String? {
         let item = items[index]
-        guard let s = item as? any SelectableCanvasItem, s.isSelectable else { return nil }
+        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
         if let e = preparedItems[item.id], e.key.contentVersion == itemVersions[index],
             let ps = e.content as? any SelectablePreparedItem
         {
@@ -602,7 +602,7 @@ extension CanvasController {
 
     public func selectableLength(ofItemAt index: Int) -> Int? {
         let item = items[index]
-        guard let s = item as? any SelectableCanvasItem, s.isSelectable else { return nil }
+        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
         if let e = preparedItems[item.id], e.key.contentVersion == itemVersions[index],
             let ps = e.content as? any SelectablePreparedItem
         {
@@ -616,7 +616,7 @@ extension CanvasController {
         public let index: Int
         public let frame: CGRect
         public let label: String
-        public let role: CanvasAccessibilityDescriptor.Role
+        public let role: DisplayAccessibilityDescriptor.Role
     }
 
     public func accessibleItems(minY: CGFloat, maxY: CGFloat, columnX: CGFloat) -> [AccessibleItem]
@@ -626,7 +626,7 @@ extension CanvasController {
             let item = items[i]
             let (top, h) = layout.span(at: i)
             let frame = CGRect(x: columnX, y: top, width: columnWidth, height: h)
-            if let d = (item as? any AccessibleCanvasItem)?.accessibilityDescriptor(
+            if let d = (item as? any AccessibleDisplayItem)?.accessibilityDescriptor(
                 context: context)
             {
                 return AccessibleItem(

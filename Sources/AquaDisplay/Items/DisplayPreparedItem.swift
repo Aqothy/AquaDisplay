@@ -2,32 +2,27 @@ public import AquaText
 import CoreGraphics
 import Foundation
 
-public protocol CanvasPreparedItem: Sendable {
+public protocol DisplayPreparedItem: Sendable {
     var height: CGFloat { get }
-    var backgroundShape: CanvasBackgroundShape? { get }
+    var backgroundShape: DisplayBackgroundShape? { get }
     var visualRevision: Int { get }
     var retainedBytes: Int { get }
-    func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat)
-        -> CGRect
-    func draw(
-        in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-        drawsScrollableRegion: Bool)
-    func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat
+    func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect
+    func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext)
+    func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat
 }
 
-extension CanvasPreparedItem {
-    public var backgroundShape: CanvasBackgroundShape? { nil }
+extension DisplayPreparedItem {
+    public var backgroundShape: DisplayBackgroundShape? { nil }
     public var visualRevision: Int { 0 }
     public var retainedBytes: Int { 0 }
 
-    public func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat)
-        -> CGRect
-    {
+    public func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
         let rect = CGRect(x: 0, y: 0, width: max(0, itemWidth), height: max(0, itemHeight))
         return rect.isEmpty ? .zero : rect
     }
 
-    public func unchangedHeight(from previous: any CanvasPreparedItem) -> CGFloat { 0 }
+    public func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { 0 }
 
     public static func clampPaintedBounds(_ rect: CGRect, itemWidth: CGFloat, itemHeight: CGFloat)
         -> CGRect
@@ -36,10 +31,10 @@ extension CanvasPreparedItem {
         guard !itemRect.isEmpty else { return .zero }
         var clipped = rect.integral.intersection(itemRect)
         guard !clipped.isNull, !clipped.isEmpty else { return .zero }
-        if clipped.maxX > CanvasItemLayer.bandWidth {
+        if clipped.maxX > DisplayItemLayer.bandWidth {
             clipped = CGRect(x: 0, y: clipped.minY, width: clipped.maxX, height: clipped.height)
         }
-        if clipped.maxY > CanvasItemLayer.bandHeight {
+        if clipped.maxY > DisplayItemLayer.bandHeight {
             clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
         }
         return clipped
@@ -68,7 +63,7 @@ extension CanvasPreparedItem {
     }
 }
 
-public protocol SelectablePreparedItem: CanvasPreparedItem {
+public protocol SelectablePreparedItem: DisplayPreparedItem {
     var textSegments: [TextSegment] { get }
     var selectableString: String { get }
     var selectableLength: Int { get }
@@ -176,29 +171,24 @@ extension SelectablePreparedItem {
     }
 }
 
-public protocol ScrollableRegionPreparedItem: CanvasPreparedItem {
-    var scrollableRegion: CanvasScrollableRegion? { get }
+public protocol ScrollableRegionPreparedItem: DisplayPreparedItem {
+    var scrollableRegion: DisplayScrollableRegion? { get }
 }
 
-public protocol AccessoryPreparedItem: CanvasPreparedItem {
-    func accessories() -> [CanvasAccessory]
+public protocol OverlayPreparedItem: DisplayPreparedItem {
+    func overlaySlots() -> [DisplayOverlaySlot]
 }
 
-public struct EmptyPreparedItem: CanvasPreparedItem {
+public struct EmptyPreparedItem: DisplayPreparedItem {
     public let height: CGFloat
 
     public init(height: CGFloat = 1) {
         self.height = max(1, height)
     }
 
-    public func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat)
-        -> CGRect
-    {
+    public func paintedBounds(itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
         .zero
     }
 
-    public func draw(
-        in context: CGContext, clip: CGRect, displayContext: DisplayContext,
-        drawsScrollableRegion: Bool
-    ) {}
+    public func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
 }

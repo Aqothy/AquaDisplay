@@ -1,10 +1,10 @@
 import QuartzCore
 
-// The bands of a sideways-scrolling region (wide code, tables) on both platforms: drawn one band width beyond
+// The bands of a horizontally scrolling region on both platforms: drawn one band width beyond
 // the visible columns and redrawn only after a quarter band of horizontal scrolling.
 @MainActor
 final class ScrollableRegionTiles {
-    let layer = CanvasItemLayer()
+    let layer = DisplayItemLayer()
     private var drawnY: CGRect = .null
     private var visibleY: CGRect = .null
     private var contentWidth: CGFloat = 0
@@ -12,7 +12,7 @@ final class ScrollableRegionTiles {
     private var drawnSpan: ClosedRange<CGFloat>?
 
     func show(
-        itemID: String, region: CanvasScrollableRegion, key: LayoutKey,
+        itemID: String, region: DisplayScrollableRegion, key: LayoutKey,
         appearance: DisplayAppearance,
         scale: CGFloat,
         colorSpace: CGColorSpace, drawn: CGRect, visible: CGRect, columns: ClosedRange<CGFloat>,
@@ -22,8 +22,7 @@ final class ScrollableRegionTiles {
         if layer.frame != frame { layer.frame = frame }
         layer.show(
             itemID: itemID, entry: PreparedEntry(itemID: itemID, key: key, content: region.content),
-            appearance: appearance,
-            drawsScrollableRegion: true, scale: scale, colorSpace: colorSpace)
+            appearance: appearance, scale: scale, colorSpace: colorSpace)
         drawnY = drawn
         visibleY = visible
         contentWidth = region.contentWidth
@@ -34,7 +33,7 @@ final class ScrollableRegionTiles {
         guard contentWidth > 0, !drawnY.isNull else { return }
         if let span = drawnSpan, columns.lowerBound >= span.lowerBound,
             columns.upperBound <= span.upperBound,
-            abs(columns.lowerBound - drawnX) <= CanvasItemLayer.bandWidth / 4
+            abs(columns.lowerBound - drawnX) <= DisplayItemLayer.bandWidth / 4
         {
             return
         }
@@ -57,8 +56,8 @@ final class ScrollableRegionTiles {
     }
 
     private func draw(columns: ClosedRange<CGFloat>, frameDraws: FrameBandDraws?) {
-        let minX = max(0, columns.lowerBound - CanvasItemLayer.bandWidth)
-        let maxX = min(contentWidth, columns.upperBound + CanvasItemLayer.bandWidth)
+        let minX = max(0, columns.lowerBound - DisplayItemLayer.bandWidth)
+        let maxX = min(contentWidth, columns.upperBound + DisplayItemLayer.bandWidth)
         drawnX = columns.lowerBound
         drawnSpan = minX...maxX
         let rect = CGRect(
@@ -72,6 +71,6 @@ final class ScrollableRegionTiles {
                 height: visibleY.height)
         layer.drawBands(in: rect, visible: visible, frameDraws: frameDraws)
         let marginY = visibleY.isNull ? 512 : max(512, visibleY.height)
-        layer.releaseBands(outside: rect.insetBy(dx: -CanvasItemLayer.bandWidth, dy: -marginY))
+        layer.releaseBands(outside: rect.insetBy(dx: -DisplayItemLayer.bandWidth, dy: -marginY))
     }
 }

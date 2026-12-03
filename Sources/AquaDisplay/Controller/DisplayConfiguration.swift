@@ -23,9 +23,9 @@ public struct PreparedEntry: Sendable {
     public let itemID: String
     public let key: LayoutKey
     public let height: CGFloat
-    public let content: any CanvasPreparedItem
+    public let content: any DisplayPreparedItem
 
-    public init(itemID: String, key: LayoutKey, content: any CanvasPreparedItem) {
+    public init(itemID: String, key: LayoutKey, content: any DisplayPreparedItem) {
         self.itemID = itemID
         self.key = key
         self.height = content.height
@@ -33,7 +33,7 @@ public struct PreparedEntry: Sendable {
     }
 }
 
-public struct CanvasConfiguration: Sendable {
+public struct DisplayConfiguration: Sendable {
     public var laysOutItems: Bool
     public var concurrency: Int
     public var scrollBehavior: ScrollBehavior
@@ -49,7 +49,7 @@ public struct CanvasConfiguration: Sendable {
     }
 }
 
-public struct CanvasPlacementMetrics: Sendable {
+public struct DisplayPlacementMetrics: Sendable {
     public var staleVisibleItems = 0
     public var visibleWidthLag: CGFloat = 0
     public var misplacedItems = 0
@@ -58,7 +58,7 @@ public struct CanvasPlacementMetrics: Sendable {
 }
 
 @MainActor
-public enum CanvasMotion {
+public enum DisplayMotion {
     public static var isReduced: Bool {
         #if os(macOS)
             NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

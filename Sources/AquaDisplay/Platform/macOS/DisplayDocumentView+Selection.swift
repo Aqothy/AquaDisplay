@@ -14,34 +14,7 @@
         }
     }
 
-    @MainActor
-    extension NSMenu {
-        convenience init(_ menu: CanvasMenu) {
-            self.init()
-            for item in menu.items { addItem(Self.item(item)) }
-        }
-
-        private static func item(_ item: CanvasMenu.Item) -> NSMenuItem {
-            let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
-            if let image = item.systemImage {
-                menuItem.image = NSImage(systemSymbolName: image, accessibilityDescription: nil)
-            }
-            if let handler = item.action {
-                let action = MenuActionTarget(handler)
-                menuItem.target = action
-                menuItem.action = #selector(MenuActionTarget.run(_:))
-                menuItem.representedObject = action
-            }
-            if !item.children.isEmpty {
-                let submenu = NSMenu()
-                for child in item.children { submenu.addItem(Self.item(child)) }
-                menuItem.submenu = submenu
-            }
-            return menuItem
-        }
-    }
-
-    extension CanvasDocumentView {
+    extension DisplayDocumentView {
         private enum Granularity {
             case character, word, paragraph
         }
@@ -89,7 +62,7 @@
                 case 3...: .paragraph
                 default: .character
                 }
-            var anchor = CanvasSelection(caret: position)
+            var anchor = DisplaySelection(caret: position)
             if granularity == .word, let word = controller.wordRange(around: position) {
                 anchor = word
             }
@@ -99,7 +72,7 @@
                 anchor = paragraph
             }
             if event.modifierFlags.contains(.shift), let current = controller.selection {
-                anchor = CanvasSelection(caret: current.anchor)
+                anchor = DisplaySelection(caret: current.anchor)
                 extend(anchor, granularity: granularity, to: point)
             } else if granularity != .character {
                 controller.setSelection(anchor)
@@ -108,7 +81,7 @@
         }
 
         private func trackMouse(
-            from down: NSEvent, anchor: CanvasSelection, granularity: Granularity
+            from down: NSEvent, anchor: DisplaySelection, granularity: Granularity
         ) {
             guard let window else { return }
             var last = down
@@ -140,7 +113,7 @@
                         controller.setSelection(nil)
                         let point = convert(event.locationInWindow, from: nil)
                         if let url = controller.link(
-                            atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+                            atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
                         {
                             NSWorkspace.shared.open(url)
                         }
@@ -150,12 +123,12 @@
             }
         }
 
-        private func extend(_ anchor: CanvasSelection, granularity: Granularity, to point: CGPoint)
+        private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint)
         {
             guard let position = textPosition(at: point) else { return }
             var focus = position
             var fixed = anchor.anchor
-            let unit: CanvasSelection? =
+            let unit: DisplaySelection? =
                 switch granularity {
                 case .character: nil
                 case .word: controller.wordRange(around: position)
@@ -174,7 +147,7 @@
                     focus = unit.focus
                 }
             }
-            let selection = CanvasSelection(anchor: fixed, focus: focus)
+            let selection = DisplaySelection(anchor: fixed, focus: focus)
             controller.setSelection(
                 selection.isEmpty && granularity == .character ? nil : selection)
         }
@@ -182,9 +155,9 @@
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
             let linkURL = controller.link(
-                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
             let hit = controller.strictTextPosition(
-                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
             if let hit, !isSelected(hit), !isPointNearSelection(point) {
                 controller.setSelection(controller.wordRange(around: hit))
             }
@@ -250,7 +223,7 @@
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             if let hit = controller.strictTextPosition(
-                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+                atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
             {
                 if !isSelected(hit), !isPointNearSelection(point),
                     let word = controller.wordRange(around: hit)
@@ -260,7 +233,7 @@
                     let anchor =
                         controller.selectionRects(
                             from: word.anchor, to: word.focus, columnX: columnX,
-                            scrollX: wideScrollX
+                            scrollX: regionScrollX
                         )
                         .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
                     showDefinition(for: NSAttributedString(string: text), at: anchor)
@@ -377,7 +350,7 @@
                     NSCursor.arrow.set()
                     return
                 }
-                local.x += wideBlocks[item.id]?.scrollX ?? 0
+                local.x += scrollableRegions[item.id]?.scrollX ?? 0
             }
             if selectable.link(at: local) != nil {
                 NSCursor.pointingHand.set()
@@ -429,12 +402,12 @@
             max(0, ((bounds.width - controller.columnWidth) / 2).rounded(.down))
         }
 
-        private func wideScrollX(_ itemID: String) -> CGFloat {
-            wideBlocks[itemID]?.scrollX ?? 0
+        private func regionScrollX(_ itemID: String) -> CGFloat {
+            scrollableRegions[itemID]?.scrollX ?? 0
         }
 
         private func textPosition(at point: CGPoint) -> TextPosition? {
-            controller.textPosition(atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+            controller.textPosition(atDocumentPoint: point, columnX: columnX, scrollX: regionScrollX)
         }
 
         private func isSelected(_ position: TextPosition) -> Bool {
@@ -450,7 +423,7 @@
         }
 
         private func currentSelectionRects() -> [CGRect] {
-            controller.currentSelectionRects(columnX: columnX, scrollX: wideScrollX)
+            controller.currentSelectionRects(columnX: columnX, scrollX: regionScrollX)
         }
     }
 
@@ -471,13 +444,13 @@
         }
     }
 
-    extension CanvasDocumentView: @MainActor NSViewContentSelectionInfo {
+    extension DisplayDocumentView: @MainActor NSViewContentSelectionInfo {
         public var selectionAnchorRect: NSRect {
             currentSelectionRects().first ?? .null
         }
     }
 
-    extension CanvasDocumentView: @MainActor NSServicesMenuRequestor {
+    extension DisplayDocumentView: @MainActor NSServicesMenuRequestor {
         public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType])
             -> Bool
         {
@@ -491,7 +464,7 @@
         }
     }
 
-    extension CanvasDocumentView: NSMenuItemValidation {
+    extension DisplayDocumentView: NSMenuItemValidation {
         public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
             switch menuItem.action {
             case #selector(copy(_:)), #selector(lookUp(_:)):
