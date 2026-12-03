@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+
 @testable import AquaCanvas
 
 struct TestRNG {
@@ -64,7 +65,8 @@ final class FakeCanvasHost: CanvasViewportHost {
     }
 
     func setViewportTop(_ top: CGFloat) {
-        let maxTop = viewport.map { max(0, documentHeight - $0.visibleHeight) } ?? max(0, documentHeight)
+        let maxTop =
+            viewport.map { max(0, documentHeight - $0.visibleHeight) } ?? max(0, documentHeight)
         viewportTop = min(max(0, top), maxTop)
     }
 
@@ -124,21 +126,26 @@ struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
     func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat {
         let font = style.font(.body)
         let lineHeight = font.lineHeight + style.lineSpacing
-        let charsPerLine = max(1, Int((max(1, width) / max(6, font.pointSize * 0.52)).rounded(.down)))
+        let charsPerLine = max(
+            1, Int((max(1, width) / max(6, font.pointSize * 0.52)).rounded(.down)))
         let lines = max(1, (text.count + charsPerLine - 1) / charsPerLine)
         return max(1, ceil(CGFloat(lines) * lineHeight + 12))
     }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
+    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
         let available = max(1, width)
         var styled = StyledText()
         styled.append(text, font: style.font(.body), style: TextRunStyle())
         let options = TextLayoutEngine.Options(lineSpacing: style.lineSpacing)
         let layout = TextLayoutEngine.layout(
-            styled, width: available, options: options, previous: (previous as? Prepared)?.layout.prepared)
+            styled, width: available, options: options,
+            previous: (previous as? Prepared)?.layout.prepared)
         let origin = CGPoint(x: 0, y: 6)
         return Prepared(
-            layout: layout, origin: origin, height: max(1, ceil(12 + layout.size.height)), isSelectable: isSelectable)
+            layout: layout, origin: origin, height: max(1, ceil(12 + layout.size.height)),
+            isSelectable: isSelectable)
     }
 
     struct Prepared: SelectablePreparedItem {
@@ -151,11 +158,15 @@ struct TestTextItem: SelectableCanvasItem, AccessibleCanvasItem, Equatable {
             isSelectable ? [TextSegment(layout: layout, origin: origin, start: 0)] : []
         }
 
-        func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat) -> CGRect {
+        func paintedBounds(drawsScrollableRegion: Bool, itemWidth: CGFloat, itemHeight: CGFloat)
+            -> CGRect
+        {
             Self.tightTextBounds(layout, at: origin, itemWidth: itemWidth, itemHeight: itemHeight)
         }
 
-        func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+        func draw(
+            in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool
+        ) {
             TextRenderer.draw(layout, at: origin, clip: clip, palette: palette, in: context)
         }
 
@@ -192,19 +203,25 @@ struct LazyPlaceholderItem: ExpandableCanvasItem, SelectableCanvasItem, Equatabl
 
     func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat { estimated }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
+    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
         EmptyPreparedItem(height: estimated)
     }
 
     func expand(style: TextStyle) -> [any CanvasItem] {
         expandedParts.enumerated().map { idx, part in
-            TestTextItem(id: "\(groupID)#\(idx)", text: part, groupID: groupID, selectionGroupID: selectionGroupID)
+            TestTextItem(
+                id: "\(groupID)#\(idx)", text: part, groupID: groupID,
+                selectionGroupID: selectionGroupID)
         }
     }
 
     func selectableUTF16Length(style: TextStyle) -> Int? { sourceText.utf16.count }
     func selectableText(style: TextStyle) -> String? { sourceText }
-    func renderedSelectableText(style: TextStyle) -> String? { expandedParts.joined(separator: "\n") }
+    func renderedSelectableText(style: TextStyle) -> String? {
+        expandedParts.joined(separator: "\n")
+    }
 }
 
 struct WideCodeTestItem: SelectableCanvasItem, Equatable {
@@ -215,7 +232,9 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
     func selectableText(style: TextStyle) -> String? { code }
     func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat { 60 }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
+    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
         let prepared = PreparedText(code: code, style: style)
         let layout = prepared.fit(width: width)
         return Prepared(layout: layout, width: width)
@@ -226,7 +245,9 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
         let width: CGFloat
 
         var height: CGFloat { max(1, ceil(layout.size.height + 16)) }
-        var textSegments: [TextSegment] { [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)] }
+        var textSegments: [TextSegment] {
+            [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)]
+        }
         var selectableString: String { layout.string }
         var selectableLength: Int { layout.length }
 
@@ -238,17 +259,26 @@ struct WideCodeTestItem: SelectableCanvasItem, Equatable {
                 contentWidth: layout.size.width + 16)
         }
 
-        func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+        func draw(
+            in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool
+        ) {
             guard drawsScrollableRegion else { return }
-            TextRenderer.draw(layout, at: CGPoint(x: 8, y: 8), clip: clip, palette: palette, in: context)
+            TextRenderer.draw(
+                layout, at: CGPoint(x: 8, y: 8), clip: clip, palette: palette, in: context)
         }
 
         nonisolated struct Body: SelectablePreparedItem {
             let layout: TextLayout
             var height: CGFloat { max(1, ceil(layout.size.height + 16)) }
-            var textSegments: [TextSegment] { [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)] }
-            func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
-                TextRenderer.draw(layout, at: CGPoint(x: 8, y: 8), clip: clip, palette: palette, in: context)
+            var textSegments: [TextSegment] {
+                [TextSegment(layout: layout, origin: CGPoint(x: 8, y: 8), start: 0)]
+            }
+            func draw(
+                in context: CGContext, clip: CGRect, palette: TextPalette,
+                drawsScrollableRegion: Bool
+            ) {
+                TextRenderer.draw(
+                    layout, at: CGPoint(x: 8, y: 8), clip: clip, palette: palette, in: context)
             }
         }
     }

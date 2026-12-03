@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Testing
+
 @testable import AquaCanvas
 
 struct EngineFuzzTests {
@@ -68,7 +69,9 @@ struct EngineFuzzTests {
                         ctRanges.append(ctCursor..<(ctCursor + len))
                         ctCursor += len
                     }
-                    #expect(layout.lines.map(\.range) == ctRanges, "width=\(width) text=\(styled.text.debugDescription)")
+                    #expect(
+                        layout.lines.map(\.range) == ctRanges,
+                        "width=\(width) text=\(styled.text.debugDescription)")
                 }
             }
         }
@@ -93,16 +96,21 @@ struct EngineFuzzTests {
         var items: [any CanvasItem] = []
         for idx in 0..<12 {
             if idx.isMultiple(of: 4) {
-                items.append(TestTextItem(id: "non-\(idx)", text: "Header \(idx)", isSelectable: false))
+                items.append(
+                    TestTextItem(id: "non-\(idx)", text: "Header \(idx)", isSelectable: false))
             } else {
-                items.append(TestTextItem(id: "sel-\(idx)", text: rng.pick(samples), selectionGroupID: "g\(idx / 3)"))
+                items.append(
+                    TestTextItem(
+                        id: "sel-\(idx)", text: rng.pick(samples), selectionGroupID: "g\(idx / 3)"))
             }
         }
         controller.setItems(items)
         controller.attach(host)
         controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 480, height: 5_000))
 
-        let selectableIndices = controller.items.indices.filter { controller.isItemSelectable(controller.items[$0]) }
+        let selectableIndices = controller.items.indices.filter {
+            controller.isItemSelectable(controller.items[$0])
+        }
         func randomPosition() -> TextPosition {
             let idx = rng.pick(selectableIndices)
             let len = controller.selectableLength(ofItemAt: idx) ?? 0
@@ -142,11 +150,14 @@ struct EngineFuzzTests {
         var rng = TestRNG(seed: 0xBA4D_1001)
         let style = TextStyle.current()
         let key = LayoutKey(contentVersion: 0, width: 420, styleVersion: style.version)
-        let item = TestTextItem(id: "f", text: String(repeating: "Band raster invariant line.\n", count: 160))
-        let entry = PreparedEntry(itemID: "f", key: key, content: item.prepare(width: 420, style: style, previous: nil))
+        let item = TestTextItem(
+            id: "f", text: String(repeating: "Band raster invariant line.\n", count: 160))
+        let entry = PreparedEntry(
+            itemID: "f", key: key, content: item.prepare(width: 420, style: style, previous: nil))
         let layer = CanvasItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
-        layer.show(itemID: "f", entry: entry, palette: .testPalette, drawsScrollableRegion: true, scale: 2)
+        layer.show(
+            itemID: "f", entry: entry, palette: .testPalette, drawsScrollableRegion: true, scale: 2)
 
         for _ in 0..<(20 * Self.scale) {
             let maxY = max(1, Int(entry.height) - 300)

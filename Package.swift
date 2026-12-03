@@ -5,7 +5,7 @@ let package = Package(
     name: "AquaCanvas",
     platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
-        .library(name: "AquaCanvas", targets: ["AquaCanvas"]),
+        .library(name: "AquaCanvas", targets: ["AquaCanvas"])
     ],
     targets: [
         .target(

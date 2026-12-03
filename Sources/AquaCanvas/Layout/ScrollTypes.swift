@@ -33,13 +33,13 @@ public protocol CanvasViewportHost: AnyObject {
     func stopDeceleration()
 }
 
-public extension CanvasViewportHost {
-    var colorSpace: CGColorSpace { CanvasItemLayer.colorSpace }
-    func setNeedsSelectionDisplay() {}
-    func selectedTextWillChange() {}
-    func selectedTextDidChange() {}
-    var animatesJumps: Bool { false }
-    func stopDeceleration() {}
+extension CanvasViewportHost {
+    public var colorSpace: CGColorSpace { CanvasItemLayer.colorSpace }
+    public func setNeedsSelectionDisplay() {}
+    public func selectedTextWillChange() {}
+    public func selectedTextDidChange() {}
+    public var animatesJumps: Bool { false }
+    public func stopDeceleration() {}
 }
 
 public struct ScrollBehavior: Sendable {
@@ -113,7 +113,9 @@ public struct CanvasSavedPlace: Equatable, Sendable {
     public let groupID: String
     public let offsetIntoGroup: CGFloat
 
-    public init(anchorID: String, offsetIntoItem: CGFloat, groupID: String, offsetIntoGroup: CGFloat) {
+    public init(
+        anchorID: String, offsetIntoItem: CGFloat, groupID: String, offsetIntoGroup: CGFloat
+    ) {
         self.anchorID = anchorID
         self.offsetIntoItem = offsetIntoItem
         self.groupID = groupID

@@ -30,7 +30,8 @@
         init() {
             super.init(frame: .zero)
             var configuration = UIButton.Configuration.plain()
-            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .caption1)
+            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+                textStyle: .caption1)
             configuration.baseForegroundColor = .secondaryLabel
             self.configuration = configuration
             addAction(UIAction { [weak self] _ in self?.press() }, for: .primaryActionTriggered)
@@ -132,7 +133,8 @@
         private static func element(_ item: CanvasMenu.Item) -> UIMenuElement {
             let image = item.systemImage.flatMap { UIImage(systemName: $0) }
             if !item.children.isEmpty {
-                return UIMenu(title: item.title, image: image, children: item.children.map(element(_:)))
+                return UIMenu(
+                    title: item.title, image: image, children: item.children.map(element(_:)))
             }
             let action = item.action
             return UIAction(title: item.title, image: image) { _ in action?() }

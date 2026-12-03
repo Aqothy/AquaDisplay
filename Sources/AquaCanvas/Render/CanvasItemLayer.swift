@@ -103,7 +103,8 @@ public final class CanvasItemLayer: CALayer {
             let h = min(bandHeight, bounds.maxY - top)
             for col in 0..<cols {
                 let left = bounds.minX + CGFloat(col) * bandWidth
-                frames.append(CGRect(x: left, y: top, width: min(bandWidth, bounds.maxX - left), height: h))
+                frames.append(
+                    CGRect(x: left, y: top, width: min(bandWidth, bounds.maxX - left), height: h))
             }
         }
         return frames
@@ -142,14 +143,18 @@ public final class CanvasItemLayer: CALayer {
 
     @MainActor
     public func show(
-        itemID: String, entry: PreparedEntry, palette: TextPalette, drawsScrollableRegion: Bool, scale: CGFloat,
+        itemID: String, entry: PreparedEntry, palette: TextPalette, drawsScrollableRegion: Bool,
+        scale: CGFloat,
         colorSpace: CGColorSpace = CanvasItemLayer.colorSpace
     ) {
         let sameItem =
             self.itemID == itemID && self.palette === palette
             && self.drawsScrollableRegion == drawsScrollableRegion && contentsScale == scale
             && bandColorSpace == colorSpace
-        guard !sameItem || layoutKey != entry.key || content.visualRevision != entry.content.visualRevision else {
+        guard
+            !sameItem || layoutKey != entry.key
+                || content.visualRevision != entry.content.visualRevision
+        else {
             return
         }
         let unchanged = sameItem ? entry.content.unchangedHeight(from: content) : 0
@@ -163,7 +168,8 @@ public final class CanvasItemLayer: CALayer {
         configureShape(palette: palette)
         configureBands(
             bounds: entry.content.paintedBounds(
-                drawsScrollableRegion: drawsScrollableRegion, itemWidth: bounds.width, itemHeight: entry.height),
+                drawsScrollableRegion: drawsScrollableRegion, itemWidth: bounds.width,
+                itemHeight: entry.height),
             scale: scale, unchangedHeight: unchanged)
         if selectedRange != nil { drawSelection() }
     }
@@ -177,7 +183,8 @@ public final class CanvasItemLayer: CALayer {
 
     private func drawSelection() {
         let hasRegion = (content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-        guard let range = selectedRange, let color = selectionColor, drawsScrollableRegion || !hasRegion,
+        guard let range = selectedRange, let color = selectionColor,
+            drawsScrollableRegion || !hasRegion,
             let selectable = content as? any SelectablePreparedItem
         else {
             selectionLayer?.isHidden = true
@@ -193,7 +200,8 @@ public final class CanvasItemLayer: CALayer {
         layer.isHidden = false
     }
 
-    public static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    public static let colorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     @MainActor
     public func drawBands(in rect: CGRect, visible: CGRect) {
@@ -206,26 +214,33 @@ public final class CanvasItemLayer: CALayer {
         let draws = frameDraws ?? FrameBandDraws()
         defer { if frameDraws == nil { draws.draw() } }
         let minCol = max(0, Int(floor((rect.minX - paintedRect.minX) / Self.bandWidth)))
-        let maxCol = min(colCount - 1, Int(floor((rect.maxX - paintedRect.minX - 0.001) / Self.bandWidth)))
+        let maxCol = min(
+            colCount - 1, Int(floor((rect.maxX - paintedRect.minX - 0.001) / Self.bandWidth)))
         let minRow = max(0, Int(floor((rect.minY - paintedRect.minY) / Self.bandHeight)))
-        let maxRow = min(rowCount - 1, Int(floor((rect.maxY - paintedRect.minY - 0.001) / Self.bandHeight)))
+        let maxRow = min(
+            rowCount - 1, Int(floor((rect.maxY - paintedRect.minY - 0.001) / Self.bandHeight)))
         guard minCol <= maxCol, minRow <= maxRow else { return }
         for row in minRow...maxRow {
             for col in minCol...maxCol {
                 let frame = tileFrame(col: col, row: row)
                 guard frame.intersects(rect) else { continue }
-                submitBand(tile(TileKey(col: col, row: row), frame: frame), palette: palette, visible: visible, draws: draws)
+                submitBand(
+                    tile(TileKey(col: col, row: row), frame: frame), palette: palette,
+                    visible: visible, draws: draws)
             }
         }
     }
 
     @MainActor
-    private func submitBand(_ band: CanvasBandLayer, palette: TextPalette, visible: CGRect, draws: FrameBandDraws) {
+    private func submitBand(
+        _ band: CanvasBandLayer, palette: TextPalette, visible: CGRect, draws: FrameBandDraws
+    ) {
         guard !band.isCurrent else { return }
         let syncForVisible = !visible.isNull && band.frame.intersects(visible)
         guard syncForVisible || !band.isPending else { return }
         let raster = BandRaster(
-            content: content, palette: palette, drawsScrollableRegion: drawsScrollableRegion, rect: band.frame,
+            content: content, palette: palette, drawsScrollableRegion: drawsScrollableRegion,
+            rect: band.frame,
             scale: contentsScale, colorSpace: bandColorSpace ?? Self.colorSpace)
         if syncForVisible {
             draws.add(band, raster)
@@ -311,7 +326,8 @@ public final class CanvasItemLayer: CALayer {
             let frame = tileFrame(col: key.col, row: key.row)
             // A single-column band keeps its bitmap when only the painted width changed: its lines did not.
             let widthMatches = colCount == 1 || band.frame.width == frame.width
-            if band.isCurrent || band.isPending, band.frame.origin == frame.origin, band.frame.height == frame.height,
+            if band.isCurrent || band.isPending, band.frame.origin == frame.origin,
+                band.frame.height == frame.height,
                 widthMatches, frame.maxY <= unchangedHeight
             {
                 if band.frame.width != frame.width { band.frame = frame }
@@ -349,7 +365,8 @@ public final class CanvasItemLayer: CALayer {
     private func makeSelectionLayer() -> CAShapeLayer {
         let layer = CAShapeLayer()
         layer.actions = [
-            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(), "fillColor": NSNull(),
+            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(),
+            "fillColor": NSNull(),
         ]
         if let shape { insertSublayer(layer, above: shape) } else { insertSublayer(layer, at: 0) }
         selectionLayer = layer

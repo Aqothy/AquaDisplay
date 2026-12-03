@@ -6,7 +6,7 @@
     @testable import AquaCanvas
 
     @MainActor
-struct MacDocumentHostTests {
+    struct MacDocumentHostTests {
         private func makeHostedView(
             controller: CanvasController, size: NSSize = NSSize(width: 720, height: 480)
         ) -> (window: NSWindow, scrollView: NSScrollView, document: CanvasDocumentView) {
@@ -25,10 +25,12 @@ struct MacDocumentHostTests {
         @Test func initialAlignmentLandsOnEndAndShows() {
             let config = CanvasConfiguration(
                 laysOutItems: false,
-                scrollBehavior: .centeredColumn(maxWidth: 680, anchorEdge: .bottom, pinsToEnd: true))
+                scrollBehavior: .centeredColumn(maxWidth: 680, anchorEdge: .bottom, pinsToEnd: true)
+            )
             let controller = CanvasController(configuration: config)
             let items = (0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
-            controller.setItems(items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
+            controller.setItems(
+                items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
             let (window, _, document) = makeHostedView(controller: controller)
             withExtendedLifetime(window) {
                 #expect(document.alphaValue == 1)
@@ -41,11 +43,14 @@ struct MacDocumentHostTests {
                 laysOutItems: true,
                 scrollBehavior: .centeredColumn(maxWidth: 400, anchorEdge: .top, pinsToEnd: false))
             let controller = CanvasController(configuration: config)
-            let longLine = String(repeating: "let value = compute(alpha, beta, gamma) + ", count: 20)
-            let items: [any CanvasItem] = [WideCodeTestItem(id: "code", code: longLine)]
+            let longLine = String(
+                repeating: "let value = compute(alpha, beta, gamma) + ", count: 20)
+            let items: [any CanvasItem] =
+                [WideCodeTestItem(id: "code", code: longLine)]
                 + (0..<60).map { TestTextItem(id: "t\($0)", text: "Filler line \($0)") }
             controller.setItems(items)
-            let (window, scrollView, document) = makeHostedView(controller: controller, size: NSSize(width: 500, height: 400))
+            let (window, scrollView, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 400))
             for _ in 0..<80 where controller.isAwaitingInitialAlignment {
                 try await Task.sleep(for: .milliseconds(10))
             }

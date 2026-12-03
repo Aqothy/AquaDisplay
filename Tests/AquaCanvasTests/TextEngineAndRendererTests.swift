@@ -3,6 +3,7 @@ import CoreText
 import Foundation
 import IOSurface
 import Testing
+
 @testable import AquaCanvas
 
 @MainActor
@@ -11,7 +12,9 @@ struct TextEngineAndRendererTests {
         let layout: TextLayout
         let origin: CGPoint
         var height: CGFloat { max(1, ceil(origin.y + layout.size.height)) }
-        func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+        func draw(
+            in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool
+        ) {
             TextRenderer.draw(layout, at: origin, clip: clip, palette: palette, in: context)
         }
     }
@@ -26,7 +29,8 @@ struct TextEngineAndRendererTests {
     private static func pixels(_ context: CGContext) -> [UInt8] {
         guard let data = context.data else { return [] }
         let count = context.bytesPerRow * context.height
-        return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: count))
+        return Array(
+            UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: count))
     }
 
     @Test(arguments: [
@@ -36,14 +40,18 @@ struct TextEngineAndRendererTests {
         "Emoji 👩🏽‍💻 🎉 and flags 🇨🇦 in a line",
     ])
     func glyphRunsDrawLikeCoreText(text: String) throws {
-        let font = CTFontCreateUIFontForLanguage(.system, 15, nil) ?? CTFontCreateWithName("Helvetica" as CFString, 15, nil)
+        let font =
+            CTFontCreateUIFontForLanguage(.system, 15, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, 15, nil)
         var styled = StyledText()
         styled.paragraphs = [StyledParagraph(start: 0)]
         styled.append(text, font: CanvasFont(font: font), style: TextRunStyle())
         let layout = TextLayoutEngine.layout(styled, width: 2_000, options: .init(lineSpacing: 0))
         let line = try #require(layout.lines.first)
         let scale = 2
-        let (width, height) = (Int(ceil(layout.size.width) + 8) * scale, Int(ceil(line.height) + 8) * scale)
+        let (width, height) = (
+            Int(ceil(layout.size.width) + 8) * scale, Int(ceil(line.height) + 8) * scale
+        )
         let palette = TextPalette.testPalette
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -53,16 +61,19 @@ struct TextEngineAndRendererTests {
                     content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 4, y: 4)),
                     palette: palette,
                     drawsScrollableRegion: true,
-                    rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                    rect: CGRect(
+                        x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale),
                     colorSpace: sRGB)))
         let surface = bitmap.surface
         surface.lock(options: .readOnly, seed: nil)
         let band = try #require(
             CGContext(
-                data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
+                data: surface.baseAddress, width: surface.width, height: surface.height,
+                bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue
             )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
@@ -85,7 +96,9 @@ struct TextEngineAndRendererTests {
         let b = Self.pixels(reference)
         #expect(a.count == b.count)
         let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
-        #expect(Double(differing) / Double(max(1, a.count)) < 0.002, "\(differing) of \(a.count) bytes differ")
+        #expect(
+            Double(differing) / Double(max(1, a.count)) < 0.002,
+            "\(differing) of \(a.count) bytes differ")
         #expect(a.contains { $0 != 0 })
     }
 
@@ -100,7 +113,9 @@ struct TextEngineAndRendererTests {
         let line = try #require(layout.lines.first)
         #expect(line.fastASCIIByteRange != nil)
         let scale = 2
-        let (width, height) = (Int(ceil(layout.size.width) + 16) * scale, Int(ceil(line.height) + 8) * scale)
+        let (width, height) = (
+            Int(ceil(layout.size.width) + 16) * scale, Int(ceil(line.height) + 8) * scale
+        )
         let palette = TextPalette.testPalette
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -110,16 +125,19 @@ struct TextEngineAndRendererTests {
                     content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 4, y: 4)),
                     palette: palette,
                     drawsScrollableRegion: true,
-                    rect: CGRect(x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
+                    rect: CGRect(
+                        x: 0, y: 0, width: CGFloat(width / scale), height: CGFloat(height / scale)),
                     scale: CGFloat(scale),
                     colorSpace: sRGB)))
         let surface = bitmap.surface
         surface.lock(options: .readOnly, seed: nil)
         let band = try #require(
             CGContext(
-                data: surface.baseAddress, width: surface.width, height: surface.height, bitsPerComponent: 8,
+                data: surface.baseAddress, width: surface.width, height: surface.height,
+                bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: sRGB,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue
             )?.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: width, height: height)))
         surface.unlock(options: .readOnly, seed: nil)
         let ours = try #require(Self.context(width: width, height: height))
@@ -134,7 +152,8 @@ struct TextEngineAndRendererTests {
         var defaultTab = tabInterval
         var settings = [
             CTParagraphStyleSetting(
-                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: withUnsafePointer(to: stops) { $0 }),
+                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size,
+                value: withUnsafePointer(to: stops) { $0 }),
             CTParagraphStyleSetting(
                 spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size,
                 value: withUnsafePointer(to: &defaultTab) { $0 }),
@@ -156,7 +175,9 @@ struct TextEngineAndRendererTests {
         let b = Self.pixels(reference)
         #expect(a.count == b.count)
         let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
-        #expect(Double(differing) / Double(max(1, a.count)) < 0.002, "\(differing) of \(a.count) bytes differ")
+        #expect(
+            Double(differing) / Double(max(1, a.count)) < 0.002,
+            "\(differing) of \(a.count) bytes differ")
         #expect(a.contains { $0 != 0 })
     }
 
@@ -166,14 +187,17 @@ struct TextEngineAndRendererTests {
         var styled = StyledText()
         let linkIndex = styled.link(url)
         styled.append("مرحبا بالعالم ", font: style.font(.body), style: TextRunStyle())
-        styled.append("Docs", font: style.font(.body), style: TextRunStyle(isUnderlined: true, linkIndex: linkIndex))
+        styled.append(
+            "Docs", font: style.font(.body),
+            style: TextRunStyle(isUnderlined: true, linkIndex: linkIndex))
         let layout = TextLayoutEngine.layout(styled, width: 400, options: .init(lineSpacing: 2))
         let line = try #require(layout.lines.first)
         #expect(line.bidiIsRTL)
         #expect(line.x > 200)
 
         let linkRange = (styled.text as NSString).range(of: "Docs")
-        let rects = layout.selectionRects(for: linkRange.location..<(linkRange.location + linkRange.length))
+        let rects = layout.selectionRects(
+            for: linkRange.location..<(linkRange.location + linkRange.length))
         let rect = try #require(rects.first)
         #expect(layout.link(at: CGPoint(x: rect.midX, y: rect.midY)) == url)
         #expect(layout.link(at: CGPoint(x: 2, y: rect.midY)) == nil)
@@ -189,7 +213,9 @@ struct TextEngineAndRendererTests {
         let l1 = p1.fit(width: 480)
 
         var s2 = StyledText()
-        s2.append(base + "and one more appended sentence.", font: style.font(.body), style: TextRunStyle())
+        s2.append(
+            base + "and one more appended sentence.", font: style.font(.body), style: TextRunStyle()
+        )
         let p2Incremental = PreparedText(s2, options: opts, previous: p1)
         let p2Fresh = PreparedText(s2, options: opts)
         let l2Inc = p2Incremental.fit(width: 480)
@@ -205,7 +231,9 @@ struct TextEngineAndRendererTests {
     @Test func arithmeticResizeReusesPreparedText() {
         let style = TextStyle.current()
         var styled = StyledText()
-        styled.append(String(repeating: "Swift 6.2 off-main layout engine ", count: 60), font: style.font(.body), style: TextRunStyle())
+        styled.append(
+            String(repeating: "Swift 6.2 off-main layout engine ", count: 60),
+            font: style.font(.body), style: TextRunStyle())
         let wide = TextLayoutEngine.layout(styled, width: 640, options: .init(lineSpacing: 2))
         let narrow = wide.resized(toWidth: 280)
         #expect(narrow.prepared === wide.prepared)
@@ -219,8 +247,11 @@ struct TextEngineAndRendererTests {
         func build(_ texts: [String]) -> StyledText {
             var st = StyledText()
             for (idx, t) in texts.enumerated() {
-                st.paragraphs.append(StyledParagraph(start: st.length, spacingBefore: idx == 0 ? 0 : 6))
-                st.append(idx + 1 < texts.count ? t + "\n" : t, font: style.font(.body), style: TextRunStyle())
+                st.paragraphs.append(
+                    StyledParagraph(start: st.length, spacingBefore: idx == 0 ? 0 : 6))
+                st.append(
+                    idx + 1 < texts.count ? t + "\n" : t, font: style.font(.body),
+                    style: TextRunStyle())
             }
             return st
         }
@@ -244,7 +275,9 @@ struct TextEngineAndRendererTests {
         let samples = [
             "\u{FEFF}Performance analysis across documents with AVToWaVe kerning and clean wrapping.",
             "“The quick brown fox”—said the engineer—can’t beat 12:34 café naïve résumé über Straße! "
-                + String(repeating: "Pure ASCII words between sparse — Unicode tokens like 🧪 and café. ", count: 6),
+                + String(
+                    repeating: "Pure ASCII words between sparse — Unicode tokens like 🧪 and café. ",
+                    count: 6),
             "English prose mixing 한국어 and 日本語 words with ASCII spacing and emoji 👩🏽‍💻 flags 🇨🇦 in one paragraph.",
         ]
         for sample in samples {
@@ -288,10 +321,12 @@ struct TextEngineAndRendererTests {
         styled.append(long + "\nnext", font: font, style: TextRunStyle())
         let layout = TextLayoutEngine.layout(
             styled, width: 300, options: .init(lineSpacing: 0, wraps: false))
-        #expect(layout.lines.map(\.range) == [0..<(long.count + 1), (long.count + 1)..<styled.length])
+        #expect(
+            layout.lines.map(\.range) == [0..<(long.count + 1), (long.count + 1)..<styled.length])
         let line = CTLineCreateWithAttributedString(
             NSAttributedString(
-                string: long, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font.font]))
+                string: long,
+                attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font.font]))
         let expected = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         #expect(abs(layout.size.width - expected) <= 1)
         #expect(abs(try #require(layout.lines.first).width - expected) <= 1)
@@ -310,19 +345,23 @@ struct TextEngineAndRendererTests {
             let layout = TextLayoutEngine.layout(st, width: 300, options: .init(lineSpacing: 2))
             return BandRaster(
                 content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 8, y: 8)),
-                palette: palette, drawsScrollableRegion: true, rect: bandRect, scale: 2, colorSpace: sRGB)
+                palette: palette, drawsScrollableRegion: true, rect: bandRect, scale: 2,
+                colorSpace: sRGB)
         }
 
         func readBytes(_ surface: IOSurface) -> [UInt8] {
             surface.lock(options: .readOnly, seed: nil)
             defer { surface.unlock(options: .readOnly, seed: nil) }
             let count = surface.bytesPerRow * surface.height
-            return Array(UnsafeBufferPointer(start: surface.baseAddress.assumingMemoryBound(to: UInt8.self), count: count))
+            return Array(
+                UnsafeBufferPointer(
+                    start: surface.baseAddress.assumingMemoryBound(to: UInt8.self), count: count))
         }
 
         // First draw dense multi-line text, then recycle the bitmap back into the pool.
         let dense = try #require(
-            BandRasterizer.bitmap(makeRaster(String(repeating: "Dense filled text across every line. ", count: 12))))
+            BandRasterizer.bitmap(
+                makeRaster(String(repeating: "Dense filled text across every line. ", count: 12))))
         let recycledID = dense.surface.surfaceID
         BandRasterizer.recycle([dense])
 

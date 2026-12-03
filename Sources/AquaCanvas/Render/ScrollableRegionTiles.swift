@@ -12,14 +12,16 @@ final class ScrollableRegionTiles {
     private var drawnSpan: ClosedRange<CGFloat>?
 
     func show(
-        itemID: String, region: CanvasScrollableRegion, key: LayoutKey, palette: TextPalette, scale: CGFloat,
+        itemID: String, region: CanvasScrollableRegion, key: LayoutKey, palette: TextPalette,
+        scale: CGFloat,
         colorSpace: CGColorSpace, drawn: CGRect, visible: CGRect, columns: ClosedRange<CGFloat>,
         frameDraws: FrameBandDraws?
     ) {
         let frame = CGRect(x: 0, y: 0, width: region.contentWidth, height: region.frame.height)
         if layer.frame != frame { layer.frame = frame }
         layer.show(
-            itemID: itemID, entry: PreparedEntry(itemID: itemID, key: key, content: region.content), palette: palette,
+            itemID: itemID, entry: PreparedEntry(itemID: itemID, key: key, content: region.content),
+            palette: palette,
             drawsScrollableRegion: true, scale: scale, colorSpace: colorSpace)
         drawnY = drawn
         visibleY = visible
@@ -29,7 +31,8 @@ final class ScrollableRegionTiles {
 
     func scrolled(to columns: ClosedRange<CGFloat>) {
         guard contentWidth > 0, !drawnY.isNull else { return }
-        if let span = drawnSpan, columns.lowerBound >= span.lowerBound, columns.upperBound <= span.upperBound,
+        if let span = drawnSpan, columns.lowerBound >= span.lowerBound,
+            columns.upperBound <= span.upperBound,
             abs(columns.lowerBound - drawnX) <= CanvasItemLayer.bandWidth / 4
         {
             return
@@ -57,12 +60,14 @@ final class ScrollableRegionTiles {
         let maxX = min(contentWidth, columns.upperBound + CanvasItemLayer.bandWidth)
         drawnX = columns.lowerBound
         drawnSpan = minX...maxX
-        let rect = CGRect(x: minX, y: drawnY.minY, width: max(0, maxX - minX), height: drawnY.height)
+        let rect = CGRect(
+            x: minX, y: drawnY.minY, width: max(0, maxX - minX), height: drawnY.height)
         let visible =
             visibleY.isNull
             ? .null
             : CGRect(
-                x: columns.lowerBound, y: visibleY.minY, width: columns.upperBound - columns.lowerBound,
+                x: columns.lowerBound, y: visibleY.minY,
+                width: columns.upperBound - columns.lowerBound,
                 height: visibleY.height)
         layer.drawBands(in: rect, visible: visible, frameDraws: frameDraws)
         let marginY = visibleY.isNull ? 512 : max(512, visibleY.height)

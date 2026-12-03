@@ -4,7 +4,8 @@ import Foundation
 
 public enum TextRenderer {
     public static func draw(
-        _ layout: TextLayout, at origin: CGPoint, clip: CGRect, palette: TextPalette, in context: CGContext
+        _ layout: TextLayout, at origin: CGPoint, clip: CGRect, palette: TextPalette,
+        in context: CGContext
     ) {
         let local = clip.offsetBy(dx: -origin.x, dy: -origin.y)
         let visibleIndices = layout.lineIndices(overlapping: local.minY, local.maxY)
@@ -20,7 +21,9 @@ public enum TextRenderer {
         var cachedFont: CTFont?
         var cachedTable: FontWidthTable?
         func tableFor(_ font: CTFont) -> FontWidthTable {
-            if let cf = cachedFont, let ct = cachedTable, cf === font || CFEqual(cf, font) { return ct }
+            if let cf = cachedFont, let ct = cachedTable, cf === font || CFEqual(cf, font) {
+                return ct
+            }
             let t = FontWidthTable.table(for: font)
             cachedFont = font
             cachedTable = t
@@ -35,7 +38,8 @@ public enum TextRenderer {
             let para = paraModel?.styled
 
             if hasParaDec {
-                for dec in layout.paragraphDecorations(forLineAt: lineIndex) where dec.rect.intersects(local) {
+                for dec in layout.paragraphDecorations(forLineAt: lineIndex)
+                where dec.rect.intersects(local) {
                     drawDecoration(dec, palette: palette, in: context)
                 }
             }
@@ -50,24 +54,30 @@ public enum TextRenderer {
                 let adv = table.uniformASCIIAdvance
                 let margin = max(64, adv * 8)
                 let firstCol = max(0, Int(floor((local.minX - line.x - margin) / adv)))
-                let lastCol = min(byteRange.count, max(0, Int(ceil((local.maxX - line.x + margin) / adv))))
+                let lastCol = min(
+                    byteRange.count, max(0, Int(ceil((local.maxX - line.x + margin) / adv))))
                 guard firstCol < lastCol else { continue }
-                let sliceRange = (line.range.lowerBound + firstCol)..<(line.range.lowerBound + lastCol)
+                let sliceRange =
+                    (line.range.lowerBound + firstCol)..<(line.range.lowerBound + lastCol)
                 let attr = StyledText.attributedSlice(
                     of: ns, range: sliceRange, runs: runs, palette: palette)
                 let ctLine = CTLineCreateWithAttributedString(attr)
                 context.saveGState()
                 context.scaleBy(x: 1, y: -1)
                 context.textMatrix = .identity
-                context.textPosition = CGPoint(x: line.x + CGFloat(firstCol) * adv, y: -line.baseline)
+                context.textPosition = CGPoint(
+                    x: line.x + CGFloat(firstCol) * adv, y: -line.baseline)
                 CTLineDraw(ctLine, context)
                 context.restoreGState()
                 continue
             }
 
-            if let paraModel, !paraModel.hasBiDiUnits, !line.hasInlineDecorations, !line.bidiIsRTL, !line.hasTabs,
+            if let paraModel, !paraModel.hasBiDiUnits, !line.hasInlineDecorations, !line.bidiIsRTL,
+                !line.hasTabs,
                 !line.range.isEmpty, line.range.count <= 1_024,
-                drawFastASCIIProseLine(ns: ns, line: line, runs: runs, palette: palette, tableFor: tableFor, in: context)
+                drawFastASCIIProseLine(
+                    ns: ns, line: line, runs: runs, palette: palette, tableFor: tableFor,
+                    in: context)
             {
                 continue
             }
@@ -86,7 +96,8 @@ public enum TextRenderer {
             var inlineDecorations: [TextDecoration] = []
             if line.hasInlineDecorations {
                 appendInlineDecorations(
-                    of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline, into: &inlineDecorations)
+                    of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline,
+                    into: &inlineDecorations)
                 for dec in inlineDecorations where dec.isBehindText && dec.rect.intersects(local) {
                     drawDecoration(dec, palette: palette, in: context)
                 }
@@ -150,7 +161,9 @@ public enum TextRenderer {
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
             let tbl = tableFor(run.font.font)
-            guard !tbl.hasASCIILigatures, let color = palette.color(run.style.color) else { return false }
+            guard !tbl.hasASCIILigatures, let color = palette.color(run.style.color) else {
+                return false
+            }
             for i in s..<e {
                 let u = units[i]
                 if u < 0x20 || u >= 0x7F { return false }
@@ -201,7 +214,8 @@ public enum TextRenderer {
     }
 
     public static func appendInlineDecorations(
-        of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat, into out: inout [TextDecoration]
+        of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat,
+        into out: inout [TextDecoration]
     ) {
         let fontKey = kCTFontAttributeName as String
         for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
@@ -213,7 +227,9 @@ public enum TextRenderer {
             else { continue }
             let style = runs[styleIdx].style
             guard style.isInlineCode || style.isUnderlined || style.isStruck else { continue }
-            guard let fontValue = attrs[fontKey] as CFTypeRef?, CFGetTypeID(fontValue) == CTFontGetTypeID() else {
+            guard let fontValue = attrs[fontKey] as CFTypeRef?,
+                CFGetTypeID(fontValue) == CTFontGetTypeID()
+            else {
                 continue
             }
             let ctFont = unsafeDowncast(fontValue, to: CTFont.self)
@@ -223,7 +239,8 @@ public enum TextRenderer {
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
             let runWidth = CGFloat(
-                CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+                CTRunGetTypographicBounds(
+                    run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
             let thickness = max(1, CTFontGetUnderlineThickness(ctFont))
             if style.isInlineCode {
                 out.append(
@@ -238,7 +255,8 @@ public enum TextRenderer {
                     TextDecoration(
                         kind: .underline,
                         rect: CGRect(
-                            x: start, y: baseline - CTFontGetUnderlinePosition(ctFont), width: runWidth,
+                            x: start, y: baseline - CTFontGetUnderlinePosition(ctFont),
+                            width: runWidth,
                             height: thickness),
                         color: style.color))
             }
@@ -247,18 +265,23 @@ public enum TextRenderer {
                     TextDecoration(
                         kind: .strikethrough,
                         rect: CGRect(
-                            x: start, y: baseline - CTFontGetXHeight(ctFont) / 2 - thickness / 2, width: runWidth,
+                            x: start, y: baseline - CTFontGetXHeight(ctFont) / 2 - thickness / 2,
+                            width: runWidth,
                             height: thickness),
                         color: style.color))
             }
         }
     }
 
-    private static func drawDecoration(_ decoration: TextDecoration, palette: TextPalette, in context: CGContext) {
+    private static func drawDecoration(
+        _ decoration: TextDecoration, palette: TextPalette, in context: CGContext
+    ) {
         switch decoration.kind {
         case .inlineCodeBackground:
             context.setFillColor(palette.inlineCodeBackground)
-            context.addPath(CGPath(roundedRect: decoration.rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            context.addPath(
+                CGPath(
+                    roundedRect: decoration.rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
             context.fillPath()
         case .quoteBar:
             context.setFillColor(palette.tertiary)
@@ -270,7 +293,8 @@ public enum TextRenderer {
             let box = decoration.rect.insetBy(dx: 0.75, dy: 0.75)
             context.setStrokeColor(palette.secondary)
             context.setLineWidth(1.25)
-            context.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
+            context.addPath(
+                CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
             context.strokePath()
         case .taskChecked:
             let box = decoration.rect.insetBy(dx: 0.75, dy: 0.75)

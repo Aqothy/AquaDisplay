@@ -1,6 +1,7 @@
 import CoreFoundation
 import Foundation
 import Testing
+
 @testable import AquaCanvas
 
 @MainActor
@@ -16,10 +17,13 @@ struct ASCIILineBreakParityTests {
             .filter(\.isPrimaryOpp).map { Int($0.end) }
         var tokenizer: CFStringTokenizer?
         let system = PreparedText.tokenizeRange(
-            text as NSString, range: CFRange(location: 0, length: units.count), reusable: &tokenizer)
+            text as NSString, range: CFRange(location: 0, length: units.count), reusable: &tokenizer
+        )
         if fast != system, let at = Set(fast).symmetricDifference(system).min() {
             let context = units[max(0, at - 12)..<min(units.count, at + 12)]
-            Issue.record("break at \(at) differs in \(String(decoding: context, as: UTF16.self).debugDescription)")
+            Issue.record(
+                "break at \(at) differs in \(String(decoding: context, as: UTF16.self).debugDescription)"
+            )
         }
     }
 

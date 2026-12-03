@@ -35,12 +35,16 @@
             super.point(inside: point, with: event) && point.y >= bounds.maxY - 12
         }
 
-        public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer)
+            -> Bool
+        {
             if gestureRecognizer === panGestureRecognizer {
                 guard itemID != nil, !isHidden else { return false }
                 let now = panGestureRecognizer.location(in: self)
                 let moved = panGestureRecognizer.translation(in: self)
-                guard bounds.contains(CGPoint(x: now.x - moved.x, y: now.y - moved.y)) else { return false }
+                guard bounds.contains(CGPoint(x: now.x - moved.x, y: now.y - moved.y)) else {
+                    return false
+                }
             }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
@@ -76,7 +80,8 @@
             }
             if isNewItem { scroll(toX: offset) }
             tiles.show(
-                itemID: itemID, region: region, key: key, palette: palette, scale: scale, colorSpace: colorSpace,
+                itemID: itemID, region: region, key: key, palette: palette, scale: scale,
+                colorSpace: colorSpace,
                 drawn: drawn, visible: visible, columns: visibleColumns, frameDraws: frameDraws)
         }
 
@@ -93,7 +98,8 @@
             let columns = visibleColumns
             tiles.releaseOffscreen(
                 keeping: CGRect(
-                    x: columns.lowerBound, y: visible.minY, width: columns.upperBound - columns.lowerBound,
+                    x: columns.lowerBound, y: visible.minY,
+                    width: columns.upperBound - columns.lowerBound,
                     height: visible.height))
         }
 

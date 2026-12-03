@@ -89,7 +89,9 @@ public final class FontWidthTable: @unchecked Sendable {
         let traits = CTFontGetSymbolicTraits(font).rawValue
         let key = CacheKey(name: name, sizeBits: Double(size).bitPattern, traits: traits)
         let slot = tableCache.withLock { state -> Slot in
-            if let existing = state.slots[key]?.first(where: { CFEqual($0.font, font) }) { return existing }
+            if let existing = state.slots[key]?.first(where: { CFEqual($0.font, font) }) {
+                return existing
+            }
             let slot = Slot(font: font)
             state.slots[key, default: []].append(slot)
             return slot
@@ -173,7 +175,8 @@ public final class FontWidthTable: @unchecked Sendable {
             for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
                 let gc = CTRunGetGlyphCount(run)
                 guard gc > 0 else { continue }
-                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run) {
+                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run)
+                {
                     for m in 0..<gc { unitAdv[idxPtr[m]] += Double(advPtr[m].width) }
                 } else {
                     var ra = [CGSize](repeating: .zero, count: gc)
@@ -188,7 +191,8 @@ public final class FontWidthTable: @unchecked Sendable {
                 let a = Int(ascii[ri])
                 for b in ascii {
                     let bi = Int(b)
-                    let k = Float((unitAdv[off] + unitAdv[off + 1]) - Double(widths[a]) - Double(widths[bi]))
+                    let k = Float(
+                        (unitAdv[off] + unitAdv[off + 1]) - Double(widths[a]) - Double(widths[bi]))
                     if abs(k) > 1e-5 {
                         kern[a * 128 + bi] = k
                         anyKern = true
@@ -207,7 +211,9 @@ public final class FontWidthTable: @unchecked Sendable {
     }
 
     @inline(__always)
-    public static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat) -> CGFloat {
+    public static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat)
+        -> CGFloat
+    {
         guard tabInterval > 0 else { return x + fallbackAdvance }
         return (floor((x + 0.001) / tabInterval) + 1) * tabInterval
     }

@@ -185,8 +185,10 @@ public struct TextLine: Equatable, Sendable {
         byteStart = Int32(truncatingIfNeeded: fastASCIIByteRange?.lowerBound ?? 0)
         byteEnd = fastASCIIByteRange.map { Int32(truncatingIfNeeded: $0.upperBound) } ?? -1
         flags =
-            (isParagraphStart ? Self.paragraphStartFlag : 0) | (endsWithNewline ? Self.newlineFlag : 0)
-            | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0) | (hasTabs ? Self.tabsFlag : 0)
+            (isParagraphStart ? Self.paragraphStartFlag : 0)
+            | (endsWithNewline ? Self.newlineFlag : 0)
+            | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0)
+            | (hasTabs ? Self.tabsFlag : 0)
             | (bidiIsRTL ? Self.rtlFlag : 0)
     }
 

@@ -4,6 +4,7 @@ import Foundation
 import QuartzCore
 import Synchronization
 import Testing
+
 @testable import AquaCanvas
 
 private struct GatedItem: CanvasItem {
@@ -26,7 +27,9 @@ private struct GatedItem: CanvasItem {
 
     func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat { 40 }
 
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem {
+    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
+    {
         let count = runs.value.withLock {
             $0 += 1
             return $0
@@ -56,9 +59,11 @@ struct LayoutQueueAndRenderTests {
         let key1 = LayoutKey(contentVersion: 0, width: 400, styleVersion: style.version)
         let key2 = LayoutKey(contentVersion: 0, width: 320, styleVersion: style.version)
         let job1 = LayoutQueue.Job(
-            id: "prepare|r1", work: .prepare(.init(item: item, key: key1, style: style)), priority: 0)
+            id: "prepare|r1", work: .prepare(.init(item: item, key: key1, style: style)),
+            priority: 0)
         let job2 = LayoutQueue.Job(
-            id: "prepare|r1", work: .prepare(.init(item: item, key: key2, style: style)), priority: 0)
+            id: "prepare|r1", work: .prepare(.init(item: item, key: key2, style: style)),
+            priority: 0)
 
         await queue.submit(urgent: [job1], generation: 1, replacingUrgent: true)
         for _ in 0..<100 where !gate.started.withLock({ $0 }) {
@@ -92,11 +97,15 @@ struct LayoutQueueAndRenderTests {
         let urgItem = TestTextItem(id: "u1", text: "Urgent content")
         let key = LayoutKey(contentVersion: 0, width: 400, styleVersion: style.version)
         await queue.setBackfill([
-            LayoutQueue.Job(id: "prepare|b1", work: .prepare(.init(item: backItem, key: key, style: style)), priority: 100)
+            LayoutQueue.Job(
+                id: "prepare|b1", work: .prepare(.init(item: backItem, key: key, style: style)),
+                priority: 100)
         ])
         await queue.submit(
             urgent: [
-                LayoutQueue.Job(id: "prepare|u1", work: .prepare(.init(item: urgItem, key: key, style: style)), priority: 0)
+                LayoutQueue.Job(
+                    id: "prepare|u1", work: .prepare(.init(item: urgItem, key: key, style: style)),
+                    priority: 0)
             ], generation: 1, replacingUrgent: true)
 
         for _ in 0..<50 where urgentDelivered.withLock({ $0 }) == 0 {
@@ -116,7 +125,9 @@ struct LayoutQueueAndRenderTests {
 
 private struct TopRowFill: CanvasPreparedItem {
     let height: CGFloat
-    func draw(in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool) {
+    func draw(
+        in context: CGContext, clip: CGRect, palette: TextPalette, drawsScrollableRegion: Bool
+    ) {
         context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
     }
@@ -131,7 +142,8 @@ struct BandPlacementTests {
         let bitmap = try #require(
             BandRasterizer.bitmap(
                 BandRaster(
-                    content: TopRowFill(height: 37), palette: .fallback, drawsScrollableRegion: true, rect: rect,
+                    content: TopRowFill(height: 37), palette: .fallback,
+                    drawsScrollableRegion: true, rect: rect,
                     scale: 1, colorSpace: CanvasItemLayer.colorSpace)))
         #expect(bitmap.surface.height > 37)
         let band = CanvasBandLayer()
@@ -146,7 +158,8 @@ struct BandPlacementTests {
         let context = try #require(
             CGContext(
                 data: nil, width: 40, height: 37, bitsPerComponent: 8, bytesPerRow: 160,
-                space: CanvasItemLayer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                space: CanvasItemLayer.colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         root.render(in: context)
         let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
         // CGContext rows run bottom-up in memory: the band's top row is the last row.

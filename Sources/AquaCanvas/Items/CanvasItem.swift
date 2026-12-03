@@ -33,7 +33,8 @@ public struct CanvasMenuAction {
     public let systemImage: String?
     public let action: @MainActor () -> Void
 
-    public init(title: String, systemImage: String? = nil, action: @escaping @MainActor () -> Void) {
+    public init(title: String, systemImage: String? = nil, action: @escaping @MainActor () -> Void)
+    {
         self.title = title
         self.systemImage = systemImage
         self.action = action
@@ -138,16 +139,17 @@ public protocol CanvasItem: Sendable {
     var selectionGroupID: String? { get }
     func isContentEqual(to other: any CanvasItem) -> Bool
     func estimatedHeight(width: CGFloat, style: TextStyle) -> CGFloat
-    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?) -> any CanvasPreparedItem
+    func prepare(width: CGFloat, style: TextStyle, previous: (any CanvasPreparedItem)?)
+        -> any CanvasPreparedItem
 }
 
-public extension CanvasItem {
-    var groupID: String { id }
-    var selectionGroupID: String? { nil }
+extension CanvasItem {
+    public var groupID: String { id }
+    public var selectionGroupID: String? { nil }
 }
 
-public extension CanvasItem where Self: Equatable {
-    func isContentEqual(to other: any CanvasItem) -> Bool {
+extension CanvasItem where Self: Equatable {
+    public func isContentEqual(to other: any CanvasItem) -> Bool {
         guard let other = other as? Self else { return false }
         return self == other
     }
@@ -159,8 +161,8 @@ public protocol SelectableCanvasItem: CanvasItem {
     func selectableText(style: TextStyle) -> String?
 }
 
-public extension SelectableCanvasItem {
-    var isSelectable: Bool { true }
+extension SelectableCanvasItem {
+    public var isSelectable: Bool { true }
 }
 
 public protocol ExpandableCanvasItem: CanvasItem {
@@ -168,8 +170,8 @@ public protocol ExpandableCanvasItem: CanvasItem {
     func renderedSelectableText(style: TextStyle) -> String?
 }
 
-public extension ExpandableCanvasItem {
-    func renderedSelectableText(style: TextStyle) -> String? { nil }
+extension ExpandableCanvasItem {
+    public func renderedSelectableText(style: TextStyle) -> String? { nil }
 }
 
 public protocol AccessibleCanvasItem: CanvasItem {

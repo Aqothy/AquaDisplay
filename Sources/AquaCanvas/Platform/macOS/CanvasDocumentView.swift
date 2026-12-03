@@ -105,7 +105,9 @@
 
         private var clip: NSClipView? { enclosingScrollView?.contentView }
         public var scale: CGFloat { window?.backingScaleFactor ?? 2 }
-        public var colorSpace: CGColorSpace { window?.colorSpace?.cgColorSpace ?? CanvasItemLayer.colorSpace }
+        public var colorSpace: CGColorSpace {
+            window?.colorSpace?.cgColorSpace ?? CanvasItemLayer.colorSpace
+        }
 
         public override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -125,14 +127,17 @@
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(
-                self, selector: #selector(clipDidChange), name: NSView.boundsDidChangeNotification, object: clip)
+                self, selector: #selector(clipDidChange), name: NSView.boundsDidChangeNotification,
+                object: clip)
             NotificationCenter.default.addObserver(
-                self, selector: #selector(clipDidChange), name: NSView.frameDidChangeNotification, object: clip)
+                self, selector: #selector(clipDidChange), name: NSView.frameDidChangeNotification,
+                object: clip)
             updatePalette()
             if let window {
                 for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                     NotificationCenter.default.addObserver(
-                        self, selector: #selector(windowKeyStateDidChange), name: name, object: window)
+                        self, selector: #selector(windowKeyStateDidChange), name: name,
+                        object: window)
                 }
             }
             displayLink?.invalidate()
@@ -161,7 +166,10 @@
         private func updatePalette() {
             let name = effectiveAppearance.name
             let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            guard name != paletteAppearance || increasedContrast != paletteIncreasedContrast || palette == nil else {
+            guard
+                name != paletteAppearance || increasedContrast != paletteIncreasedContrast
+                    || palette == nil
+            else {
                 return
             }
             paletteAppearance = name
@@ -185,7 +193,8 @@
             let width = scrollView.contentSize.width
             if frame.width != width { setFrameSize(NSSize(width: width, height: frame.height)) }
             if scrollView.contentView.bounds.origin.x != 0 {
-                scrollView.contentView.scroll(to: NSPoint(x: 0, y: scrollView.contentView.bounds.origin.y))
+                scrollView.contentView.scroll(
+                    to: NSPoint(x: 0, y: scrollView.contentView.bounds.origin.y))
             }
         }
 
@@ -198,7 +207,8 @@
             if rowsView.frame != bounds { rowsView.frame = bounds }
             let colW = controller.columnWidth
             let colX = max(0, ((bounds.width - colW) / 2).rounded(.down))
-            let accFrame = NSRect(x: colX, y: 0, width: max(colW, bounds.width - colX), height: bounds.height)
+            let accFrame = NSRect(
+                x: colX, y: 0, width: max(colW, bounds.width - colX), height: bounds.height)
             if accessoriesView.frame != accFrame { accessoriesView.frame = accFrame }
         }
 
@@ -218,7 +228,8 @@
         public var viewport: CanvasViewport? {
             guard let clip, clip.bounds.width > 0, clip.bounds.height > 0 else { return nil }
             return CanvasViewport(
-                size: clip.bounds.size, topInset: clip.contentInsets.top, bottomInset: clip.contentInsets.bottom)
+                size: clip.bounds.size, topInset: clip.contentInsets.top,
+                bottomInset: clip.contentInsets.bottom)
         }
 
         public var viewportTop: CGFloat {
@@ -279,7 +290,9 @@
                 needsLayout = true
                 return
             }
-            guard let clip, mounter.needsPlacement(visible: clip.documentVisibleRect) else { return }
+            guard let clip, mounter.needsPlacement(visible: clip.documentVisibleRect) else {
+                return
+            }
             placeItems()
         }
 
@@ -293,21 +306,26 @@
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
             mounter.place(
-                controller, visible: clip.documentVisibleRect, documentWidth: bounds.width, palette: palette,
+                controller, visible: clip.documentVisibleRect, documentWidth: bounds.width,
+                palette: palette,
                 scale: scale, colorSpace: colorSpace, showsContent: isContentVisible)
         }
 
         // MARK: CanvasItemMounterDelegate
 
         public func showScrollableRegion(
-            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
+            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint,
+            drawn: CGRect,
             visible: CGRect
         ) {
-            let scroller = wideBlocks[itemID] ?? wideBlockPool.popLast() ?? CanvasWideBlockScrollView()
+            let scroller =
+                wideBlocks[itemID] ?? wideBlockPool.popLast() ?? CanvasWideBlockScrollView()
             if wideBlocks[itemID] == nil {
                 wideBlocks[itemID] = scroller
                 scroller.outerScrollView = enclosingScrollView
-                if scroller.superview == nil { addSubview(scroller, positioned: .below, relativeTo: accessoriesView) }
+                if scroller.superview == nil {
+                    addSubview(scroller, positioned: .below, relativeTo: accessoriesView)
+                }
                 scroller.isHidden = false
                 scroller.onReaderScroll = { [weak self] in self?.wideBlockDidScroll($0) }
             }
@@ -315,9 +333,11 @@
             if scroller.frame != frame { scroller.frame = frame }
             guard let palette else { return }
             let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            let localVisible = visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            let localVisible =
+                visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
             scroller.show(
-                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0, region: region, key: key,
+                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0,
+                region: region, key: key,
                 palette: palette, scale: scale, colorSpace: colorSpace,
                 drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
@@ -328,11 +348,14 @@
             controller.pauseBackfillBriefly(rebuildAfter: false)
         }
 
-        public func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {
+        public func showScrollableRegionSelection(
+            itemID: String, range: Range<Int>?, color: CGColor
+        ) {
             wideBlocks[itemID]?.showSelection(range, color: color)
         }
 
-        public func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint) {
+        public func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint)
+        {
             var buttons = accessoryButtons[itemID] ?? []
             while buttons.count > accessories.count { recycle(buttons.removeLast()) }
             while buttons.count < accessories.count {
@@ -352,13 +375,15 @@
                 } else {
                     button.isHidden = false
                 }
-                let frame = accessory.frame.offsetBy(dx: origin.x - accessoriesView.frame.minX, dy: origin.y)
+                let frame = accessory.frame.offsetBy(
+                    dx: origin.x - accessoriesView.frame.minX, dy: origin.y)
                 if button.frame != frame { button.frame = frame }
                 button.show(accessory.kind)
                 button.onResolveCopy = { [weak self] id in self?.onResolveCopy?(id) ?? "" }
                 button.onMenu = { [weak self] id, button in
                     guard let menu = self?.accessoryMenu?(id) else { return }
-                    NSMenu(menu).popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
+                    NSMenu(menu).popUp(
+                        positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 2), in: button)
                 }
             }
             accessoryButtons[itemID] = buttons
@@ -409,10 +434,13 @@
         public override func accessibilityLabel() -> String? { canvasAccessibilityLabel }
 
         public override func accessibilityChildren() -> [Any]? {
-            guard let window, let clip = enclosingScrollView?.contentView else { return super.accessibilityChildren() }
+            guard let window, let clip = enclosingScrollView?.contentView else {
+                return super.accessibilityChildren()
+            }
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
-                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height, columnX: columnX)
+                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height,
+                columnX: columnX)
             var children: [Any] = items.map { item in
                 let element = CanvasAccessibilityElement()
                 element.setAccessibilityParent(self)

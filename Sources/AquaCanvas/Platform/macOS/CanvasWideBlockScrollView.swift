@@ -84,14 +84,18 @@
         ) {
             let isNewItem = self.itemID != itemID
             self.itemID = itemID
-            let target = NSRect(x: 0, y: 0, width: max(frame.width, region.contentWidth), height: region.frame.height)
+            let target = NSRect(
+                x: 0, y: 0, width: max(frame.width, region.contentWidth),
+                height: region.frame.height)
             let resized = body.frame != target
             if resized { body.frame = target }
             if isNewItem { scroll(toX: offset) }
             let minX = max(0, contentView.bounds.minX)
             body.tiles.show(
-                itemID: itemID, region: region, key: key, palette: palette, scale: scale, colorSpace: colorSpace,
-                drawn: drawn, visible: visible, columns: minX...(minX + max(frame.width, contentView.bounds.width)),
+                itemID: itemID, region: region, key: key, palette: palette, scale: scale,
+                colorSpace: colorSpace,
+                drawn: drawn, visible: visible,
+                columns: minX...(minX + max(frame.width, contentView.bounds.width)),
                 frameDraws: frameDraws)
             if resized { reflectScrolledClipView(contentView) }
         }
@@ -116,11 +120,17 @@
             let dy = abs(event.scrollingDeltaY)
             let isGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
             if !isGesture {
-                if dx > dy { super.scrollWheel(with: event) } else { outerScrollView?.scrollWheel(with: event) }
+                if dx > dy {
+                    super.scrollWheel(with: event)
+                } else {
+                    outerScrollView?.scrollWheel(with: event)
+                }
                 return
             }
             if event.phase.contains(.began) || event.phase.contains(.mayBegin) { gestureAxis = nil }
-            if gestureAxis == nil, dx != 0 || dy != 0 { gestureAxis = dx > dy ? .horizontal : .vertical }
+            if gestureAxis == nil, dx != 0 || dy != 0 {
+                gestureAxis = dx > dy ? .horizontal : .vertical
+            }
             if gestureAxis == .horizontal {
                 super.scrollWheel(with: event)
             } else {

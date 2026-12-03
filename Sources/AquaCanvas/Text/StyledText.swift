@@ -8,7 +8,8 @@ public struct StyledRun: Equatable, Sendable {
     public var style: TextRunStyle
     public var tabInterval: CGFloat
 
-    public init(range: Range<Int>, font: CanvasFont, style: TextRunStyle, tabInterval: CGFloat = 0) {
+    public init(range: Range<Int>, font: CanvasFont, style: TextRunStyle, tabInterval: CGFloat = 0)
+    {
         self.range = range
         self.font = font
         self.style = style
@@ -40,7 +41,9 @@ public struct StyledText: Sendable {
         }
     }
 
-    public mutating func append(_ string: String, font: CanvasFont, style: TextRunStyle, tabInterval: CGFloat = 0) {
+    public mutating func append(
+        _ string: String, font: CanvasFont, style: TextRunStyle, tabInterval: CGFloat = 0
+    ) {
         guard !string.isEmpty else { return }
         let start = length
         let count = string.utf16.count
@@ -54,7 +57,9 @@ public struct StyledText: Sendable {
         {
             runs[lastIndex].range = runs[lastIndex].range.lowerBound..<length
         } else {
-            runs.append(StyledRun(range: start..<length, font: font, style: style, tabInterval: tabInterval))
+            runs.append(
+                StyledRun(range: start..<length, font: font, style: style, tabInterval: tabInterval)
+            )
         }
     }
 
@@ -62,7 +67,8 @@ public struct StyledText: Sendable {
         guard range.length > 0 else { return }
         let lo = range.location
         let hi = NSMaxRange(range)
-        for index in runs.indices where runs[index].range.lowerBound >= lo && runs[index].range.upperBound <= hi {
+        for index in runs.indices
+        where runs[index].range.lowerBound >= lo && runs[index].range.upperBound <= hi {
             runs[index].tabInterval = interval
         }
     }
@@ -85,8 +91,11 @@ public struct StyledText: Sendable {
     ) -> NSAttributedString {
         guard !range.isEmpty else { return NSAttributedString() }
         let len = range.count
-        let cfSub = CFStringCreateWithSubstring(nil, text as CFString, CFRange(location: range.lowerBound, length: len))
-        guard let attributed = CFAttributedStringCreateMutable(nil, len) else { return NSAttributedString() }
+        let cfSub = CFStringCreateWithSubstring(
+            nil, text as CFString, CFRange(location: range.lowerBound, length: len))
+        guard let attributed = CFAttributedStringCreateMutable(nil, len) else {
+            return NSAttributedString()
+        }
         CFAttributedStringBeginEditing(attributed)
         CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfSub)
 
@@ -116,7 +125,9 @@ public struct StyledText: Sendable {
                 let runFont = run.font.font
                 let runColor = palette != nil ? run.style.color : .primary
                 let runTab = run.tabInterval
-                while idx < runs.count, runs[idx].range.lowerBound == segHi, runs[idx].range.lowerBound < range.upperBound {
+                while idx < runs.count, runs[idx].range.lowerBound == segHi,
+                    runs[idx].range.lowerBound < range.upperBound
+                {
                     let next = runs[idx]
                     guard next.tabInterval == runTab,
                         palette == nil || next.style.color == runColor,
@@ -130,13 +141,18 @@ public struct StyledText: Sendable {
             let cfRange = CFRange(location: segLo - range.lowerBound, length: segHi - segLo)
             CFAttributedStringSetAttribute(attributed, cfRange, kCTFontAttributeName, run.font.font)
             if let palette, let cgColor = palette.color(run.style.color) {
-                CFAttributedStringSetAttribute(attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
             }
             if includeStyleIndex {
-                CFAttributedStringSetAttribute(attributed, cfRange, styleCFKey, NSNumber(value: runIndex))
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, styleCFKey, NSNumber(value: runIndex))
             }
-            if let pStyle = paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection) {
-                CFAttributedStringSetAttribute(attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
+            if let pStyle = paragraphStyle(
+                tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection)
+            {
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
             }
         }
         CFAttributedStringEndEditing(attributed)
@@ -159,7 +175,8 @@ public struct StyledText: Sendable {
             default: return makeParagraphStyle(tabInterval: 0, baseWritingDirection: dir)
             }
         }
-        return makeParagraphStyle(tabInterval: tabInterval, baseWritingDirection: baseWritingDirection)
+        return makeParagraphStyle(
+            tabInterval: tabInterval, baseWritingDirection: baseWritingDirection)
     }
 
     private static func makeParagraphStyle(
@@ -174,15 +191,18 @@ public struct StyledText: Sendable {
                     if tabInterval > 0 {
                         settings.append(
                             CTParagraphStyleSetting(
-                                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: stopsPtr))
+                                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size,
+                                value: stopsPtr))
                         settings.append(
                             CTParagraphStyleSetting(
-                                spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: intervalPtr))
+                                spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size,
+                                value: intervalPtr))
                     }
                     if baseWritingDirection != nil {
                         settings.append(
                             CTParagraphStyleSetting(
-                                spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
+                                spec: .baseWritingDirection,
+                                valueSize: MemoryLayout<CTWritingDirection>.size,
                                 value: dirPtr))
                     }
                     return CTParagraphStyleCreate(settings, settings.count)

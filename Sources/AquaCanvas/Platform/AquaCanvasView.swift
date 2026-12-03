@@ -73,7 +73,8 @@ public struct AquaCanvasView {
             scrollView.accessoryMenu = accessoryMenu
             scrollView.onResolveCopy = onResolveCopy
             scrollView.onTapItem = onTapItem
-            scrollView.setViewportInsets(UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
+            scrollView.setViewportInsets(
+                UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
         }
     }
 #endif

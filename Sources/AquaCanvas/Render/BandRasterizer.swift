@@ -52,7 +52,8 @@ public enum BandRasterizer {
         let width = Int((raster.rect.width * raster.scale).rounded(.up))
         let height = Int((raster.rect.height * raster.scale).rounded(.up))
         guard width > 0, height > 0,
-            let acquired = BandSurfacePool.shared.acquire(width: width, height: height, colorSpace: raster.colorSpace)
+            let acquired = BandSurfacePool.shared.acquire(
+                width: width, height: height, colorSpace: raster.colorSpace)
         else { return nil }
         let surface = acquired.surface
         surface.lock(options: [], seed: nil)
@@ -66,7 +67,8 @@ public enum BandRasterizer {
             let context = CGContext(
                 data: surface.baseAddress, width: width, height: height, bitsPerComponent: 8,
                 bytesPerRow: surface.bytesPerRow, space: raster.colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         context.scaleBy(x: raster.scale, y: raster.scale)
         context.translateBy(x: 0, y: CGFloat(height) / raster.scale)
@@ -128,7 +130,8 @@ private final class BandSurfacePool: @unchecked Sendable {
             let hit: IOSurface? = state.withLock { st in
                 guard
                     let index = st.entries.lastIndex(where: {
-                        $0.surface.width == width && $0.surface.height == height && $0.colorSpaceName == name
+                        $0.surface.width == width && $0.surface.height == height
+                            && $0.colorSpaceName == name
                             && !$0.surface.isInUse
                     })
                 else { return nil }
@@ -141,7 +144,8 @@ private final class BandSurfacePool: @unchecked Sendable {
         }
         guard
             let surface = IOSurface(properties: [
-                .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: BandRasterizer.pixelFormat,
+                .width: width, .height: height, .bytesPerElement: 4,
+                .pixelFormat: BandRasterizer.pixelFormat,
                 .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4),
             ])
         else { return nil }
@@ -158,13 +162,15 @@ private final class BandSurfacePool: @unchecked Sendable {
         let schedulesDrain = state.withLock { st -> Bool in
             for bitmap in bitmaps {
                 let bytes = bitmap.surface.allocationSize
-                guard let name = bitmap.colorSpaceName, bitmap.surface.pixelFormat == BandRasterizer.pixelFormat,
+                guard let name = bitmap.colorSpaceName,
+                    bitmap.surface.pixelFormat == BandRasterizer.pixelFormat,
                     bytes > 0, bytes <= Self.maxBytes / 2
                 else {
                     evicted.append(bitmap.surface)
                     continue
                 }
-                st.entries.append(Entry(surface: bitmap.surface, colorSpaceName: name, bytes: bytes))
+                st.entries.append(
+                    Entry(surface: bitmap.surface, colorSpaceName: name, bytes: bytes))
                 st.totalBytes += bytes
             }
             var dropCount = 0
@@ -219,7 +225,9 @@ private final class BandSurfacePool: @unchecked Sendable {
         }
     }
 
-    private func colorSpacePropertyList(_ colorSpace: CGColorSpace, name: String?) -> CFPropertyList? {
+    private func colorSpacePropertyList(_ colorSpace: CGColorSpace, name: String?)
+        -> CFPropertyList?
+    {
         guard let name else { return colorSpace.copyPropertyList() }
         return state.withLock { st in
             if let cached = st.colorSpacePlists[name] { return cached }

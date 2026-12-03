@@ -60,7 +60,9 @@ public final class TextPalette: @unchecked Sendable {
         case .tertiary: tertiary
         case .clear: nil
         case .rgba(let red, let green, let blue, let alpha):
-            CGColor(srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: CGFloat(alpha))
+            CGColor(
+                srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
+                alpha: CGFloat(alpha))
         }
     }
 }
@@ -77,7 +79,8 @@ extension TextPalette {
                     tertiary: NSColor.tertiaryLabelColor.cgColor,
                     separator: NSColor.separatorColor.cgColor,
                     inlineCodeBackground: NSColor.labelColor.withAlphaComponent(0.07).cgColor,
-                    surfaceBackground: NSColor.labelColor.withAlphaComponent(isDark ? 0.11 : 0.055).cgColor,
+                    surfaceBackground: NSColor.labelColor.withAlphaComponent(isDark ? 0.11 : 0.055)
+                        .cgColor,
                     surfaceBorder: NSColor.labelColor.withAlphaComponent(0.08).cgColor,
                     accentSurface: NSColor.controlAccentColor.withAlphaComponent(0.15).cgColor,
                     warning: NSColor.systemOrange.withAlphaComponent(0.12).cgColor,

@@ -12,7 +12,8 @@ public enum TextDiff {
             before.prepared === after.prepared
             ? Int.max
             : firstDifferingUTF16(
-                before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs, newRuns: after.prepared.runs)
+                before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
+                newRuns: after.prepared.runs)
         let shared = min(before.lines.count, after.lines.count)
         let margin: CGFloat = 2
         for index in 0..<shared {
@@ -22,24 +23,30 @@ public enum TextDiff {
                 return max(0, min(old.top, new.top) - margin)
             }
             if before.prepared.hasParagraphDecorations || after.prepared.hasParagraphDecorations {
-                let oldPara = before.prepared.paragraphs.indices.contains(old.paragraphIndex)
+                let oldPara =
+                    before.prepared.paragraphs.indices.contains(old.paragraphIndex)
                     ? before.prepared.paragraphs[old.paragraphIndex].styled : nil
-                let newPara = after.prepared.paragraphs.indices.contains(new.paragraphIndex)
+                let newPara =
+                    after.prepared.paragraphs.indices.contains(new.paragraphIndex)
                     ? after.prepared.paragraphs[new.paragraphIndex].styled : nil
                 if oldPara?.quoteBars != newPara?.quoteBars || oldPara?.isRule != newPara?.isRule
                     || oldPara?.taskMarker?.x != newPara?.taskMarker?.x
                     || oldPara?.taskMarker?.checked != newPara?.taskMarker?.checked
                     || (oldPara?.isRule == true && before.availableWidth != after.availableWidth)
                 {
-                    return max(0, min(old.top, new.top) - max(margin, max(old.gapAbove, new.gapAbove)))
+                    return max(
+                        0, min(old.top, new.top) - max(margin, max(old.gapAbove, new.gapAbove)))
                 }
             }
         }
         if before.lines.count == after.lines.count {
-            return firstDiffUTF16 == Int.max ? .infinity : max(0, min(before.size.height, after.size.height) - margin)
+            return firstDiffUTF16 == Int.max
+                ? .infinity : max(0, min(before.size.height, after.size.height) - margin)
         }
         let extra = shared < before.lines.count ? before.lines[shared] : after.lines[shared]
-        let extraGap = (before.prepared.hasParagraphDecorations || after.prepared.hasParagraphDecorations) ? extra.gapAbove : 0
+        let extraGap =
+            (before.prepared.hasParagraphDecorations || after.prepared.hasParagraphDecorations)
+            ? extra.gapAbove : 0
         return max(0, extra.top - max(margin, extraGap))
     }
 
@@ -53,7 +60,8 @@ public enum TextDiff {
             let x = oldRuns[i]
             let y = newRuns[i]
             if x != y {
-                if x.style == y.style && x.tabInterval == y.tabInterval && CFEqual(x.font.font, y.font.font)
+                if x.style == y.style && x.tabInterval == y.tabInterval
+                    && CFEqual(x.font.font, y.font.font)
                     && x.range.lowerBound == y.range.lowerBound
                 {
                     runDiff = min(x.range.upperBound, y.range.upperBound)
@@ -78,7 +86,8 @@ public enum TextDiff {
             while start > 0, start < bytes.count, bytes[start] & 0xC0 == 0x80 { start -= 1 }
             return start
         }
-        return a.utf16.distance(from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
+        return a.utf16.distance(
+            from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
     }
 
     public static func firstDifferingByte(_ a: String, _ b: String) -> Int? {

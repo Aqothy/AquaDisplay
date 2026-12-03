@@ -97,13 +97,18 @@
             CanvasTextPosition(controller?.lastTextPosition ?? emptyPosition)
         }
 
-        public func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
-            guard let from = position(fromPosition), let to = position(toPosition) else { return nil }
+        public func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition)
+            -> UITextRange?
+        {
+            guard let from = position(fromPosition), let to = position(toPosition) else {
+                return nil
+            }
             return range(from, to)
         }
 
         private func range(_ a: TextPosition, _ b: TextPosition) -> CanvasTextRange {
-            controller?.isBefore(b, a) == true ? CanvasTextRange(from: b, to: a) : CanvasTextRange(from: a, to: b)
+            controller?.isBefore(b, a) == true
+                ? CanvasTextRange(from: b, to: a) : CanvasTextRange(from: a, to: b)
         }
 
         public func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
@@ -136,7 +141,9 @@
             }
         }
 
-        public func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        public func compare(_ position: UITextPosition, to other: UITextPosition)
+            -> ComparisonResult
+        {
             guard let a = self.position(position), let b = self.position(other), a != b,
                 let before = controller?.isBefore(a, b)
             else { return .orderedSame }
@@ -148,7 +155,9 @@
             return controller?.offset(from: a, to: b) ?? 0
         }
 
-        public func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        public func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection)
+            -> UITextPosition?
+        {
             switch direction {
             case .left, .up: range.start
             default: range.end
@@ -187,7 +196,8 @@
                     controller?.setSelection(nil)
                     return
                 }
-                controller?.setSelection(CanvasSelection(anchor: range.from.position, focus: range.to.position))
+                controller?.setSelection(
+                    CanvasSelection(anchor: range.from.position, focus: range.to.position))
             }
         }
 
@@ -196,21 +206,25 @@
         public func firstRect(for range: UITextRange) -> CGRect {
             guard let range = range as? CanvasTextRange, let controller else { return .null }
             return controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, columnX: columnX(), scrollX: scrollX
+                from: range.from.position, to: range.to.position, columnX: columnX(),
+                scrollX: scrollX
             ).first?.rect
-                ?? controller.caretRect(for: range.from.position, columnX: columnX(), scrollX: scrollX)
+                ?? controller.caretRect(
+                    for: range.from.position, columnX: columnX(), scrollX: scrollX)
                 ?? .null
         }
 
         public func caretRect(for position: UITextPosition) -> CGRect {
             guard let position = self.position(position) else { return .null }
-            return controller?.caretRect(for: position, columnX: columnX(), scrollX: scrollX) ?? .null
+            return controller?.caretRect(for: position, columnX: columnX(), scrollX: scrollX)
+                ?? .null
         }
 
         public func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
             guard let range = range as? CanvasTextRange, let controller else { return [] }
             let items = controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, columnX: columnX(), scrollX: scrollX)
+                from: range.from.position, to: range.to.position, columnX: columnX(),
+                scrollX: scrollX)
             return items.map { CanvasSelectionRect($0.rect, isStart: $0.isStart, isEnd: $0.isEnd) }
         }
 
@@ -219,7 +233,8 @@
                 .map(CanvasTextPosition.init)
         }
 
-        public func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+        public func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition?
+        {
             guard let closest = closestPosition(to: point) else { return nil }
             if compare(closest, to: range.start) == .orderedAscending { return range.start }
             if compare(closest, to: range.end) == .orderedDescending { return range.end }
@@ -227,7 +242,9 @@
         }
 
         public func characterRange(at point: CGPoint) -> UITextRange? {
-            guard let start = controller?.textPosition(atDocumentPoint: point, columnX: columnX(), scrollX: scrollX),
+            guard
+                let start = controller?.textPosition(
+                    atDocumentPoint: point, columnX: columnX(), scrollX: scrollX),
                 let cluster = controller?.characterRange(around: start)
             else { return nil }
             return CanvasTextRange(from: cluster.anchor, to: cluster.focus)
@@ -251,20 +268,29 @@
             }
         }
 
-        public func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        public func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement])
+            -> UIMenu?
+        {
             guard let provider = menuActions, let context = controller?.selectionContext() else {
                 return UIMenu(children: suggestedActions)
             }
             let custom = provider(context)
             guard !custom.isEmpty else { return UIMenu(children: suggestedActions) }
             let uiActions = custom.map { action in
-                UIAction(title: action.title, image: action.systemImage.flatMap { UIImage(systemName: $0) }) { _ in
+                UIAction(
+                    title: action.title,
+                    image: action.systemImage.flatMap { UIImage(systemName: $0) }
+                ) { _ in
                     action.action()
                 }
             }
             // Place custom actions immediately after .standardEdit so they stay inline instead of behind overflow.
-            let standardEdit = suggestedActions.filter { ($0 as? UIMenu)?.identifier == .standardEdit }
-            let otherSuggested = suggestedActions.filter { ($0 as? UIMenu)?.identifier != .standardEdit }
+            let standardEdit = suggestedActions.filter {
+                ($0 as? UIMenu)?.identifier == .standardEdit
+            }
+            let otherSuggested = suggestedActions.filter {
+                ($0 as? UIMenu)?.identifier != .standardEdit
+            }
             return UIMenu(children: standardEdit + uiActions + otherSuggested)
         }
 
@@ -284,11 +310,15 @@
             for position: UITextPosition, in direction: UITextStorageDirection
         ) -> NSWritingDirection { .natural }
 
-        public func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+        public func setBaseWritingDirection(
+            _ writingDirection: NSWritingDirection, for range: UITextRange
+        ) {}
     }
 
     extension CanvasTextInputView: UITextInteractionDelegate {
-        public func interactionShouldBegin(_ interaction: UITextInteraction, at point: CGPoint) -> Bool {
+        public func interactionShouldBegin(_ interaction: UITextInteraction, at point: CGPoint)
+            -> Bool
+        {
             hasText
         }
 
@@ -300,16 +330,21 @@
     // Clamp word and sentence tokenization to the current item or table cell so double-tap does not bleed across items.
     extension CanvasTextInputView: UITextInputTokenizer {
         private func isBackward(_ direction: UITextDirection) -> Bool {
-            direction == .storage(.backward) || direction == .layout(.left) || direction == .layout(.up)
+            direction == .storage(.backward) || direction == .layout(.left)
+                || direction == .layout(.up)
         }
 
         public func rangeEnclosingPosition(
-            _ position: UITextPosition, with granularity: UITextGranularity, inDirection direction: UITextDirection
+            _ position: UITextPosition, with granularity: UITextGranularity,
+            inDirection direction: UITextDirection
         ) -> UITextRange? {
             guard granularity == .word || granularity == .sentence else {
-                return baseTokenizer.rangeEnclosingPosition(position, with: granularity, inDirection: direction)
+                return baseTokenizer.rangeEnclosingPosition(
+                    position, with: granularity, inDirection: direction)
             }
-            guard let raw = baseTokenizer.rangeEnclosingPosition(position, with: granularity, inDirection: direction),
+            guard
+                let raw = baseTokenizer.rangeEnclosingPosition(
+                    position, with: granularity, inDirection: direction),
                 let rawRange = raw as? CanvasTextRange,
                 let anchor = self.position(position),
                 let controller,
@@ -318,31 +353,39 @@
             let boundStart = TextPosition(itemID: anchor.itemID, offset: bounds.lowerBound)
             let boundEnd = TextPosition(itemID: anchor.itemID, offset: bounds.upperBound)
             let clampedStart =
-                controller.isBefore(rawRange.from.position, boundStart) == true ? boundStart : rawRange.from.position
+                controller.isBefore(rawRange.from.position, boundStart) == true
+                ? boundStart : rawRange.from.position
             let clampedEnd =
-                controller.isBefore(boundEnd, rawRange.to.position) == true ? boundEnd : rawRange.to.position
+                controller.isBefore(boundEnd, rawRange.to.position) == true
+                ? boundEnd : rawRange.to.position
             guard controller.isBefore(clampedStart, clampedEnd) == true else { return nil }
             return CanvasTextRange(from: clampedStart, to: clampedEnd)
         }
 
         public func isPosition(
-            _ position: UITextPosition, atBoundary granularity: UITextGranularity, inDirection direction: UITextDirection
+            _ position: UITextPosition, atBoundary granularity: UITextGranularity,
+            inDirection direction: UITextDirection
         ) -> Bool {
             if granularity == .word || granularity == .sentence,
                 let pos = self.position(position),
                 let bounds = controller?.tokenBoundaryRange(for: pos)
             {
-                let atEdge = isBackward(direction) ? pos.offset == bounds.lowerBound : pos.offset == bounds.upperBound
+                let atEdge =
+                    isBackward(direction)
+                    ? pos.offset == bounds.lowerBound : pos.offset == bounds.upperBound
                 if atEdge { return true }
             }
-            return baseTokenizer.isPosition(position, atBoundary: granularity, inDirection: direction)
+            return baseTokenizer.isPosition(
+                position, atBoundary: granularity, inDirection: direction)
         }
 
         public func position(
-            from position: UITextPosition, toBoundary granularity: UITextGranularity, inDirection direction: UITextDirection
+            from position: UITextPosition, toBoundary granularity: UITextGranularity,
+            inDirection direction: UITextDirection
         ) -> UITextPosition? {
             guard granularity == .word || granularity == .sentence else {
-                return baseTokenizer.position(from: position, toBoundary: granularity, inDirection: direction)
+                return baseTokenizer.position(
+                    from: position, toBoundary: granularity, inDirection: direction)
             }
             guard let startPos = self.position(position),
                 let bounds = controller?.tokenBoundaryRange(for: startPos)
@@ -350,17 +393,22 @@
             let backward = isBackward(direction)
             let edge = backward ? bounds.lowerBound : bounds.upperBound
             if startPos.offset == edge { return nil }
-            guard let moved = baseTokenizer.position(from: position, toBoundary: granularity, inDirection: direction),
+            guard
+                let moved = baseTokenizer.position(
+                    from: position, toBoundary: granularity, inDirection: direction),
                 let movedPos = self.position(moved)
             else { return nil }
-            if movedPos.itemID != startPos.itemID || movedPos.offset < bounds.lowerBound || movedPos.offset > bounds.upperBound {
+            if movedPos.itemID != startPos.itemID || movedPos.offset < bounds.lowerBound
+                || movedPos.offset > bounds.upperBound
+            {
                 return CanvasTextPosition(TextPosition(itemID: startPos.itemID, offset: edge))
             }
             return moved
         }
 
         public func isPosition(
-            _ position: UITextPosition, withinTextUnit granularity: UITextGranularity, inDirection direction: UITextDirection
+            _ position: UITextPosition, withinTextUnit granularity: UITextGranularity,
+            inDirection direction: UITextDirection
         ) -> Bool {
             if granularity == .word || granularity == .sentence,
                 let pos = self.position(position),
@@ -369,7 +417,8 @@
                 if isBackward(direction), pos.offset == bounds.lowerBound { return false }
                 if !isBackward(direction), pos.offset == bounds.upperBound { return false }
             }
-            return baseTokenizer.isPosition(position, withinTextUnit: granularity, inDirection: direction)
+            return baseTokenizer.isPosition(
+                position, withinTextUnit: granularity, inDirection: direction)
         }
     }
 
@@ -383,11 +432,13 @@
             guard let controller, let scrollView = superview as? UIScrollView else { return [] }
             let visible = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
             let items = controller.accessibleItems(
-                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height, columnX: columnX())
+                minY: visible.minY - visible.height, maxY: visible.maxY + visible.height,
+                columnX: columnX())
             var ordered: [(y: CGFloat, element: Any)] = []
             var kept: [String: CanvasAccessibilityRow] = [:]
             for item in items {
-                let element = itemElements[item.id] ?? CanvasAccessibilityRow(accessibilityContainer: self)
+                let element =
+                    itemElements[item.id] ?? CanvasAccessibilityRow(accessibilityContainer: self)
                 element.accessibilityFrameInContainerSpace = item.frame
                 element.accessibilityLabel = item.label
                 switch item.role {

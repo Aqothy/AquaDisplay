@@ -90,8 +90,12 @@
                 default: .character
                 }
             var anchor = CanvasSelection(caret: position)
-            if granularity == .word, let word = controller.wordRange(around: position) { anchor = word }
-            if granularity == .paragraph, let paragraph = controller.paragraphRange(around: position) {
+            if granularity == .word, let word = controller.wordRange(around: position) {
+                anchor = word
+            }
+            if granularity == .paragraph,
+                let paragraph = controller.paragraphRange(around: position)
+            {
                 anchor = paragraph
             }
             if event.modifierFlags.contains(.shift), let current = controller.selection {
@@ -103,13 +107,17 @@
             trackMouse(from: event, anchor: anchor, granularity: granularity)
         }
 
-        private func trackMouse(from down: NSEvent, anchor: CanvasSelection, granularity: Granularity) {
+        private func trackMouse(
+            from down: NSEvent, anchor: CanvasSelection, granularity: Granularity
+        ) {
             guard let window else { return }
             var last = down
             var dragged = false
             NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 0.05)
             defer { NSEvent.stopPeriodicEvents() }
-            while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+            while let event = window.nextEvent(matching: [
+                .leftMouseDragged, .leftMouseUp, .periodic,
+            ]) {
                 switch event.type {
                 case .leftMouseDragged:
                     last = event
@@ -119,15 +127,21 @@
                     if !dragged, moved < 3 { continue }
                     dragged = true
                     _ = autoscroll(with: event)
-                    extend(anchor, granularity: granularity, to: convert(event.locationInWindow, from: nil))
+                    extend(
+                        anchor, granularity: granularity,
+                        to: convert(event.locationInWindow, from: nil))
                 case .periodic:
                     guard dragged, autoscroll(with: last) else { continue }
-                    extend(anchor, granularity: granularity, to: convert(last.locationInWindow, from: nil))
+                    extend(
+                        anchor, granularity: granularity,
+                        to: convert(last.locationInWindow, from: nil))
                 default:
                     if !dragged, granularity == .character, !down.modifierFlags.contains(.shift) {
                         controller.setSelection(nil)
                         let point = convert(event.locationInWindow, from: nil)
-                        if let url = controller.link(atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX) {
+                        if let url = controller.link(
+                            atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+                        {
                             NSWorkspace.shared.open(url)
                         }
                     }
@@ -136,7 +150,8 @@
             }
         }
 
-        private func extend(_ anchor: CanvasSelection, granularity: Granularity, to point: CGPoint) {
+        private func extend(_ anchor: CanvasSelection, granularity: Granularity, to point: CGPoint)
+        {
             guard let position = textPosition(at: point) else { return }
             var focus = position
             var fixed = anchor.anchor
@@ -146,7 +161,9 @@
                 case .word: controller.wordRange(around: position)
                 case .paragraph: controller.paragraphRange(around: position)
                 }
-            let anchorStart = controller.isBefore(anchor.anchor, anchor.focus) == false ? anchor.focus : anchor.anchor
+            let anchorStart =
+                controller.isBefore(anchor.anchor, anchor.focus) == false
+                ? anchor.focus : anchor.anchor
             let anchorEnd = anchorStart == anchor.anchor ? anchor.focus : anchor.anchor
             if let unit {
                 if controller.isBefore(position, anchorStart) == true {
@@ -158,17 +175,22 @@
                 }
             }
             let selection = CanvasSelection(anchor: fixed, focus: focus)
-            controller.setSelection(selection.isEmpty && granularity == .character ? nil : selection)
+            controller.setSelection(
+                selection.isEmpty && granularity == .character ? nil : selection)
         }
 
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            let linkURL = controller.link(atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
-            let hit = controller.strictTextPosition(atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+            let linkURL = controller.link(
+                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+            let hit = controller.strictTextPosition(
+                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
             if let hit, !isSelected(hit), !isPointNearSelection(point) {
                 controller.setSelection(controller.wordRange(around: hit))
             }
-            let hasSelection = controller.hasValidSelection && (hit != nil || linkURL == nil && isPointNearSelection(point))
+            let hasSelection =
+                controller.hasValidSelection
+                && (hit != nil || linkURL == nil && isPointNearSelection(point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
             if let linkURL {
@@ -184,11 +206,13 @@
                 if hasSelection { menu.addItem(.separator()) }
             }
             if hasSelection {
-                let lookUpItem = NSMenuItem(title: "Look Up", action: #selector(lookUp(_:)), keyEquivalent: "")
+                let lookUpItem = NSMenuItem(
+                    title: "Look Up", action: #selector(lookUp(_:)), keyEquivalent: "")
                 lookUpItem.target = self
                 menu.addItem(lookUpItem)
 
-                let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+                let copyItem = NSMenuItem(
+                    title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
                 copyItem.target = self
                 menu.addItem(copyItem)
 
@@ -196,22 +220,28 @@
                     for custom in provider(context) {
                         let item = Self.menuItem(title: custom.title, action: custom.action)
                         if let symbol = custom.systemImage {
-                            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                            item.image = NSImage(
+                                systemSymbolName: symbol, accessibilityDescription: nil)
                         }
                         menu.addItem(item)
                     }
                 }
                 menu.addItem(.separator())
-                let shareItem = LazySelectionShareItem { [weak self] in self?.controller.selectedText() ?? "" }
+                let shareItem = LazySelectionShareItem { [weak self] in
+                    self?.controller.selectedText() ?? ""
+                }
                 let sharePicker = NSSharingServicePicker(items: [shareItem])
                 menu.addItem(sharePicker.standardShareMenuItem)
             }
             return menu
         }
 
-        private static func menuItem(title: String, action: @escaping @MainActor () -> Void) -> NSMenuItem {
+        private static func menuItem(title: String, action: @escaping @MainActor () -> Void)
+            -> NSMenuItem
+        {
             let handler = MenuActionTarget(action)
-            let item = NSMenuItem(title: title, action: #selector(MenuActionTarget.run(_:)), keyEquivalent: "")
+            let item = NSMenuItem(
+                title: title, action: #selector(MenuActionTarget.run(_:)), keyEquivalent: "")
             item.target = handler
             item.representedObject = handler
             return item
@@ -219,12 +249,19 @@
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if let hit = controller.strictTextPosition(atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX) {
-                if !isSelected(hit), !isPointNearSelection(point), let word = controller.wordRange(around: hit) {
+            if let hit = controller.strictTextPosition(
+                atDocumentPoint: point, columnX: columnX, scrollX: wideScrollX)
+            {
+                if !isSelected(hit), !isPointNearSelection(point),
+                    let word = controller.wordRange(around: hit)
+                {
                     let text = controller.text(from: word.anchor, to: word.focus)
                     guard !text.isEmpty else { return }
                     let anchor =
-                        controller.selectionRects(from: word.anchor, to: word.focus, columnX: columnX, scrollX: wideScrollX)
+                        controller.selectionRects(
+                            from: word.anchor, to: word.focus, columnX: columnX,
+                            scrollX: wideScrollX
+                        )
                         .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
                     showDefinition(for: NSAttributedString(string: text), at: anchor)
                     return
@@ -235,7 +272,8 @@
 
         public override func keyDown(with event: NSEvent) {
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if !modifiers.contains(.command), !modifiers.contains(.control), !modifiers.contains(.option),
+            if !modifiers.contains(.command), !modifiers.contains(.control),
+                !modifiers.contains(.option),
                 event.charactersIgnoringModifiers == " "
             {
                 scrollBy(deltaY: pageScrollDistance * (modifiers.contains(.shift) ? -1 : 1))
@@ -276,9 +314,13 @@
         public override func scrollPageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
         public override func scrollPageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
         public override func scrollToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func scrollToEndOfDocument(_ sender: Any?) { controller.jumpToEnd(animated: false) }
+        public override func scrollToEndOfDocument(_ sender: Any?) {
+            controller.jumpToEnd(animated: false)
+        }
         public override func moveToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func moveToEndOfDocument(_ sender: Any?) { controller.jumpToEnd(animated: false) }
+        public override func moveToEndOfDocument(_ sender: Any?) {
+            controller.jumpToEnd(animated: false)
+        }
 
         public override func cancelOperation(_ sender: Any?) {
             if controller.hasValidSelection {
@@ -301,7 +343,8 @@
             guard trackingAreas.isEmpty else { return }
             addTrackingArea(
                 NSTrackingArea(
-                    rect: .zero, options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                    rect: .zero,
+                    options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
                     owner: self))
         }
 
@@ -360,7 +403,9 @@
             let text = controller.selectedText()
             guard !text.isEmpty else { return }
             let rect = selectionAnchorRect
-            let origin = rect.isNull ? NSPoint(x: columnX, y: visibleRect.midY) : NSPoint(x: rect.minX, y: rect.maxY)
+            let origin =
+                rect.isNull
+                ? NSPoint(x: columnX, y: visibleRect.midY) : NSPoint(x: rect.minX, y: rect.maxY)
             showDefinition(for: NSAttributedString(string: text), at: origin)
         }
 
@@ -433,8 +478,12 @@
     }
 
     extension CanvasDocumentView: @MainActor NSServicesMenuRequestor {
-        public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
-            guard types.contains(.string) || types.contains(Self.legacyStringPboardType) else { return false }
+        public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType])
+            -> Bool
+        {
+            guard types.contains(.string) || types.contains(Self.legacyStringPboardType) else {
+                return false
+            }
             let text = controller.selectedText()
             guard !text.isEmpty else { return false }
             pboard.declareTypes([.string], owner: nil)

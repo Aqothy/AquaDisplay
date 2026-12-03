@@ -33,7 +33,8 @@ final class RasterQueue {
     func submit(_ band: CanvasBandLayer, raster: BandRaster, priority: CGFloat) {
         band.pendingGeneration = band.generation
         nextToken += 1
-        waiting[nextToken] = Job(band: band, generation: band.generation, raster: raster, priority: priority)
+        waiting[nextToken] = Job(
+            band: band, generation: band.generation, raster: raster, priority: priority)
         pump()
     }
 

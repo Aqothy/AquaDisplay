@@ -6,7 +6,9 @@
 
         private static func symbolImage(_ name: String) -> NSImage? {
             if let cached = symbolCache[name] { return cached }
-            guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+            guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+                return nil
+            }
             symbolCache[name] = img
             return img
         }

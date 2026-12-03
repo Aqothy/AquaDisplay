@@ -9,7 +9,10 @@ public actor LayoutQueue {
         public let style: TextStyle
         public let previous: (any CanvasPreparedItem)?
 
-        public init(item: any CanvasItem, key: LayoutKey, style: TextStyle, previous: (any CanvasPreparedItem)? = nil) {
+        public init(
+            item: any CanvasItem, key: LayoutKey, style: TextStyle,
+            previous: (any CanvasPreparedItem)? = nil
+        ) {
             self.item = item
             self.key = key
             self.style = style
@@ -83,7 +86,9 @@ public actor LayoutQueue {
         case .prepare(let request):
             .prepare(request.key)
         case .expandAndPrepare(let source, let version, let width, let style):
-            .expand(sourceID: source.id, sourceVersion: version, width: width, styleVersion: style.version)
+            .expand(
+                sourceID: source.id, sourceVersion: version, width: width,
+                styleVersion: style.version)
         }
     }
 
@@ -131,7 +136,9 @@ public actor LayoutQueue {
     }
 
     private func takeNext() -> (Job, Bool)? {
-        if let job = urgent.values.lazy.filter({ self.running[$0.id] == nil }).min(by: { $0.priority < $1.priority }) {
+        if let job = urgent.values.lazy.filter({ self.running[$0.id] == nil }).min(by: {
+            $0.priority < $1.priority
+        }) {
             urgent[job.id] = nil
             return (job, false)
         }
@@ -167,7 +174,8 @@ public actor LayoutQueue {
             let key = LayoutKey(contentVersion: 0, width: width, styleVersion: style.version)
             let entries = items.map { item in
                 PreparedEntry(
-                    itemID: item.id, key: key, content: item.prepare(width: width, style: style, previous: nil))
+                    itemID: item.id, key: key,
+                    content: item.prepare(width: width, style: style, previous: nil))
             }
             return .expanded(source: source, sourceVersion: version, items: items, entries: entries)
         }

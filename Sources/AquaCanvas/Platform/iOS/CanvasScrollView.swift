@@ -70,12 +70,15 @@
                 self, selector: #selector(keyboardWillChangeFrame(_:)),
                 name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
             for name in [
-                UIApplication.didReceiveMemoryWarningNotification, UIApplication.didEnterBackgroundNotification,
+                UIApplication.didReceiveMemoryWarningNotification,
+                UIApplication.didEnterBackgroundNotification,
             ] {
-                NotificationCenter.default.addObserver(self, selector: #selector(releaseOffscreenMemory), name: name, object: nil)
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(releaseOffscreenMemory), name: name, object: nil)
             }
             registerForTraitChanges([
-                UITraitUserInterfaceStyle.self, UITraitDisplayScale.self, UITraitAccessibilityContrast.self,
+                UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
+                UITraitAccessibilityContrast.self,
             ]) { (view: CanvasScrollView, _) in
                 view.updatePalette()
             }
@@ -116,7 +119,9 @@
         private func releaseSurfaces(keeping visible: CGRect) {
             mounter.releaseOffscreen(keeping: visible)
             for scroller in wideBlocks.values {
-                let localVisible = visible.isNull ? .null : visible.offsetBy(dx: -scroller.frame.minX, dy: -scroller.frame.minY)
+                let localVisible =
+                    visible.isNull
+                    ? .null : visible.offsetBy(dx: -scroller.frame.minX, dy: -scroller.frame.minY)
                 scroller.releaseOffscreenBands(keeping: localVisible)
             }
             for scroller in wideBlockPool { discard(scroller) }
@@ -164,15 +169,18 @@
 
         @objc private func keyboardWillChangeFrame(_ notification: Notification) {
             guard
-                let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
+                let duration = notification.userInfo?[
+                    UIResponder.keyboardAnimationDurationUserInfoKey]
                     as? TimeInterval, duration > 0,
-                let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt
+                let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey]
+                    as? UInt
             else {
                 keyboardTransition = nil
                 return
             }
             keyboardTransition = KeyboardTransition(
-                end: CACurrentMediaTime() + duration, options: UIView.AnimationOptions(rawValue: curve << 16))
+                end: CACurrentMediaTime() + duration,
+                options: UIView.AnimationOptions(rawValue: curve << 16))
         }
 
         public func setViewportInsets(_ insets: UIEdgeInsets) {
@@ -197,7 +205,8 @@
         public var viewport: CanvasViewport? {
             guard bounds.width > 0, bounds.height > 0 else { return nil }
             return CanvasViewport(
-                size: bounds.size, topInset: adjustedContentInset.top, bottomInset: adjustedContentInset.bottom)
+                size: bounds.size, topInset: adjustedContentInset.top,
+                bottomInset: adjustedContentInset.bottom)
         }
 
         public var viewportTop: CGFloat { contentOffset.y + adjustedContentInset.top }
@@ -221,7 +230,9 @@
         public func setViewportTop(_ top: CGFloat) {
             var y = top - adjustedContentInset.top
             if !isTracking, !isDecelerating {
-                let maximum = max(-adjustedContentInset.top, contentSize.height + adjustedContentInset.bottom - bounds.height)
+                let maximum = max(
+                    -adjustedContentInset.top,
+                    contentSize.height + adjustedContentInset.bottom - bounds.height)
                 y = min(max(y, -adjustedContentInset.top), maximum)
             }
             let aligned = (y * scale).rounded() / scale
@@ -259,7 +270,8 @@
         }
 
         private func currentSelectionRects() -> [CGRect] {
-            controller.currentSelectionRects(columnX: columnX, scrollX: { wideBlocks[$0]?.scrollX ?? 0 }, fullWidth: true)
+            controller.currentSelectionRects(
+                columnX: columnX, scrollX: { wideBlocks[$0]?.scrollX ?? 0 }, fullWidth: true)
         }
 
         private func notifySelectionGeometryIfChanged() {
@@ -316,7 +328,8 @@
             defer { CATransaction.commit() }
             UIView.performWithoutAnimation {
                 mounter.place(
-                    controller, visible: visibleRect, documentWidth: bounds.width, palette: palette, scale: scale,
+                    controller, visible: visibleRect, documentWidth: bounds.width, palette: palette,
+                    scale: scale,
                     colorSpace: colorSpace, showsContent: isContentVisible)
             }
             notifySelectionGeometryIfChanged()
@@ -325,23 +338,28 @@
         // MARK: CanvasItemMounterDelegate
 
         public func showScrollableRegion(
-            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
+            itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint,
+            drawn: CGRect,
             visible: CGRect
         ) {
             let scroller = wideBlocks[itemID] ?? wideBlockPool.popLast() ?? makeWideBlockScroller()
             if wideBlocks[itemID] == nil {
                 wideBlocks[itemID] = scroller
                 scroller.isHidden = false
-                scroller.onHorizontalScroll = { [weak self] in self?.notifySelectionGeometryIfChanged() }
+                scroller.onHorizontalScroll = { [weak self] in
+                    self?.notifySelectionGeometryIfChanged()
+                }
                 scroller.onReaderScroll = { [weak self] in self?.wideBlockDidScroll($0) }
             }
             let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
             if scroller.frame != frame { scroller.frame = frame }
             guard let palette else { return }
             let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            let localVisible = visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            let localVisible =
+                visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
             scroller.show(
-                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0, region: region, key: key,
+                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0,
+                region: region, key: key,
                 palette: palette, scale: scale, colorSpace: colorSpace,
                 drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
@@ -366,7 +384,9 @@
             controller.pauseBackfillBriefly(rebuildAfter: false)
         }
 
-        public func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {
+        public func showScrollableRegionSelection(
+            itemID: String, range: Range<Int>?, color: CGColor
+        ) {
             wideBlocks[itemID]?.showSelection(range, color: color)
         }
 
@@ -381,7 +401,8 @@
             }
         }
 
-        public func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint) {
+        public func showAccessories(itemID: String, accessories: [CanvasAccessory], origin: CGPoint)
+        {
             var buttons = accessoryButtons[itemID] ?? []
             while buttons.count > accessories.count { recycle(buttons.removeLast()) }
             while buttons.count < accessories.count {
@@ -401,7 +422,8 @@
                 } else {
                     button.isHidden = false
                 }
-                let frame = accessory.frame.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -8, dy: -8)
+                let frame = accessory.frame.offsetBy(dx: origin.x, dy: origin.y).insetBy(
+                    dx: -8, dy: -8)
                 if button.frame != frame { button.frame = frame }
                 button.show(
                     accessory.kind,
@@ -440,7 +462,9 @@
     // Separate delegate object so UIScrollView doesn't conform to UIGestureRecognizerDelegate and
     // intercept its own panGestureRecognizer on UIControls.
     final class CanvasTapGestureDelegate: NSObject, UIGestureRecognizerDelegate {
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+        ) -> Bool {
             !(touch.view is UIControl)
         }
     }

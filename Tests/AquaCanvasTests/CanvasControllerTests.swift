@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+
 @testable import AquaCanvas
 
 @MainActor
@@ -21,10 +22,18 @@ struct CanvasControllerTests {
     }
 
     @Test func scrollFollowPolicyClassifiesReaderMoves() {
-        #expect(ScrollFollowPolicy.readerScroll(from: 100, to: 100.2, endTop: 500, isNearBottom: false) == nil)
-        #expect(ScrollFollowPolicy.readerScroll(from: 500, to: 420, endTop: 500, isNearBottom: false) == .awayFromEnd)
-        #expect(ScrollFollowPolicy.readerScroll(from: 420, to: 490, endTop: 500, isNearBottom: true) == .reachedEnd)
-        #expect(ScrollFollowPolicy.readerScroll(from: 520, to: 500, endTop: 500, isNearBottom: true) == nil)
+        #expect(
+            ScrollFollowPolicy.readerScroll(from: 100, to: 100.2, endTop: 500, isNearBottom: false)
+                == nil)
+        #expect(
+            ScrollFollowPolicy.readerScroll(from: 500, to: 420, endTop: 500, isNearBottom: false)
+                == .awayFromEnd)
+        #expect(
+            ScrollFollowPolicy.readerScroll(from: 420, to: 490, endTop: 500, isNearBottom: true)
+                == .reachedEnd)
+        #expect(
+            ScrollFollowPolicy.readerScroll(from: 520, to: 500, endTop: 500, isNearBottom: true)
+                == nil)
     }
 
     @Test func bottomAnchoredChatFollowsEndAndPreservesReadingPlaceOnPrepend() {
@@ -34,7 +43,8 @@ struct CanvasControllerTests {
         let controller = CanvasController(configuration: config)
         let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "i\($0)", text: "Message \($0)") }
-        controller.setItems(initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
+        controller.setItems(
+            initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
         controller.attach(host)
 
         #expect(host.isContentVisible)
@@ -48,7 +58,8 @@ struct CanvasControllerTests {
         // Prepend 4 older items of 50 pt each -> document grows by 200 pt above reader.
         let older = (0..<4).map { TestTextItem(id: "old\($0)", text: "Older \($0)") }
         controller.replaceItems(
-            0..<0, with: older, heights: Dictionary(uniqueKeysWithValues: older.map { ($0.id, 50) }))
+            0..<0, with: older, heights: Dictionary(uniqueKeysWithValues: older.map { ($0.id, 50) })
+        )
         #expect(host.viewportTop == 465)
 
         // Grow item i0 above reader from 50 -> 130 (+80 pt).
@@ -61,7 +72,8 @@ struct CanvasControllerTests {
         controller.setItems(["same", "changed", "removed"].map { TestTextItem(id: $0, text: $0) })
         controller.measuredItemHeights = ["same": 10, "changed": 20, "removed": 30]
         controller.setItems([
-            TestTextItem(id: "same", text: "same"), TestTextItem(id: "changed", text: "longer text"),
+            TestTextItem(id: "same", text: "same"),
+            TestTextItem(id: "changed", text: "longer text"),
         ])
         #expect(controller.measuredItemHeights == ["same": 10])
     }
@@ -73,7 +85,8 @@ struct CanvasControllerTests {
         let controller = CanvasController(configuration: config)
         let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
         let items = (0..<15).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
-        controller.setItems(items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
+        controller.setItems(
+            items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 60) }))
         controller.attach(host)
 
         #expect(host.isContentVisible)
@@ -82,7 +95,9 @@ struct CanvasControllerTests {
 
         // Appending more items at the tail must keep viewport at top (0).
         let more = (15..<20).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
-        controller.replaceItems(15..<15, with: more, heights: Dictionary(uniqueKeysWithValues: more.map { ($0.id, 60) }))
+        controller.replaceItems(
+            15..<15, with: more, heights: Dictionary(uniqueKeysWithValues: more.map { ($0.id, 60) })
+        )
         #expect(host.viewportTop == 0)
     }
 
@@ -157,10 +172,14 @@ struct CanvasControllerTests {
         controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 500, height: 400))
 
         controller.selectAll()
-        #expect(controller.selectedText() == "First message line one\nFirst message line two\nSecond message")
+        #expect(
+            controller.selectedText()
+                == "First message line one\nFirst message line two\nSecond message")
 
         controller.setSelection(
-            CanvasSelection(anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "a", offset: 5)))
+            CanvasSelection(
+                anchor: TextPosition(itemID: "a", offset: 0),
+                focus: TextPosition(itemID: "a", offset: 5)))
         controller.selectCurrentGroup()
         #expect(controller.selectedText() == "First message line one\nFirst message line two")
 
@@ -175,10 +194,14 @@ struct CanvasControllerTests {
             scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
         let controller = CanvasController(configuration: config)
         let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 500, height: 400)))
-        controller.setItems([TestTextItem(id: "a", text: "Hello"), TestTextItem(id: "b", text: "World")])
+        controller.setItems([
+            TestTextItem(id: "a", text: "Hello"), TestTextItem(id: "b", text: "World"),
+        ])
         controller.attach(host)
         controller.setSelection(
-            CanvasSelection(anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "a", offset: 5)))
+            CanvasSelection(
+                anchor: TextPosition(itemID: "a", offset: 0),
+                focus: TextPosition(itemID: "a", offset: 5)))
         #expect(controller.shouldPauseBackfill)
 
         controller.replaceItems(0..<1, with: [])
@@ -195,7 +218,8 @@ struct CanvasControllerTests {
         var leadingHits = 0
         controller.onNearLeadingEdge = { leadingHits += 1 }
         let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
-        controller.setItems(items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 50) }))
+        controller.setItems(
+            items, measuredHeights: Dictionary(uniqueKeysWithValues: items.map { ($0.id, 50) }))
         controller.attach(host)
 
         #expect(leadingHits == 0)
@@ -216,7 +240,8 @@ struct CanvasControllerTests {
         let controller = CanvasController(configuration: config)
         let host = FakeCanvasHost(viewport: CanvasViewport(size: CGSize(width: 640, height: 300)))
         let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
-        controller.setItems(initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
+        controller.setItems(
+            initial, measuredHeights: Dictionary(uniqueKeysWithValues: initial.map { ($0.id, 50) }))
         controller.attach(host)
 
         #expect(controller.isFollowing)

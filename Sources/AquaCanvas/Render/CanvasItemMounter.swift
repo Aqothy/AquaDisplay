@@ -3,7 +3,8 @@ import QuartzCore
 @MainActor
 public protocol CanvasItemMounterDelegate: AnyObject {
     func showScrollableRegion(
-        itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint, drawn: CGRect,
+        itemID: String, region: CanvasScrollableRegion, key: LayoutKey, origin: CGPoint,
+        drawn: CGRect,
         visible: CGRect)
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
@@ -51,7 +52,8 @@ public final class CanvasItemMounter {
             if !layer.placedFrame.intersects(visible) {
                 unmount(id, layer)
             } else {
-                let local = visible.offsetBy(dx: -layer.placedFrame.minX, dy: -layer.placedFrame.minY)
+                let local = visible.offsetBy(
+                    dx: -layer.placedFrame.minX, dy: -layer.placedFrame.minY)
                 layer.releaseBands(outside: local)
             }
         }
@@ -61,7 +63,8 @@ public final class CanvasItemMounter {
 
     public func needsPlacement(visible: CGRect) -> Bool {
         if isStale || visible.width != placedWidth { return true }
-        guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY) else { return true }
+        guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY)
+        else { return true }
         let step = max(1, visible.height) / 8
         if abs(visible.minY - placedTop) > step { return true }
         if !preparedRect.isNull {
@@ -73,7 +76,8 @@ public final class CanvasItemMounter {
     }
 
     public func place(
-        _ controller: CanvasController, visible: CGRect, documentWidth: CGFloat, palette: TextPalette,
+        _ controller: CanvasController, visible: CGRect, documentWidth: CGFloat,
+        palette: TextPalette,
         scale: CGFloat, colorSpace: CGColorSpace? = nil, showsContent: Bool
     ) {
         let space = colorSpace ?? CanvasItemLayer.colorSpace
@@ -129,15 +133,18 @@ public final class CanvasItemMounter {
                 if trackMetrics, frame.intersects(visible) {
                     if entry.key.width != controller.columnWidth {
                         staleVisibleItems += 1
-                        visibleWidthLag = max(visibleWidthLag, abs(entry.key.width - controller.columnWidth))
+                        visibleWidthLag = max(
+                            visibleWidthLag, abs(entry.key.width - controller.columnWidth))
                     }
                     if entry.height != frame.height {
                         placementMetrics.misplacedItems += 1
                     }
                 }
                 mount(
-                    controller.items[itemIndex], index: itemIndex, frame: frame, entry: entry, controller: controller,
-                    documentWidth: documentWidth, visible: visible, drawn: drawn, palette: palette, scale: scale,
+                    controller.items[itemIndex], index: itemIndex, frame: frame, entry: entry,
+                    controller: controller,
+                    documentWidth: documentWidth, visible: visible, drawn: drawn, palette: palette,
+                    scale: scale,
                     colorSpace: space, showsContent: showsContent, frameDraws: frameDraws)
             }
         }
@@ -165,14 +172,17 @@ public final class CanvasItemMounter {
                         {
                             layer.accessoriesOrigin = origin
                             delegate?.showAccessories(
-                                itemID: id, accessories: accessoryItem.accessories(), origin: origin)
+                                itemID: id, accessories: accessoryItem.accessories(), origin: origin
+                            )
                         }
                         if layer.hasScrollableRegion,
                             let entry = controller.preparedItems[id],
-                            let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
+                            let region = (entry.content as? any ScrollableRegionPreparedItem)?
+                                .scrollableRegion
                         {
                             delegate?.showScrollableRegion(
-                                itemID: id, region: region, key: entry.key, origin: origin, drawn: drawn,
+                                itemID: id, region: region, key: entry.key, origin: origin,
+                                drawn: drawn,
                                 visible: visible)
                         }
                     }
@@ -188,18 +198,23 @@ public final class CanvasItemMounter {
         hasSelection = controller.selection != nil
         let geometry = controller.layout
         for (id, layer) in mounted {
-            guard let index = geometry.index(for: id), controller.items[index].id == id else { continue }
+            guard let index = geometry.index(for: id), controller.items[index].id == id else {
+                continue
+            }
             let range = controller.selectedRange(inItemAt: index)
             layer.showSelection(range, color: selectionColor)
             if layer.hasScrollableRegion {
-                delegate?.showScrollableRegionSelection(itemID: id, range: range, color: selectionColor)
+                delegate?.showScrollableRegionSelection(
+                    itemID: id, range: range, color: selectionColor)
             }
         }
     }
 
     private func mount(
-        _ item: any CanvasItem, index: Int, frame: CGRect, entry: PreparedEntry, controller: CanvasController,
-        documentWidth: CGFloat, visible: CGRect, drawn: CGRect, palette: TextPalette, scale: CGFloat,
+        _ item: any CanvasItem, index: Int, frame: CGRect, entry: PreparedEntry,
+        controller: CanvasController,
+        documentWidth: CGFloat, visible: CGRect, drawn: CGRect, palette: TextPalette,
+        scale: CGFloat,
         colorSpace: CGColorSpace, showsContent: Bool, frameDraws: FrameBandDraws
     ) {
         let width = entry.key.width
@@ -220,9 +235,11 @@ public final class CanvasItemMounter {
         }
         let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
         layer.show(
-            itemID: item.id, entry: entry, palette: palette, drawsScrollableRegion: region == nil, scale: scale,
+            itemID: item.id, entry: entry, palette: palette, drawsScrollableRegion: region == nil,
+            scale: scale,
             colorSpace: colorSpace)
-        layer.showSelection(hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
+        layer.showSelection(
+            hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
         let local = drawn.offsetBy(dx: -x, dy: -frame.minY)
         let localVisible = showsContent ? visible.offsetBy(dx: -x, dy: -frame.minY) : .null
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
@@ -246,7 +263,8 @@ public final class CanvasItemMounter {
                 itemID: item.id, region: region, key: entry.key, origin: origin, drawn: drawn,
                 visible: showsContent ? visible : .null)
             delegate?.showScrollableRegionSelection(
-                itemID: item.id, range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
+                itemID: item.id,
+                range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
                 color: selectionColor)
         } else if layer.hasScrollableRegion {
             layer.hasScrollableRegion = false

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+
 @testable import AquaCanvas
 
 struct ListLayoutTests {
@@ -64,7 +65,8 @@ struct ListLayoutTests {
                     newGroups.append(group)
                     newHeights.append(CGFloat(rng.int(in: 1..<90)))
                 }
-                layout.replaceItems(start..<end, ids: newIDs, groups: newGroups, heights: newHeights)
+                layout.replaceItems(
+                    start..<end, ids: newIDs, groups: newGroups, heights: newHeights)
                 ids.replaceSubrange(start..<end, with: newIDs)
                 groups.replaceSubrange(start..<end, with: newGroups)
                 heights.replaceSubrange(start..<end, with: newHeights)
@@ -76,14 +78,21 @@ struct ListLayoutTests {
             #expect(layout.ids == ids, "seed \(seed) step \(step)")
             #expect(layout.totalHeight == rebuilt.totalHeight, "seed \(seed) step \(step)")
             for index in 0...ids.count {
-                #expect(layout.offset(at: index) == rebuilt.offset(at: index), "seed \(seed) step \(step) idx \(index)")
+                #expect(
+                    layout.offset(at: index) == rebuilt.offset(at: index),
+                    "seed \(seed) step \(step) idx \(index)")
             }
             for id in everIDs {
-                #expect(layout.index(for: id) == rebuilt.index(for: id), "seed \(seed) step \(step) id \(id)")
+                #expect(
+                    layout.index(for: id) == rebuilt.index(for: id),
+                    "seed \(seed) step \(step) id \(id)")
             }
             for group in everGroups {
-                let saved = CanvasSavedPlace(anchorID: "\u{0}missing", offsetIntoItem: 0, groupID: group, offsetIntoGroup: 7)
-                #expect(layout.offset(for: saved) == rebuilt.offset(for: saved), "seed \(seed) step \(step) group \(group)")
+                let saved = CanvasSavedPlace(
+                    anchorID: "\u{0}missing", offsetIntoItem: 0, groupID: group, offsetIntoGroup: 7)
+                #expect(
+                    layout.offset(for: saved) == rebuilt.offset(for: saved),
+                    "seed \(seed) step \(step) group \(group)")
             }
         }
     }
