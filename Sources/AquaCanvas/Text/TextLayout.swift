@@ -149,16 +149,6 @@ public struct TextLayout: Sendable {
         return info
     }
 
-    public func caretOffsets(forLineAt index: Int) -> [CGFloat] {
-        let line = lines[index]
-        if let byteRange = line.fastASCIIByteRange, !line.hasTabs,
-            let adv = prepared.codeFontTable?.uniformASCIIAdvance
-        {
-            return (0...line.range.count).map { line.x + CGFloat(min($0, byteRange.count)) * adv }
-        }
-        return shapedLine(at: index).caretOffsets
-    }
-
     public func paragraphDecorations(forLineAt index: Int) -> [TextDecoration] {
         guard prepared.hasParagraphDecorations else { return [] }
         let line = lines[index]
