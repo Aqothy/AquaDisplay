@@ -271,22 +271,26 @@ public final class CanvasController {
     }
 
     public func setItems(_ newItems: [any CanvasItem], measuredHeights: [String: CGFloat] = [:]) {
+        var matchedPrefix = 0
         let versions = newItems.map { item in
             guard let i = layout.index(for: item.id) else { return 0 }
+            if i == matchedPrefix { matchedPrefix += 1 }
             if items[i].isContentEqual(to: item) { return itemVersions[i] }
             measuredItemHeights.removeValue(forKey: item.id)
             return itemVersions[i] + 1
         }
-        let newIDs = Set(newItems.lazy.map(\.id))
-        var dropped: [PreparedEntry] = []
-        for id in preparedItems.keys where !newIDs.contains(id) {
-            if let old = removePreparedItem(for: id) { dropped.append(old) }
+        if matchedPrefix < items.count, !preparedItems.isEmpty || !measuredItemHeights.isEmpty {
+            let newIDs = Set(newItems.lazy.map(\.id))
+            var dropped: [PreparedEntry] = []
+            for id in preparedItems.keys where !newIDs.contains(id) {
+                if let old = removePreparedItem(for: id) { dropped.append(old) }
+            }
+            // Evicted items keep a measured height without a prepared entry.
+            for id in measuredItemHeights.keys where !newIDs.contains(id) {
+                measuredItemHeights.removeValue(forKey: id)
+            }
+            releaseOffMain(dropped)
         }
-        // Evicted items keep a measured height without a prepared entry.
-        for id in measuredItemHeights.keys where !newIDs.contains(id) {
-            measuredItemHeights.removeValue(forKey: id)
-        }
-        releaseOffMain(dropped)
         changeGeometry {
             items = newItems
             itemVersions = versions

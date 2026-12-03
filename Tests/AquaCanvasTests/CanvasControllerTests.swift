@@ -78,6 +78,68 @@ struct CanvasControllerTests {
         #expect(controller.measuredItemHeights == ["same": 10])
     }
 
+    @Test func setItemsFastPathsMatchFullReplacementSemantics() {
+        let controller = CanvasController(configuration: CanvasConfiguration(laysOutItems: false))
+        let initial = [
+            TestTextItem(id: "a", text: "v1"),
+            TestTextItem(id: "b", text: "v1"),
+        ]
+        controller.setItems(initial)
+        let key = LayoutKey(contentVersion: 0, width: 600, styleVersion: controller.style.version)
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "a", key: key, content: EmptyPreparedItem(height: 10)))
+        controller.measuredItemHeights = ["a": 10, "b": 20]
+
+        // Same IDs/order, partial content change.
+        controller.setItems([
+            TestTextItem(id: "a", text: "v1"),
+            TestTextItem(id: "b", text: "v2"),
+        ])
+        #expect(controller.measuredItemHeights == ["a": 10])
+        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.itemVersions == [0, 1])
+
+        // Same IDs/order, every row changes content.
+        controller.measuredItemHeights = ["a": 10, "b": 25]
+        controller.setItems([
+            TestTextItem(id: "a", text: "v2"),
+            TestTextItem(id: "b", text: "v3"),
+        ])
+        #expect(controller.measuredItemHeights.isEmpty)
+        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.itemVersions == [1, 2])
+
+        // Appending/prepending keeps all old items (matchedPrefix == items.count) and preserves
+        // heights of unchanged items while forgetting changed ones.
+        controller.measuredItemHeights = ["a": 10, "b": 25]
+        controller.setItems([
+            TestTextItem(id: "pre", text: "p"),
+            TestTextItem(id: "a", text: "v2"),
+            TestTextItem(id: "b", text: "v4"),
+            TestTextItem(id: "post", text: "q"),
+        ])
+        #expect(controller.measuredItemHeights == ["a": 10])
+        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.itemVersions == [0, 1, 3, 0])
+
+        // Full ID replacement (e.g. switching lists) drops old prepared entries and old heights
+        // while preserving any height pre-populated for an incoming item.
+        controller.measuredItemHeights = ["a": 10, "b": 25, "c": 40]
+        controller.setItems([
+            TestTextItem(id: "c", text: "new1"),
+            TestTextItem(id: "d", text: "new2"),
+        ])
+        #expect(controller.measuredItemHeights == ["c": 40])
+        #expect(controller.preparedItems.isEmpty)
+        #expect(controller.preparedBytes == 0)
+        #expect(controller.itemVersions == [0, 0])
+
+        // Clearing to empty drops everything.
+        controller.setItems([])
+        #expect(controller.measuredItemHeights.isEmpty)
+        #expect(controller.preparedItems.isEmpty)
+    }
+
     @Test func topAnchoredFeedStartsAtTopAndNeverPinsToEnd() {
         let config = CanvasConfiguration(
             laysOutItems: false,
