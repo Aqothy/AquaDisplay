@@ -984,26 +984,25 @@ public final class PreparedText: Sendable {
         tables: [FontWidthTable]
     ) -> (Float, LineFontMetrics)? {
         var end = range.upperBound
-        while end > range.lowerBound, TextLayoutEngine.endsLine(units[end - 1]) { end -= 1 }
-        while end > range.lowerBound, units[end - 1] == 0x20 || units[end - 1] == 0x09 { end -= 1 }
-        var interval: CGFloat?
+        while end > range.lowerBound,
+            units[end - 1] == 0x20 || units[end - 1] == 0x09
+                || TextLayoutEngine.endsLine(units[end - 1])
+        { end -= 1 }
+        let interval = runs[runSlice.lowerBound].tabInterval
         var metrics = LineFontMetrics.zero
         var x = 0.0
         for (run, table) in zip(runs[runSlice], tables) {
             let piece = range.clamped(
-                to: max(0, run.range.lowerBound - pStart)..<(run.range.upperBound - pStart))
+                to: (run.range.lowerBound - pStart)..<(run.range.upperBound - pStart))
             if piece.isEmpty { continue }
-            if table.hasASCIILigatures || (interval ?? run.tabInterval) != run.tabInterval {
-                return nil
-            }
-            interval = run.tabInterval
+            if table.hasASCIILigatures || run.tabInterval != interval { return nil }
             metrics.formMax(table.baseMetrics)
             for i in piece.clamped(to: range.lowerBound..<end) {
                 let c = Int(units[i])
                 if c == 0x09 {
-                    let stop = run.tabInterval > 0 ? run.tabInterval : 28
-                    x = (floor((x + 0.001) / stop) + 1) * stop
-                    if run.tabInterval <= 0, x > 336 { return nil }
+                    x = FontWidthTable.nextTabX(
+                        after: x, tabInterval: interval > 0 ? interval : 28, fallbackAdvance: 0)
+                    if interval <= 0, x > 336 { return nil }
                 } else if c >= 0x20 && c < 0x7F {
                     x += Double(table.asciiWidths[c])
                     if table.hasASCIIKerning, i + 1 < piece.upperBound,
