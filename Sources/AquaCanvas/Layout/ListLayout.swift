@@ -93,7 +93,7 @@ public struct ListLayout: Sendable {
                 rebuildTrees()
             }
         }
-        if edits.count >= 256 {
+        if edits.count >= 128 {
             rebuildIndex()
             return
         }
