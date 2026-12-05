@@ -25,6 +25,11 @@
     }
 
     // Opted into AppKit responsive scrolling (no scrollWheel or draw overrides).
+    /// Native AppKit document view for hosting a ``DisplayController`` inside an `NSScrollView`.
+    ///
+    /// Participates in AppKit responsive scrolling (`isCompatibleWithResponsiveScrolling == true`),
+    /// manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
+    /// regions, VoiceOver children, Services, Look Up, Share, and cross-item text selection.
     public final class DisplayDocumentView: NSView, DisplayViewportHost, DisplayItemMounterDelegate {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
@@ -37,6 +42,8 @@
                 }
             }
         }
+        /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
+        /// the click and skip selection or link opening.
         public var onTapItem: ((String, CGPoint) -> Bool)?
         public var displayAccessibilityLabel: String = "Content"
 
@@ -83,6 +90,7 @@
         public override static var isCompatibleWithResponsiveScrolling: Bool { true }
         public override var wantsUpdateLayer: Bool { true }
 
+        /// Enables recording diagnostic counters into ``placementMetrics`` on each placement pass.
         public var tracksPlacementMetrics: Bool {
             get { mounter.tracksPlacementMetrics }
             set { mounter.tracksPlacementMetrics = newValue }
@@ -90,8 +98,10 @@
 
         public var placementMetrics: DisplayPlacementMetrics { mounter.placementMetrics }
 
+        /// Active nested horizontal scroll views keyed by owning item ID.
         public var scrollableRegionViews: [String: DisplayPlatformScrollView] { scrollableRegions }
 
+        /// Creates a document view bound to `controller` for assignment to `NSScrollView.documentView`.
         public init(controller: DisplayController) {
             self.controller = controller
             overlayHost = DisplayOverlayHost(container: overlaysView)
@@ -228,6 +238,8 @@
             super.prepareContent(in: rect)
         }
 
+        /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
+        /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
             overlayHost.reload()
         }

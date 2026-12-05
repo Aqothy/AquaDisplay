@@ -3,15 +3,24 @@ import Foundation
 
 // Fenwick trees over item heights and selectable UTF-16 spans give O(log n) offset/hit/span queries,
 // with an O(1) splice shift log to avoid rehashing all IDs on mid-list edits.
+/// A single-column vertical ``DisplayLayout`` backed by Fenwick trees for O(log n) offset,
+/// overlap, and selectable-span queries.
+///
+/// Optionally constrains content to ``maxWidth`` and centers the column horizontally with at least
+/// ``horizontalPadding`` on each side. Resizing a window wider than
+/// `maxWidth + 2 * horizontalPadding` shifts ``columnX`` without re-preparing items.
 public struct ListLayout: DisplayLayout, Sendable {
     private struct Edit: Sendable { let start, removed, added: Int }
     private struct Entry: Sendable { let index, epoch: Int }
 
+    /// Optional maximum column width in points (`nil` fills the padded viewport).
     public var maxWidth: CGFloat?
+    /// Minimum margin applied on both the left and right sides, in points.
     public var horizontalPadding: CGFloat
     public private(set) var viewportWidth: CGFloat = 0
     public private(set) var ids: [String] = []
     public private(set) var groups: [String] = []
+    /// Clamped item heights in points (each at least `1`).
     public private(set) var heights: [CGFloat] = []
     public private(set) var totalHeight: CGFloat = 0
 
@@ -31,6 +40,7 @@ public struct ListLayout: DisplayLayout, Sendable {
 
     public var contentSize: CGSize { CGSize(width: viewportWidth, height: totalHeight) }
     public var columnWidth: CGFloat { columnWidth(for: viewportWidth) }
+    /// Leading x-coordinate of the centered column in points.
     public var columnX: CGFloat {
         max(0, ((viewportWidth - columnWidth) / 2).rounded(.down))
     }
@@ -190,6 +200,7 @@ public struct ListLayout: DisplayLayout, Sendable {
         }
     }
 
+    /// Updates heights by item ID in O(log n) per changed item.
     public mutating func setHeights(_ updates: [String: CGFloat]) {
         for (id, h) in updates where h.isFinite {
             if let idx = index(for: id) { setHeight(h, at: idx) }
@@ -209,11 +220,15 @@ public struct ListLayout: DisplayLayout, Sendable {
         }
     }
 
+    /// Returns the top y-offset of the item at `index` in O(log n) time.
     public func offset(at index: Int) -> CGFloat { prefix(index, in: tree) }
+    /// Returns `(minY, height)` for the item at `index` in O(log n) time.
     public func span(at index: Int) -> (minY: CGFloat, height: CGFloat) {
         (prefix(index, in: tree), heights[index])
     }
 
+    /// Returns the item index covering vertical offset `y` (clamped to the last item if past the
+    /// end), or `nil` when empty.
     public func index(at y: CGFloat) -> Int? {
         guard !ids.isEmpty else { return nil }
         var pos = 0
@@ -231,6 +246,8 @@ public struct ListLayout: DisplayLayout, Sendable {
         return min(pos, ids.count - 1)
     }
 
+    /// Returns the closed index range of items overlapping the vertical interval `minY..<maxY`, or
+    /// `nil` if no items intersect it.
     public func indices(overlapping minY: CGFloat, _ maxY: CGFloat) -> ClosedRange<Int>? {
         guard !ids.isEmpty, maxY > 0, minY < totalHeight,
             let first = index(at: max(0, minY)),

@@ -3,6 +3,11 @@ import CoreText
 import Foundation
 import Synchronization
 
+/// A foreground color override for a UTF-16 range inside monospaced code text.
+///
+/// Pass sorted, non-overlapping spans to
+/// ``PreparedText/init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:)`` for syntax
+/// highlighting without building a full ``StyledText``.
 public struct TextColorSpan: Equatable, Sendable {
     public let range: Range<Int>
     public let color: TextColor
@@ -14,18 +19,18 @@ public struct TextColorSpan: Equatable, Sendable {
 }
 
 // 16 bytes: `end` is the paragraph-local UTF-16 offset where the segment ends.
-public struct PreparedSegment: Equatable, Sendable {
-    public var end: UInt32
-    public var totalWidth: Float
-    public var visibleWidth: Float
+struct PreparedSegment: Equatable, Sendable {
+    var end: UInt32
+    var totalWidth: Float
+    var visibleWidth: Float
     // Bits 0..12 = metrics index (0 = zero, 1 = paragraph default, 2+ = extraMetrics[i-2]);
     // bit 13 = isPrimaryOpp, bit 14 = isHardBreak, bit 15 = hasTrailingSpace.
-    public var metricsAndFlags: UInt16
+    var metricsAndFlags: UInt16
 
-    @inline(__always) public var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
-    @inline(__always) public var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
-    @inline(__always) public var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
-    @inline(__always) public var hasTrailingSpace: Bool { (metricsAndFlags & 0x8000) != 0 }
+    @inline(__always) var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
+    @inline(__always) var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
+    @inline(__always) var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
+    @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0x8000) != 0 }
 
     @inline(__always)
     init(
@@ -41,10 +46,20 @@ public struct PreparedSegment: Equatable, Sendable {
     }
 }
 
+/// Width-independent pre-measured text ready for fast line fitting at any column width.
+///
+/// `PreparedText` separates one-time text segmentation and width measurement from line wrapping.
+/// Construct it once off the main thread, then call ``fit(width:expectedLineCount:)`` repeatedly
+/// (for example on every frame of a live window resize) without re-measuring or re-shaping the
+/// underlying text.
+///
+/// `PreparedText` stores unresolved ``TextColor`` values so the same instance stays valid across
+/// Light and Dark appearance changes.
 public final class PreparedText: Sendable {
     private static let nextCacheID = Atomic<UInt64>(1)
 
     // Packed to 24 bytes (down from 56).
+    /// A pre-scanned line inside a monospaced code ``PreparedText``.
     public struct CodeLine: Equatable, Sendable {
         private let byteStart: Int32
         private let byteEnd: Int32
@@ -53,8 +68,11 @@ public final class PreparedText: Sendable {
         private let packedWidth: Float
         private let flags: UInt8
 
+        /// UTF-8 byte range excluding any trailing line break.
         public var byteRange: Range<Int> { Int(byteStart)..<Int(byteEnd) }
+        /// UTF-16 code unit range including any trailing line break.
         public var utf16Range: Range<Int> { Int(utf16Start)..<Int(utf16End) }
+        /// Visible width in points, excluding trailing spaces.
         public var width: CGFloat { CGFloat(packedWidth) }
         public var isPureASCII: Bool { flags & 1 != 0 }
         public var hasTabs: Bool { flags & 2 != 0 }
@@ -73,7 +91,7 @@ public final class PreparedText: Sendable {
         }
     }
 
-    public struct CoreTextHardLine: Sendable {
+    struct CoreTextHardLine: Sendable {
         let start: Int32
         let end: Int32
         let visibleWidth: Float
@@ -82,14 +100,19 @@ public final class PreparedText: Sendable {
         let bidiIsRTL: Bool
     }
 
+    /// Pre-measured layout metadata for one paragraph of a ``PreparedText``.
     public struct Paragraph: Sendable {
         public let styled: StyledParagraph
+        /// UTF-16 range of this paragraph in ``PreparedText/text``.
         public let range: Range<Int>
+        /// Index range into ``PreparedText/runs`` covering runs that overlap this paragraph.
         public let runSlice: Range<Int>
+        /// Whether `.natural` alignment resolved to right-to-left for this paragraph.
         public let isRTL: Bool
-        public let defaultMetrics: LineFontMetrics
-        public let extraMetrics: [LineFontMetrics]
+        let defaultMetrics: LineFontMetrics
+        let extraMetrics: [LineFontMetrics]
         let content: Content
+        /// Whether this paragraph qualified for the zero-Core-Text pure ASCII fast path.
         public let isPureASCII: Bool
         public let hasInlineDecorations: Bool
         public let hasBiDiUnits: Bool
@@ -100,7 +123,7 @@ public final class PreparedText: Sendable {
             case coreTextHardLines([CoreTextHardLine])
         }
 
-        public var segments: [PreparedSegment] {
+        var segments: [PreparedSegment] {
             if case .segments(let segments) = content { segments } else { [] }
         }
 
@@ -115,19 +138,32 @@ public final class PreparedText: Sendable {
 
     let cacheID = PreparedText.nextCacheID.wrappingAdd(1, ordering: .relaxed).oldValue
     public let text: String
+    /// UTF-16 code unit length of ``text``.
     public let length: Int
     public let runs: [StyledRun]
     public let links: [URL]
     public let options: TextLayoutOptions
     public let paragraphs: [Paragraph]
+    /// Pre-scanned lines when constructed via ``init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:)``, or `nil` for prose.
     public let codeLines: [CodeLine]?
-    public let codeFontTable: FontWidthTable?
+    let codeFontTable: FontWidthTable?
+    /// Tab stop interval in points for monospaced code blocks (`0` for prose or default stops).
     public let codeTabInterval: CGFloat
     public let hasComplexBiDi: Bool
+    /// Approximate heap memory retained by this prepared text, in bytes.
     public let retainedBytes: Int
 
     public static let empty = PreparedText(StyledText(), options: TextLayoutOptions())
 
+    /// Measures `styled` once for subsequent line fitting at any width.
+    ///
+    /// Pass the prior `PreparedText` as `previous` during streaming updates to reuse unchanged
+    /// leading paragraphs in O(1) without re-tokenizing or re-measuring them.
+    ///
+    /// - Parameters:
+    ///   - styled: The attributed text to measure.
+    ///   - options: Wrapping, line spacing, line limit, and truncation options.
+    ///   - previous: An optional previous measurement of an earlier prefix of the same text.
     public init(
         _ styled: StyledText, options: TextLayoutOptions = TextLayoutOptions(),
         previous: PreparedText? = nil
@@ -250,6 +286,19 @@ public final class PreparedText: Sendable {
         retainedBytes = bytes
     }
 
+    /// Measures non-wrapping source code using a fast SIMD UTF-8 line scanner.
+    ///
+    /// Lines never wrap (`options.wraps == false`). Pure-ASCII lines with uniform font advance
+    /// bypass Core Text completely during measurement and hit-testing.
+    ///
+    /// - Parameters:
+    ///   - code: The raw source code string.
+    ///   - font: Monospaced font applied to all lines.
+    ///   - lineHeight: Fixed line height in points, or `nil` to use `font.lineHeight`.
+    ///   - tabInterval: Regular tab stop spacing in points, or `0` to advance one character width.
+    ///   - colorSpans: Optional sorted, non-overlapping syntax-highlighting color spans in UTF-16
+    ///     offsets. Out-of-order or overlapping spans are skipped.
+    ///   - defaultColor: Color applied to ranges not covered by `colorSpans`.
     public init(
         code: String,
         font: TextFont,
@@ -300,6 +349,10 @@ public final class PreparedText: Sendable {
         retainedBytes = 128 + scanned.lines.count * MemoryLayout<CodeLine>.stride + runs.count * 48
     }
 
+    /// Wraps this prepared text to `width` using pre-measured segment widths.
+    ///
+    /// Pass a positive `expectedLineCount` hint when resizing an existing layout to pre-size the
+    /// output line array. Pass `.greatestFiniteMagnitude` or `.infinity` for unconstrained width.
     public func fit(width: CGFloat, expectedLineCount: Int = 0) -> TextLayout {
         guard length > 0 else { return .empty }
         if let codeLines, let codeFontTable {

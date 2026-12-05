@@ -9,6 +9,7 @@ func releaseOffMain(_ values: some Collection & Sendable) {
 }
 
 extension DisplayController {
+    /// Returns the expected ``LayoutKey`` for the item at `index` under the current width and theme version.
     public func currentKey(forItemAt index: Int) -> LayoutKey {
         LayoutKey(
             contentVersion: itemVersions[index],
@@ -16,6 +17,7 @@ extension DisplayController {
             themeVersion: appearance.themeVersion)
     }
 
+    /// Inserts a pre-built ``PreparedEntry`` into the controller's cache and records its measured size.
     public func storePreparedItem(_ entry: PreparedEntry) {
         insertPreparedItem(entry)
         measuredItemSizes[entry.itemID] = entry.size
@@ -114,14 +116,19 @@ extension DisplayController {
         return LayoutQueue.PrepareRequest(item: item, key: key, context: context, previous: prev)
     }
 
+    /// Returns the cached ``PreparedEntry`` for `id`, or `nil` if not currently cached.
     public func preparedEntry(forItemID id: String) -> PreparedEntry? {
         preparedItems[id]
     }
 
+    /// Returns the cached ``PreparedEntry`` for the item at `index`, or `nil` if not currently cached.
     public func preparedEntry(forItemAt index: Int) -> PreparedEntry? {
         preparedItems[items[index].id]
     }
 
+    /// Synchronously expands and prepares any unready items overlapping `visible`.
+    ///
+    /// Called by platform hosts right before placing layers so fast jumps never flash blank frames.
     public func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         let indices = layout.indices(overlapping: visible)
@@ -187,6 +194,8 @@ extension DisplayController {
         Task { await queue.submit(urgent: jobs, generation: gen, replacingUrgent: false) }
     }
 
+    /// Updates ``appearance`` and triggers re-layout if ``DisplayAppearance/themeVersion`` changed,
+    /// or re-rasterization only if colors changed while `themeVersion` stayed equal.
     public func setAppearance(_ newAppearance: DisplayAppearance) {
         let versionChanged = appearance.themeVersion != newAppearance.themeVersion
         let visualChanged = appearance !== newAppearance
@@ -203,10 +212,17 @@ extension DisplayController {
         }
     }
 
+    /// Updates the caller-defined theme payload and `themeVersion` on ``appearance``.
+    ///
+    /// Bump `version` whenever `theme` changes item geometry (such as font sizes or spacing).
     public func setTheme(_ theme: (any Sendable)?, version: Int) {
         setAppearance(appearance.with(theme: theme, themeVersion: version))
     }
 
+    /// Handles platform typography environment changes (such as Dynamic Type or Bold Text).
+    ///
+    /// Calls ``onEnvironmentChange`` if set, or increments ``DisplayAppearance/themeVersion`` to
+    /// re-measure items automatically.
     public func environmentDidChange() {
         if let onEnvironmentChange {
             onEnvironmentChange()
@@ -283,6 +299,11 @@ extension DisplayController {
         if !deferredBackfillResults.isEmpty { drainInbox() }
     }
 
+    /// Pauses low-priority offscreen backfill for 250 ms so active scrolling or resizing gets full
+    /// CPU priority.
+    ///
+    /// Pass `rebuildAfter: true` when layout constraints changed so backfill queues refresh once
+    /// the pause ends.
     public func pauseBackfillBriefly(rebuildAfter: Bool = false) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         isBackfillTemporarilyPaused = true
@@ -297,6 +318,8 @@ extension DisplayController {
         }
     }
 
+    /// Submits urgent off-main preparation and expansion jobs for items in and near the viewport,
+    /// biased toward the active scroll direction.
     public func scheduleWork() {
         guard configuration.laysOutItems, itemWidth > 0,
             let viewport = host?.viewport ?? lastViewport

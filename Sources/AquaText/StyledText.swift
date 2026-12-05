@@ -2,10 +2,13 @@ import CoreGraphics
 import CoreText
 import Foundation
 
+/// A contiguous UTF-16 range inside a ``StyledText`` sharing one font, style, and tab interval.
 public struct StyledRun: Equatable, Sendable {
+    /// UTF-16 code unit range in ``StyledText/text``.
     public var range: Range<Int>
     public var font: TextFont
     public var style: TextRunStyle
+    /// Regular tab stop spacing in points, or `0` to use Core Text's default tab stops.
     public var tabInterval: CGFloat
 
     public init(range: Range<Int>, font: TextFont, style: TextRunStyle, tabInterval: CGFloat = 0) {
@@ -21,13 +24,26 @@ public struct StyledRun: Equatable, Sendable {
     }
 }
 
+/// An attributed text model built for fast off-main measurement with ``PreparedText``.
+///
+/// Stores plain UTF-16 text alongside flat arrays of ``StyledRun`` values, ``StyledParagraph``
+/// descriptors, and deduplicated link URLs. Colors remain semantic tokens until draw time so the
+/// same `StyledText` and ``PreparedText`` work in both Light and Dark appearances.
 public struct StyledText: Equatable, Sendable {
+    /// Attribute key storing the originating run index (`NSNumber`) when
+    /// ``attributedSlice(of:range:runs:colors:includeStyleIndex:baseWritingDirection:)`` is called
+    /// with `includeStyleIndex: true`.
     public static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
     public var text = ""
+    /// Total UTF-16 code unit count of ``text``.
     public private(set) var length = 0
     public var runs: [StyledRun] = []
+    /// Optional paragraph descriptors ordered by ascending ``StyledParagraph/start``.
+    ///
+    /// When empty, the entire text is laid out as a single default paragraph starting at offset `0`.
     public var paragraphs: [StyledParagraph] = []
+    /// Deduplicated link destinations referenced by ``TextRunStyle/linkIndex``.
     public private(set) var links: [URL] = []
     private var linkIndices: [URL: Int] = [:]
 
@@ -36,6 +52,8 @@ public struct StyledText: Equatable, Sendable {
             && lhs.links == rhs.links
     }
 
+    /// Creates an empty styled text, optionally pre-populating its link table so link indices stay
+    /// consistent across split chunks of one document.
     public init(existingLinks: [URL] = []) {
         guard !existingLinks.isEmpty else { return }
         links = existingLinks
@@ -58,6 +76,7 @@ public struct StyledText: Equatable, Sendable {
         append(string, font: font, style: style)
     }
 
+    /// Appends `string`, coalescing into the trailing run when font, style, and tab interval match.
     public mutating func append(
         _ string: String, font: TextFont, style: TextRunStyle = TextRunStyle(),
         tabInterval: CGFloat = 0
@@ -81,6 +100,7 @@ public struct StyledText: Equatable, Sendable {
         }
     }
 
+    /// Sets ``StyledRun/tabInterval`` on every run completely contained within `range` (UTF-16).
     public mutating func setTabInterval(_ interval: CGFloat, in range: NSRange) {
         guard range.length > 0 else { return }
         let lo = range.location
@@ -91,6 +111,8 @@ public struct StyledText: Equatable, Sendable {
         }
     }
 
+    /// Registers `url` in ``links`` (deduplicating repeated URLs) and returns its index for use in
+    /// ``TextRunStyle/linkIndex``.
     public mutating func link(_ url: URL) -> Int {
         if let existing = linkIndices[url] { return existing }
         let index = links.count
@@ -101,6 +123,20 @@ public struct StyledText: Equatable, Sendable {
 
     private static let clearColor = CGColor(gray: 0, alpha: 0)
 
+    /// Builds a Core Text `NSAttributedString` for a UTF-16 slice of `text`.
+    ///
+    /// Used internally to shape individual visible lines on demand and exposed for callers that
+    /// build custom Core Text lines from ``StyledRun`` arrays.
+    ///
+    /// - Parameters:
+    ///   - text: The full backing string.
+    ///   - range: The UTF-16 slice to extract.
+    ///   - runs: Ordered style runs covering `text`.
+    ///   - colors: Optional palette used to attach `kCTForegroundColorAttributeName`. Omit when
+    ///     shaping for geometry only.
+    ///   - includeStyleIndex: When `true`, attaches ``styleKey`` to each run so decorations and
+    ///     links can be recovered from the resulting `CTRun`s.
+    ///   - baseWritingDirection: Optional explicit Core Text base writing direction for the slice.
     public static func attributedSlice(
         of text: NSString,
         range: Range<Int>,

@@ -2,6 +2,15 @@ public import AquaText
 import CoreGraphics
 import Foundation
 
+/// A ready-to-use text item for ``DisplayController`` supporting plain or styled text, padding,
+/// rounded card backgrounds, selection, and VoiceOver.
+///
+/// `TextItem` reuses its underlying `PreparedText` across width changes without re-measuring,
+/// skips redrawing unchanged top bands during streaming appends, and adapts automatically to Light
+/// and Dark Mode when configured with semantic or dynamic `TextColor` values.
+///
+/// When ``backgroundColor`` or a visible border is set, the card fill and border are drawn with a
+/// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
 public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
     public let id: String
     public let groupID: String
@@ -14,6 +23,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     public let borderWidth: CGFloat
     public let borderColor: TextColor?
     public let isSelectable: Bool
+    /// Explicit VoiceOver label, or `nil` to speak ``content``'s plain text.
     public let accessibilityLabel: String?
 
     public init(
@@ -50,6 +60,8 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         )
     }
 
+    /// Creates a text item from a pre-built `StyledText` (including one bridged from
+    /// `NSAttributedString` or `AttributedString`).
     public init(
         id: String,
         styledText: StyledText,

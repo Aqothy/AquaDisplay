@@ -3,44 +3,45 @@ import CoreText
 import Foundation
 import Synchronization
 
-public struct LineFontMetrics: Hashable, Sendable {
-    public var ascent: Float
-    public var descent: Float
-    public var leading: Float
+struct LineFontMetrics: Hashable, Sendable {
+    var ascent: Float
+    var descent: Float
+    var leading: Float
 
-    public static let zero = LineFontMetrics(ascent: 0, descent: 0, leading: 0)
+    static let zero = LineFontMetrics(ascent: 0, descent: 0, leading: 0)
 
-    public init(ascent: Float, descent: Float, leading: Float) {
+    init(ascent: Float, descent: Float, leading: Float) {
         self.ascent = ascent
         self.descent = descent
         self.leading = leading
     }
 
-    public init(font: CTFont) {
+    init(font: CTFont) {
         self.ascent = Float(CTFontGetAscent(font))
         self.descent = Float(CTFontGetDescent(font))
         self.leading = Float(CTFontGetLeading(font))
     }
 
     @inline(__always)
-    public mutating func formMax(_ other: LineFontMetrics) {
+    mutating func formMax(_ other: LineFontMetrics) {
         if other.ascent > ascent { ascent = other.ascent }
         if other.descent > descent { descent = other.descent }
         if other.leading > leading { leading = other.leading }
     }
 
     @inline(__always)
-    public var lineHeight: CGFloat {
+    var lineHeight: CGFloat {
         ceil(CGFloat(ascent) + CGFloat(descent) + CGFloat(leading))
     }
 
     @inline(__always)
-    public var isZero: Bool {
+    var isZero: Bool {
         ascent == 0 && descent == 0 && leading == 0
     }
 }
 
-public final class FontWidthTable: @unchecked Sendable {
+// Process-wide cached ASCII glyph advance, kerning, and metric table per CTFont.
+final class FontWidthTable: @unchecked Sendable {
     private struct CacheKey: Hashable {
         let name: String
         let sizeBits: UInt64
@@ -65,21 +66,21 @@ public final class FontWidthTable: @unchecked Sendable {
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let tableCache = Mutex<CacheState>(CacheState())
 
-    public let font: CTFont
-    public let baseMetrics: LineFontMetrics
-    public let isMonospace: Bool
-    public let uniformASCIIAdvance: CGFloat
-    public let asciiWidths: [Float]
-    public let asciiGlyphs: [CGGlyph]
-    public let asciiKern: [Float]
-    public let hasASCIIKerning: Bool
-    public let hasASCIILigatures: Bool
+    let font: CTFont
+    let baseMetrics: LineFontMetrics
+    let isMonospace: Bool
+    let uniformASCIIAdvance: CGFloat
+    let asciiWidths: [Float]
+    let asciiGlyphs: [CGGlyph]
+    let asciiKern: [Float]
+    let hasASCIIKerning: Bool
+    let hasASCIILigatures: Bool
 
-    public static func table(for font: TextFont) -> FontWidthTable {
+    static func table(for font: TextFont) -> FontWidthTable {
         table(for: font.font)
     }
 
-    public static func table(for font: CTFont) -> FontWidthTable {
+    static func table(for font: CTFont) -> FontWidthTable {
         let ptrID = ObjectIdentifier(font)
         if let hit = tableCache.withLock({ $0.byPointer[ptrID] }) {
             return hit
@@ -211,7 +212,7 @@ public final class FontWidthTable: @unchecked Sendable {
     }
 
     @inline(__always)
-    public static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat)
+    static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat)
         -> CGFloat
     {
         guard tabInterval > 0 else { return x + fallbackAdvance }
@@ -219,19 +220,19 @@ public final class FontWidthTable: @unchecked Sendable {
     }
 
     @inline(__always)
-    public static func isTrailingWhitespace(_ u: UInt16) -> Bool {
+    static func isTrailingWhitespace(_ u: UInt16) -> Bool {
         u == 0x20 || u == 0x09 || u == 0xA0 || u == 0x1680
             || (u >= 0x2000 && u <= 0x200A)
             || u == 0x202F || u == 0x205F || u == 0x3000
     }
 
     @inline(__always)
-    public static func isBreakableWhitespace(_ u: UInt16) -> Bool {
+    static func isBreakableWhitespace(_ u: UInt16) -> Bool {
         isTrailingWhitespace(u) && u != 0xA0 && u != 0x202F
     }
 
     @inline(__always)
-    public static func isTrailingIgnorable(_ u: UInt16) -> Bool {
+    static func isTrailingIgnorable(_ u: UInt16) -> Bool {
         u == 0x00AD || (u >= 0x200B && u <= 0x200F) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF
             || (u < 0x20 && u != 0x09) || (u >= 0x7F && u <= 0x9F)
     }

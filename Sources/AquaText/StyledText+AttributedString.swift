@@ -38,6 +38,22 @@ extension StyledText {
         var tabInterval: CGFloat = 0
     }
 
+    /// Converts an `NSAttributedString` into a ``StyledText``.
+    ///
+    /// Safe to call off the main thread. Dynamic `NSColor` and `UIColor` values are resolved for
+    /// both Light and Dark appearances into ``TextColor/dynamic(light:dark:)`` so the resulting
+    /// text adapts automatically when appearance changes.
+    ///
+    /// Maps fonts (`NSFont`, `UIFont`, `CTFont`), Foundation `InlinePresentationIntent` (bold,
+    /// italic, strikethrough), foreground and background colors, single underline and
+    /// strikethrough, links (`URL` or `String`), tracking and kern, baseline offset, and
+    /// `NSParagraphStyle` or `CTParagraphStyle` alignment, indents, spacing, and tab interval.
+    /// Inline attachments (`NSTextAttachment`), strokes, and shadows are ignored.
+    ///
+    /// - Parameters:
+    ///   - attributedString: The source attributed string to convert.
+    ///   - defaultFont: Font used for runs that omit a font attribute.
+    ///   - defaultColor: Foreground color used for runs that omit a foreground color attribute.
     public init(
         attributedString: NSAttributedString,
         defaultFont: TextFont,
@@ -140,6 +156,16 @@ extension StyledText {
         if hasCustomParagraph { paragraphs = parsedParagraphs }
     }
 
+    /// Converts a Swift Foundation `AttributedString` (including Markdown attributed strings) into
+    /// a ``StyledText``.
+    ///
+    /// Safe to call off the main thread. Bridges through `NSAttributedString` and maps the same
+    /// standard attributes as the `NSAttributedString` initializer.
+    ///
+    /// - Parameters:
+    ///   - attributedString: The source Swift `AttributedString`.
+    ///   - defaultFont: Font used for runs that omit a font attribute.
+    ///   - defaultColor: Foreground color used for runs that omit a foreground color attribute.
     public init(
         attributedString: AttributedString,
         defaultFont: TextFont,

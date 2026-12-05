@@ -4,16 +4,23 @@ import Foundation
 import IOSurface
 import Synchronization
 
+/// Direct access to `AquaDisplay`'s `IOSurface` tiling geometry and offscreen rasterizer.
 public enum DisplayRasterizer {
+    /// Maximum point dimensions (`768 x 512` pt) of a single rasterized `IOSurface` band or 2D tile.
     public static let tileSize = CGSize(
         width: DisplayItemLayer.bandWidth, height: DisplayItemLayer.bandHeight)
+    /// Default sRGB color space used when no display-specific color space is available.
     public static let defaultColorSpace =
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
+    /// Subdivides `bounds` into the band or 2D tile rectangles used by `AquaDisplay`'s layer tree.
     public static func tileFrames(in bounds: CGRect) -> [CGRect] {
         DisplayItemLayer.bandFrames(in: bounds)
     }
 
+    /// Rasterizes `rect` (in `item`'s top-down coordinates) into a color-space-tagged `IOSurface`.
+    ///
+    /// Returns `nil` if `rect` has non-positive pixel dimensions or the surface cannot be created.
     public static func rasterize(
         _ item: any DisplayPreparedItem,
         rect: CGRect,

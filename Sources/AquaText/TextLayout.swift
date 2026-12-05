@@ -3,19 +3,32 @@ import CoreText
 import Foundation
 import Synchronization
 
+/// On-demand Core Text shaping results for a single ``TextLine``, cached in an LRU table.
 public struct ShapedLineInfo: Sendable {
+    /// A visual glyph run within a shaped line, ordered visually from left to right.
     public struct Run: Sendable {
+        /// UTF-16 range in ``PreparedText/text``.
         public let range: Range<Int>
         public let linkIndex: Int?
         public let isRightToLeft: Bool
+        /// Visual advance width in points (populated only when ``ShapedLineInfo/hasComplexBiDi`` is `true`).
         public let visualWidth: CGFloat
     }
 
+    /// Caret x-positions in layout coordinates for every line-local UTF-16 offset (`0...line.range.count`).
     public let caretOffsets: [CGFloat]
     public let runs: [Run]
     public let hasComplexBiDi: Bool
 }
 
+/// An immutable laid-out block of text fitted to a specific column width.
+///
+/// `TextLayout` owns the line array and bounding size produced by ``PreparedText/fit(width:expectedLineCount:)``.
+/// All coordinates are top-down in points (origin at top-left, y increasing downward), and all
+/// character indices and ranges are UTF-16 code unit offsets into ``string``.
+///
+/// Shaping of individual lines for caret geometry, selection rectangles, and links happens lazily
+/// on demand and is shared across layouts in a bounded LRU cache.
 public struct TextLayout: Sendable {
     // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
     final class ShapedLineCache: Sendable {
@@ -63,6 +76,7 @@ public struct TextLayout: Sendable {
 
     public let prepared: PreparedText
     public let availableWidth: CGFloat
+    /// Tight bounding size of ``lines``, rounded up to whole points.
     public let size: CGSize
     public let lines: [TextLine]
     public let hasComplexBiDi: Bool
@@ -82,12 +96,17 @@ public struct TextLayout: Sendable {
 
     public var string: String { prepared.text }
     public var links: [URL] { prepared.links }
+    /// Approximate heap memory retained by ``prepared`` plus ``lines``, in bytes.
     public var retainedBytes: Int {
         prepared.retainedBytes + lines.count * MemoryLayout<TextLine>.stride
     }
     public static let empty = TextLayout(
         prepared: .empty, availableWidth: 0, size: .zero, lines: [])
 
+    /// Refits this layout to a new column width without re-measuring ``prepared``.
+    ///
+    /// Returns `self` unchanged if `width == availableWidth`. Non-wrapping, non-truncated layouts
+    /// with `.natural` or `.leading` alignment reuse the existing ``lines`` array directly.
     public func resized(toWidth width: CGFloat) -> TextLayout {
         if width == availableWidth { return self }
         if !prepared.options.wraps && prepared.options.maximumNumberOfLines == 0
@@ -110,6 +129,7 @@ public struct TextLayout: Sendable {
         return prepared.fit(width: width, expectedLineCount: expected)
     }
 
+    /// Returns the half-open index range of ``lines`` overlapping the vertical interval `minY..<maxY`.
     public func lineIndices(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
         let low = firstLine { $0.bottom > minY }
         var end = low
@@ -117,6 +137,7 @@ public struct TextLayout: Sendable {
         return low..<end
     }
 
+    /// Returns cached Core Text shaping data (caret offsets and visual runs) for the line at `index`.
     public func shapedLine(at index: Int) -> ShapedLineInfo {
         let key = ShapedLineCache.Key(
             preparedID: prepared.cacheID, widthBits: Double(availableWidth).bitPattern,
@@ -161,6 +182,10 @@ public struct TextLayout: Sendable {
         return info
     }
 
+    /// Computes inline background, underline, and strikethrough decorations for the line at `index`.
+    ///
+    /// Returns an empty array without calling Core Text when `lines[index].hasInlineDecorations`
+    /// is `false`.
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
         let line = lines[index]
         guard line.hasInlineDecorations else { return [] }
@@ -174,6 +199,7 @@ public struct TextLayout: Sendable {
         return result
     }
 
+    /// Inline decorations across every line in the layout.
     public var decorations: [TextDecoration] {
         guard lines.contains(where: \.hasInlineDecorations) else { return [] }
         return lines.indices.flatMap { decorations(forLineAt: $0) }
@@ -191,8 +217,12 @@ public struct TextLayout: Sendable {
 }
 
 extension TextLayout {
+    /// Total UTF-16 code unit count of the backing string.
     public var length: Int { prepared.length }
 
+    /// Returns the index of the line nearest vertically to `y`, or `nil` if the layout has no lines.
+    ///
+    /// Points inside the gap between two lines snap to whichever line edge is closer.
     public func lineIndex(nearestY y: CGFloat) -> Int? {
         guard !lines.isEmpty else { return nil }
         let low = firstLine { $0.bottom > y }
@@ -203,6 +233,8 @@ extension TextLayout {
         return low
     }
 
+    /// Returns the index of the line containing `offset` (clamped to `0...length`), or `nil` if
+    /// the layout is empty.
     public func lineIndex(forUTF16Offset offset: Int) -> Int? {
         guard !lines.isEmpty else { return nil }
         let clamped = min(max(0, offset), length)
@@ -210,6 +242,11 @@ extension TextLayout {
         return max(0, next - 1)
     }
 
+    /// Hit-tests `point` (in layout coordinates) and returns the nearest UTF-16 caret offset.
+    ///
+    /// Points above `y == 0` clamp to `0`, and points at or below `size.height` clamp to ``length``.
+    /// On lines ending with a hard newline, the returned offset stops before the newline so
+    /// clicking past the end of a line places the caret at the line end rather than the next line.
     public func offset(closestTo point: CGPoint) -> Int {
         guard let index = lineIndex(nearestY: point.y) else { return 0 }
         if point.y < 0 { return 0 }
@@ -274,6 +311,7 @@ extension TextLayout {
         return (offset == line.range.upperBound && line.endsWithNewline) ? offset - 1 : offset
     }
 
+    /// Returns the horizontal caret x-coordinate in layout coordinates for a line-local UTF-16 offset.
     public func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange,
@@ -299,6 +337,7 @@ extension TextLayout {
         return carets[min(max(0, localOffset), carets.count - 1)]
     }
 
+    /// Returns a 2 pt wide vertical caret rectangle at `utf16Offset`, or `nil` if the layout is empty.
     public func caretRect(for utf16Offset: Int) -> CGRect? {
         guard let index = lineIndex(forUTF16Offset: utf16Offset) else { return nil }
         let line = lines[index]
@@ -308,10 +347,17 @@ extension TextLayout {
         return CGRect(x: x, y: line.top, width: 2, height: line.height)
     }
 
+    /// Returns whether the line containing `utf16Offset` has a right-to-left base direction, or
+    /// `nil` if the layout is empty.
     public func isRightToLeft(at utf16Offset: Int) -> Bool? {
         lineIndex(forUTF16Offset: utf16Offset).map { lines[$0].bidiIsRTL }
     }
 
+    /// Returns highlight rectangles in layout coordinates covering the UTF-16 `range`.
+    ///
+    /// Produces disjoint per-run rectangles on mixed bidirectional lines. For selections spanning
+    /// more than 512 lines, coalesces the interior lines into a single bounding rectangle to keep
+    /// highlight construction O(1).
     public func selectionRects(for range: Range<Int>) -> [CGRect] {
         guard !range.isEmpty, !lines.isEmpty else { return [] }
         let low = firstLine { $0.range.upperBound > range.lowerBound }
@@ -412,6 +458,7 @@ extension TextLayout {
             CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top))
     }
 
+    /// Returns the link URL at `point` (in layout coordinates), or `nil` if no link covers `point`.
     public func link(at point: CGPoint) -> URL? {
         guard !links.isEmpty, let index = lineIndex(nearestY: point.y) else { return nil }
         let line = lines[index]

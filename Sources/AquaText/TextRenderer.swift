@@ -2,7 +2,21 @@ import CoreGraphics
 import CoreText
 import Foundation
 
+/// Core Graphics renderer for ``TextLayout``.
 public enum TextRenderer {
+    /// Draws the lines of `layout` that intersect `clip` into a top-down Core Graphics context.
+    ///
+    /// Pass a flipped (top-down) `CGContext` where `y` increases downward. Only lines overlapping
+    /// `clip` are shaped and painted. Pure-ASCII prose lines without ligatures or inline
+    /// decorations bypass Core Text line shaping and draw glyphs directly from cached glyph widths.
+    ///
+    /// - Parameters:
+    ///   - layout: The laid-out text to paint.
+    ///   - origin: Top-left point of `layout` in `context`'s coordinate space.
+    ///   - clip: Visible rectangle in `context`'s coordinate space used to cull offscreen lines
+    ///     and horizontally slice wide monospaced code lines.
+    ///   - colors: Palette used to resolve semantic and dynamic ``TextColor`` values.
+    ///   - context: A top-down Core Graphics context to draw into.
     public static func draw(
         _ layout: TextLayout, at origin: CGPoint, clip: CGRect, colors: any TextColorResolving,
         in context: CGContext
@@ -218,7 +232,7 @@ public enum TextRenderer {
         return true
     }
 
-    public static func appendInlineDecorations(
+    static func appendInlineDecorations(
         of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat,
         into out: inout [TextDecoration]
     ) {

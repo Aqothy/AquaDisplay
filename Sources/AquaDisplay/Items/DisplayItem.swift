@@ -4,16 +4,22 @@ import Foundation
 
 #if os(macOS)
     public import AppKit
+    /// Native view base class for the current platform (`NSView` on macOS, `UIView` on iOS).
     public typealias DisplayPlatformView = NSView
+    /// Native scroll view class for the current platform (`NSScrollView` on macOS, `UIScrollView` on iOS).
     public typealias DisplayPlatformScrollView = NSScrollView
 #else
     public import UIKit
+    /// Native view base class for the current platform (`NSView` on macOS, `UIView` on iOS).
     public typealias DisplayPlatformView = UIView
+    /// Native scroll view class for the current platform (`NSScrollView` on macOS, `UIScrollView` on iOS).
     public typealias DisplayPlatformScrollView = UIScrollView
 #endif
 
+/// A custom action appended to the platform text selection context menu.
 public struct DisplayMenuAction {
     public let title: String
+    /// Optional SF Symbol name displayed alongside ``title``.
     public let systemImage: String?
     public let action: @MainActor () -> Void
 
@@ -25,10 +31,19 @@ public struct DisplayMenuAction {
     }
 }
 
+/// Describes a native view slot positioned over an item and managed by a ``DisplayOverlayProvider``.
+///
+/// Return slots from ``OverlayPreparedItem/overlaySlots()`` to host interactive platform controls
+/// (such as copy buttons, badges, or active inline editors) without building a view tree for every
+/// item.
 public struct DisplayOverlaySlot: Sendable {
+    /// Stable identifier within the owning item so updates reuse the mounted view without flashing.
     public let id: String
+    /// Pool key passed to ``DisplayOverlayProvider/makeOverlayView(reuseIdentifier:)`` for recycling.
     public let reuseIdentifier: String
+    /// Placement frame in the owning item's top-down coordinate space.
     public let frame: CGRect
+    /// Arbitrary `Sendable` data forwarded to ``DisplayOverlayProvider/configureOverlayView(_:for:)``.
     public let payload: any Sendable
 
     public init(id: String, reuseIdentifier: String, frame: CGRect, payload: any Sendable) {
@@ -39,10 +54,18 @@ public struct DisplayOverlaySlot: Sendable {
     }
 }
 
+/// Factory and recycling delegate for native overlay views declared by ``OverlayPreparedItem``.
+///
+/// Attach a provider to ``DisplayView/overlayProvider``, `DisplayDocumentView.overlayProvider`,
+/// or `DisplayScrollView.overlayProvider`. Views are pooled by `reuseIdentifier` and mounted only
+/// while their owning item is near the viewport.
 @MainActor
 public protocol DisplayOverlayProvider: AnyObject {
+    /// Creates a new native view for `reuseIdentifier` when the reuse pool is empty.
     func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView
+    /// Updates `view` to reflect `slot.payload` and any visual state before display.
     func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot)
+    /// Resets transient state on `view` before it enters the reuse pool.
     func prepareOverlayViewForReuse(_ view: DisplayPlatformView, reuseIdentifier: String)
 }
 
@@ -50,7 +73,13 @@ extension DisplayOverlayProvider {
     public func prepareOverlayViewForReuse(_ view: DisplayPlatformView, reuseIdentifier: String) {}
 }
 
+/// A rounded, optionally bordered background drawn as a lightweight `CALayer` behind item bands.
+///
+/// Returning a `DisplayBackgroundShape` from ``DisplayPreparedItem/backgroundShape`` avoids
+/// allocating `IOSurface` pixels for solid or bordered card fills, and updates immediately on
+/// Light/Dark appearance switches without re-rasterizing bands.
 public struct DisplayBackgroundShape: Equatable, Sendable {
+    /// Shape bounds in the owning item's top-down coordinate space.
     public var frame: CGRect
     public var fill: TextColor
     public var cornerRadius: CGFloat
@@ -72,8 +101,14 @@ public struct DisplayBackgroundShape: Equatable, Sendable {
     }
 }
 
+/// A horizontally scrollable sub-region mounted inside an item (for example wide code blocks or tables).
+///
+/// Return this from ``ScrollableRegionPreparedItem/scrollableRegion``. The platform host mounts a
+/// pooled horizontal scroll view over ``frame``, rasterizes ``content`` in sparse 2D tiles, and
+/// preserves horizontal scroll offsets in ``DisplayController/scrollableRegionOffsets``.
 public struct DisplayScrollableRegion: Sendable {
     public let content: any DisplayPreparedItem
+    /// Viewport frame of the scroller in the owning item's top-down coordinate space.
     public let frame: CGRect
     public let contentWidth: CGFloat
 
@@ -84,9 +119,11 @@ public struct DisplayScrollableRegion: Sendable {
     }
 }
 
+/// Accessibility summary returned by ``AccessibleDisplayItem`` for VoiceOver.
 public struct DisplayAccessibilityDescriptor: Equatable, Sendable {
     public enum Role: Equatable, Sendable {
         case staticText
+        /// Expandable disclosure element that triggers `onTapItem` when activated.
         case disclosure(isExpanded: Bool)
     }
 
@@ -99,12 +136,38 @@ public struct DisplayAccessibilityDescriptor: Equatable, Sendable {
     }
 }
 
+/// An immutable value describing one virtualized item displayed by a ``DisplayController``.
+///
+/// Conform to `DisplayItem` (and optionally ``SelectableDisplayItem``, ``AccessibleDisplayItem``,
+/// or ``ExpandableDisplayItem``) to define custom rows or cards. ``prepare(for:context:previous:)``
+/// runs off the main thread on ``DisplayController``'s layout queue and must not touch UIKit or
+/// AppKit view state.
 public protocol DisplayItem: Sendable {
+    /// Stable identifier unique among items currently in the controller.
     var id: String { get }
+    /// Logical group identifier used for scroll anchoring and measured-size grouping.
+    ///
+    /// Defaults to ``id``. Items produced by expanding a single ``ExpandableDisplayItem`` should
+    /// share the placeholder's `groupID` so scroll position and selection survive expansion.
     var groupID: String { get }
+    /// Optional group identifier used by ``DisplayController/selectCurrentGroup()`` to select all
+    /// items belonging to one logical unit (such as a single chat message).
     var selectionGroupID: String? { get }
+    /// Returns whether `other` has the same visual and layout content as `self`.
+    ///
+    /// Automatically implemented when `Self` conforms to `Equatable`. Returning `true` lets
+    /// ``DisplayController`` keep existing prepared layouts and avoid redundant work across
+    /// ``DisplayController/setItems(_:measuredSizes:)`` calls.
     func isContentEqual(to other: any DisplayItem) -> Bool
+    /// Fast, synchronous size estimate used before ``prepare(for:context:previous:)`` completes.
+    ///
+    /// Called on the main thread for offscreen items. Keep this O(1) and avoid text shaping.
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize
+    /// Computes exact geometry and prepares drawing state for `constraint`.
+    ///
+    /// Invoked off the main thread (and synchronously for visible items during live resize).
+    /// When `previous` is non-nil, its content version and theme version match this item, so you
+    /// can reuse width-independent state such as `PreparedText` via `TextLayout.resized(toWidth:)`.
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
         previous: (any DisplayPreparedItem)?
@@ -123,9 +186,21 @@ extension DisplayItem where Self: Equatable {
     }
 }
 
+/// Opt-in capability for a ``DisplayItem`` that participates in native cross-item text selection.
+///
+/// The prepared item returned by ``DisplayItem/prepare(for:context:previous:)`` must also conform
+/// to ``SelectablePreparedItem``.
 public protocol SelectableDisplayItem: DisplayItem {
+    /// Whether this item currently exposes selectable text. Defaults to `true`.
     var isSelectable: Bool { get }
+    /// UTF-16 length of the item's selectable text before preparation, or `nil` if not selectable.
+    ///
+    /// Used to maintain cross-item selection ranges and scroll offsets before offscreen items are
+    /// prepared.
     func selectableUTF16Length(context: DisplayContext) -> Int?
+    /// Plain selectable string of the item before preparation, or `nil` if not selectable.
+    ///
+    /// Called during Select All or Copy when an item has not yet been prepared.
     func selectableText(context: DisplayContext) -> String?
 }
 
@@ -133,8 +208,18 @@ extension SelectableDisplayItem {
     public var isSelectable: Bool { true }
 }
 
+/// Opt-in capability for a lightweight placeholder item that lazily expands into one or more
+/// concrete items off the main thread when scrolled near the viewport.
+///
+/// Use this for expensive records (such as long Markdown documents) that should stay collapsed
+/// until needed. Every expanded child should share the placeholder's ``DisplayItem/groupID``.
 public protocol ExpandableDisplayItem: DisplayItem {
+    /// Expands this placeholder into concrete items off the main thread.
     func expand(context: DisplayContext) -> [any DisplayItem]
+    /// Returns the rendered plain selectable text for this placeholder without mutating the
+    /// controller's item array, or `nil` to fall back to ``SelectableDisplayItem/selectableText(context:)``.
+    ///
+    /// Called when copying across an unexpanded placeholder (for example after Select All).
     func renderedSelectableText(context: DisplayContext) -> String?
 }
 
@@ -142,6 +227,11 @@ extension ExpandableDisplayItem {
     public func renderedSelectableText(context: DisplayContext) -> String? { nil }
 }
 
+/// Opt-in capability for a ``DisplayItem`` that supplies a custom VoiceOver descriptor.
+///
+/// Items that do not conform fall back to their selectable text (if any) with the `.staticText`
+/// role.
 public protocol AccessibleDisplayItem: DisplayItem {
+    /// Returns the VoiceOver descriptor for this item, or `nil` to omit it from accessibility.
     func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor?
 }

@@ -1,7 +1,14 @@
 import CoreGraphics
 import Foundation
 
+/// Incremental diff utilities used to skip redrawing unchanged prefixes of streaming text.
 public enum TextDiff {
+    /// Returns the height in points from the top of `before` and `after` whose rendered pixels are
+    /// guaranteed to be identical.
+    ///
+    /// Returns `.infinity` when the two layouts have identical content and geometry. Otherwise
+    /// subtracts a 2 pt safety margin above the first differing line to cover antialiasing and
+    /// glyph overhang.
     public static func unchangedHeight(_ before: TextLayout, _ after: TextLayout) -> CGFloat {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
             return .infinity
@@ -59,6 +66,8 @@ public enum TextDiff {
         return min(textDiff, runDiff)
     }
 
+    /// Returns the UTF-16 offset of the first scalar where `a` and `b` differ, or `Int.max` when
+    /// the strings are equal.
     public static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
         guard let byte = firstDifferingByte(a, b) else { return Int.max }
         var a = a
@@ -71,6 +80,8 @@ public enum TextDiff {
             from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
     }
 
+    /// Returns the UTF-8 byte offset of the first byte where `a` and `b` differ, or `nil` when
+    /// the strings are equal.
     public static func firstDifferingByte(_ a: String, _ b: String) -> Int? {
         var a = a
         var b = b

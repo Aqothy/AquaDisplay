@@ -3,6 +3,11 @@ import CoreGraphics
 import Foundation
 
 extension DisplayController {
+    /// Updates ``selection``, pauses offscreen backfill while a selection is active, and notifies
+    /// the host to redraw selection highlights.
+    ///
+    /// Selecting a non-empty range on a ``ScrollBehavior/bottomPinned`` controller also pauses
+    /// end-following so streaming text does not pull the selection out from under the reader.
     public func setSelection(_ newSelection: DisplaySelection?) {
         guard newSelection != selection else { return }
         let had = selection != nil
@@ -14,6 +19,15 @@ extension DisplayController {
         if had != (selection != nil) { syncBackfillPause() }
     }
 
+    /// Returns the nearest selectable ``TextPosition`` for `point` in document coordinates.
+    ///
+    /// If `point` lands on a non-selectable item or whitespace, snaps to the end of the nearest
+    /// selectable item above it, or the start of the nearest selectable item below it.
+    ///
+    /// - Parameters:
+    ///   - point: Hit point in document coordinates.
+    ///   - scrollX: Closure returning the current horizontal scroll offset of a nested
+    ///     ``DisplayScrollableRegion`` by item ID.
     public func textPosition(
         atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
@@ -62,6 +76,8 @@ extension DisplayController {
         return TextPosition(itemID: items[index].id, offset: offset)
     }
 
+    /// Returns a ``TextPosition`` only when `point` falls directly over selectable glyphs or a
+    /// segment's explicit `hitRect`, or `nil` in margins and non-selectable items.
     public func strictTextPosition(
         atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
@@ -75,6 +91,7 @@ extension DisplayController {
         return TextPosition(itemID: items[i].id, offset: offset)
     }
 
+    /// Returns the link URL at `point` in document coordinates, or `nil` if no link covers `point`.
     public func link(
         atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> URL? {
@@ -87,12 +104,16 @@ extension DisplayController {
         return s.link(at: local)
     }
 
+    /// Returns the item ID and item-local point at `point` in document coordinates, or `nil` if
+    /// `point` does not fall inside any item frame.
     public func itemID(atDocumentPoint point: CGPoint) -> (id: String, localPoint: CGPoint)? {
         guard let i = layout.index(at: point) else { return nil }
         let frame = layout.frame(forItemAt: i)
         return (items[i].id, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
     }
 
+    /// Returns the active selection's endpoints sorted in document order as `(index, utf16Offset)`
+    /// pairs, or `nil` if there is no selection or either endpoint no longer exists in ``layout``.
     public func orderedSelection() -> (
         start: (index: Int, offset: Int), end: (index: Int, offset: Int)
     )? {
@@ -103,12 +124,15 @@ extension DisplayController {
         return (p0.index, p0.offset) <= (p1.index, p1.offset) ? (p0, p1) : (p1, p0)
     }
 
+    /// Whether ``selection`` resolves to a non-empty range in the current layout.
     public var hasValidSelection: Bool {
         orderedSelection().map {
             $0.start.index != $0.end.index || $0.start.offset != $0.end.offset
         } ?? false
     }
 
+    /// Returns the selected UTF-16 range within the item at `index`, or `nil` if that item is not
+    /// part of the current selection.
     public func selectedRange(inItemAt index: Int) -> Range<Int>? {
         guard selection != nil, layout.isSelectable(at: index), let ends = orderedSelection(),
             (ends.start.index...ends.end.index).contains(index)
@@ -121,6 +145,8 @@ extension DisplayController {
         return from..<to
     }
 
+    /// Builds a ``DisplaySelectionContext`` snapshot for the current non-empty selection, or `nil`
+    /// if nothing is selected.
     public func selectionContext() -> DisplaySelectionContext? {
         guard let selection, let ends = orderedSelection() else { return nil }
         let text = selectedText()
@@ -143,6 +169,7 @@ extension DisplayController {
             selectionGroupIDs: selGroups)
     }
 
+    /// Returns the plain text covered by ``selection``, with multiple items joined by `"\n"`.
     public func selectedText() -> String {
         guard let sel = selection, let anchorFirst = isBefore(sel.anchor, sel.focus) else {
             return ""
@@ -151,6 +178,10 @@ extension DisplayController {
             ? text(from: sel.anchor, to: sel.focus) : text(from: sel.focus, to: sel.anchor)
     }
 
+    /// Extracts plain text between ordered positions `start` and `end`, joining items with `"\n"`.
+    ///
+    /// Works even across offscreen or unexpanded ``ExpandableDisplayItem`` entries, rendering
+    /// multiple unexpanded placeholders in parallel when 4 or more fall in the range.
     public func text(from start: TextPosition, to end: TextPosition) -> String {
         guard let first = layout.index(for: start.itemID), let last = layout.index(for: end.itemID),
             first <= last
@@ -227,12 +258,14 @@ extension DisplayController {
         return result
     }
 
+    /// Position at offset `0` of the first selectable item in the layout, or `nil` if none exist.
     public var firstTextPosition: TextPosition? {
         (0..<layout.count).first { layout.isSelectable(at: $0) }.map {
             TextPosition(itemID: layout.id(at: $0), offset: 0)
         }
     }
 
+    /// Position at the end of the last selectable item in the layout, or `nil` if none exist.
     public var lastTextPosition: TextPosition? {
         for i in stride(from: layout.count - 1, through: 0, by: -1) where layout.isSelectable(at: i)
         {
@@ -243,6 +276,10 @@ extension DisplayController {
         return nil
     }
 
+    /// Moves `position` forward or backward by `delta` UTF-16 code units across item boundaries,
+    /// counting 1 unit for each inter-item newline and snapping to grapheme cluster boundaries.
+    ///
+    /// Returns `nil` if the moved position falls before the first selectable item or past the last.
     public func position(from position: TextPosition, offset delta: Int) -> TextPosition? {
         guard var index = layout.index(for: position.itemID) else { return nil }
         var off = position.offset + delta
@@ -278,6 +315,8 @@ extension DisplayController {
         }
     }
 
+    /// Moves `position` vertically by `lineOffset` visual lines while preserving the horizontal
+    /// caret column across wrapped lines and adjacent selectable items.
     public func positionVertically(
         from position: TextPosition, lineOffset: Int, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
@@ -363,6 +402,8 @@ extension DisplayController {
             scrollX: scrollX)
     }
 
+    /// Returns the UTF-16 range of the segment (or item) bounding `position`, used to keep word
+    /// and sentence tokenization from bleeding across adjacent cells or items.
     public func tokenBoundaryRange(for position: TextPosition) -> Range<Int>? {
         guard let i = layout.index(for: position.itemID), layout.isSelectable(at: i) else {
             return nil
@@ -377,6 +418,8 @@ extension DisplayController {
         return selectableLength(ofItemAt: i).map { 0..<$0 }
     }
 
+    /// Returns the signed UTF-16 code unit distance from `a` to `b`, counting 1 unit per inter-item
+    /// newline separator.
     public func offset(from a: TextPosition, to b: TextPosition) -> Int {
         guard let first = layout.index(for: a.itemID), let second = layout.index(for: b.itemID)
         else { return 0 }
@@ -386,6 +429,8 @@ extension DisplayController {
             + layout.selectableSpan(in: (first + 1)..<second) + 1 + b.offset
     }
 
+    /// Returns per-line selection highlight rectangles in document coordinates between ordered
+    /// positions `start` and `end`, clipped to any nested ``DisplayScrollableRegion`` viewports.
     public func selectionRects(
         from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> [CGRect] {
@@ -419,6 +464,11 @@ extension DisplayController {
     }
 
     // Full-width column bands broken only at non-selectable items so UIKit receives O(breaks) rects on giant selections.
+    /// Returns coalesced column-width selection bands tagged with `isStart` and `isEnd` handle
+    /// flags for UIKit's `UITextInput` selection rects.
+    ///
+    /// On multi-column layouts (such as ``WaterfallLayout``), falls back to exact per-item
+    /// ``selectionRects(from:to:scrollX:)``.
     public func columnSelectionRects(
         from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
@@ -501,6 +551,10 @@ extension DisplayController {
         return result
     }
 
+    /// Returns highlight rectangles in document coordinates for the current ``selection``, or an
+    /// empty array when no selection is active.
+    ///
+    /// Pass `fullWidth: true` for coalesced column bands (used by iOS selection geometry).
     public func currentSelectionRects(
         scrollX: (String) -> CGFloat = { _ in 0 }, fullWidth: Bool = false
     ) -> [CGRect] {
@@ -512,6 +566,8 @@ extension DisplayController {
             : selectionRects(from: start, to: end, scrollX: scrollX)
     }
 
+    /// Returns the caret rectangle in document coordinates for `position`, or `nil` if the item is
+    /// not currently prepared or has no selectable segments.
     public func caretRect(
         for position: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> CGRect? {
@@ -527,6 +583,8 @@ extension DisplayController {
             dx: frame.minX - (hasRegion ? scrollX(position.itemID) : 0), dy: frame.minY)
     }
 
+    /// Returns whether `a` strictly precedes `b` in document order, or `nil` if either item ID is
+    /// missing from ``layout``.
     public func isBefore(_ a: TextPosition, _ b: TextPosition) -> Bool? {
         guard let f = layout.index(for: a.itemID), let s = layout.index(for: b.itemID) else {
             return nil
@@ -534,6 +592,8 @@ extension DisplayController {
         return (f, a.offset) < (s, b.offset)
     }
 
+    /// Selects every selectable item sharing the current selection anchor's
+    /// ``DisplayItem/selectionGroupID``, falling back to ``selectAll()`` when no group is active.
     public func selectCurrentGroup() {
         guard let selection, let idx = layout.index(for: selection.anchor.itemID),
             let groupID = itemSelectionGroups[idx],
@@ -552,11 +612,14 @@ extension DisplayController {
                 focus: TextPosition(itemID: layout.id(at: last), offset: len)))
     }
 
+    /// Selects from ``firstTextPosition`` through ``lastTextPosition``.
     public func selectAll() {
         guard let first = firstTextPosition, let last = lastTextPosition else { return }
         setSelection(DisplaySelection(anchor: first, focus: last))
     }
 
+    /// Returns the word selection covering `position` (expanded to grapheme cluster boundaries),
+    /// or `nil` if the item is not selectable.
     public func wordRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { string, offset in
             var found: NSRange?
@@ -573,10 +636,14 @@ extension DisplayController {
         }
     }
 
+    /// Returns the single grapheme-cluster selection covering `position`, or `nil` if the item is
+    /// not selectable.
     public func characterRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { TextLayoutEngine.clusterRange(in: $0, at: $1) }
     }
 
+    /// Returns the paragraph selection covering `position` (excluding any trailing newline), or
+    /// `nil` if the item is not selectable.
     public func paragraphRange(around position: TextPosition) -> DisplaySelection? {
         guard let i = layout.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
@@ -602,6 +669,8 @@ extension DisplayController {
             focus: .init(itemID: position.itemID, offset: NSMaxRange(r)))
     }
 
+    /// Returns the plain selectable text for the item at `index`, preferring the up-to-date
+    /// prepared item when cached and falling back to ``SelectableDisplayItem/selectableText(context:)``.
     public func selectableText(ofItemAt index: Int) -> String? {
         let item = items[index]
         guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
@@ -613,6 +682,8 @@ extension DisplayController {
         return s.selectableText(context: context)
     }
 
+    /// Returns the UTF-16 selectable text length for the item at `index`, preferring the up-to-date
+    /// prepared item when cached.
     public func selectableLength(ofItemAt index: Int) -> Int? {
         let item = items[index]
         guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
@@ -624,6 +695,7 @@ extension DisplayController {
         return s.selectableUTF16Length(context: context)
     }
 
+    /// Resolved accessibility snapshot for one visible item, returned by ``accessibleItems(in:)``.
     public struct AccessibleItem {
         public let id: String
         public let index: Int
@@ -632,6 +704,8 @@ extension DisplayController {
         public let role: DisplayAccessibilityDescriptor.Role
     }
 
+    /// Returns VoiceOver accessibility descriptors for items overlapping `rect` in document
+    /// coordinates.
     public func accessibleItems(in rect: CGRect) -> [AccessibleItem] {
         layout.indices(overlapping: rect).compactMap { i in
             let item = items[i]

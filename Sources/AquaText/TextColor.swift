@@ -1,6 +1,12 @@
 import CoreGraphics
 import Foundation
 
+/// An identifier for a semantic color resolved at draw time.
+///
+/// Using tokens instead of concrete `CGColor` values keeps ``PreparedText`` and ``TextLayout``
+/// independent of Light and Dark appearance changes. Raw values `0...3` are reserved for the
+/// built-in tokens; define custom tokens at `4` or higher and map them in ``TextColorMap`` or a
+/// custom ``TextColorResolving``.
 public struct TextColorToken: RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt16
 
@@ -11,9 +17,11 @@ public struct TextColorToken: RawRepresentable, Hashable, Sendable {
     public static let primary = TextColorToken(rawValue: 0)
     public static let secondary = TextColorToken(rawValue: 1)
     public static let tertiary = TextColorToken(rawValue: 2)
+    /// Transparent token that skips drawing.
     public static let clear = TextColorToken(rawValue: 3)
 }
 
+/// An sRGB color stored as four 32-bit floating-point channels (`0...1` for standard sRGB).
 public struct TextRGBA: Hashable, Sendable {
     public var red: Float
     public var green: Float
@@ -33,14 +41,19 @@ public struct TextRGBA: Hashable, Sendable {
             alpha: CGFloat(alpha))
     }
 
+    /// Returns ``cgColor`` when ``alpha`` is greater than zero, or `nil` when fully transparent.
     public var resolvedCGColor: CGColor? {
         alpha <= 0 ? nil : cgColor
     }
 }
 
+/// A deferred color specification resolved to a `CGColor` at draw time.
 public enum TextColor: Hashable, Sendable {
+    /// Semantic color looked up from a ``TextColorResolving`` palette at draw time.
     case token(TextColorToken)
+    /// Fixed sRGB color independent of Light or Dark mode.
     case rgba(red: Float, green: Float, blue: Float, alpha: Float)
+    /// Appearance-adaptive sRGB color pair selected by the active palette's dark-mode state.
     case dynamic(light: TextRGBA, dark: TextRGBA)
 
     public static let primary: TextColor = .token(.primary)
@@ -49,15 +62,22 @@ public enum TextColor: Hashable, Sendable {
     public static let clear: TextColor = .token(.clear)
 }
 
+/// Resolves semantic and dynamic ``TextColor`` values to concrete `CGColor` values at draw time.
+///
+/// Implementations must be thread-safe because ``TextRenderer`` invokes ``resolve(_:)`` on
+/// background raster queues.
 public protocol TextColorResolving: Sendable {
+    /// Returns the concrete `CGColor` for `color`, or `nil` when drawing should be skipped.
     func resolve(_ color: TextColor) -> CGColor?
 }
 
 // Reference type so placed layers and band jobs share one retain instead of copying every CGColor.
+/// A concrete ``TextColorResolving`` palette mapping standard and custom tokens to `CGColor` values.
 public final class TextColorMap: TextColorResolving, @unchecked Sendable {
     public let primary: CGColor
     public let secondary: CGColor
     public let tertiary: CGColor
+    /// Selects the dark variant when resolving ``TextColor/dynamic(light:dark:)``.
     public let isDark: Bool
     private let custom: [TextColorToken: CGColor]
 

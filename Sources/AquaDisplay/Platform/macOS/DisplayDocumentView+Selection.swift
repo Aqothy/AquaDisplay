@@ -359,6 +359,7 @@
             }
         }
 
+        /// Copies the currently selected plain text to the general pasteboard.
         @objc public func copy(_ sender: Any?) {
             let text = controller.selectedText()
             guard !text.isEmpty else { return }
@@ -366,10 +367,12 @@
             NSPasteboard.general.setString(text, forType: .string)
         }
 
+        /// Selects all selectable items in ``controller``.
         @objc public override func selectAll(_ sender: Any?) {
             controller.selectAll()
         }
 
+        /// Opens the macOS dictionary Look Up popover for the current selection.
         @objc public func lookUp(_ sender: Any?) {
             let text = controller.selectedText()
             guard !text.isEmpty else { return }

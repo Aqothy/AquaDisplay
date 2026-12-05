@@ -1,15 +1,29 @@
 import SwiftUI
 
+/// SwiftUI view that hosts a ``DisplayController`` using native platform scrolling and selection.
+///
+/// Uses `DisplayDocumentView` inside an `NSScrollView` on macOS and `DisplayScrollView` on iOS.
+/// On iOS, attach `.id(...)` if you replace ``controller`` with a different instance at runtime so
+/// SwiftUI recreates the underlying scroll view.
 public struct DisplayView {
     public let controller: DisplayController
+    /// Optional provider returning custom actions appended to the selection context or edit menu.
     public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
     public var overlayProvider: (any DisplayOverlayProvider)?
+    /// Optional tap handler receiving `(itemID, itemLocalPoint)`.
+    ///
+    /// Return `true` to consume the tap and skip default link opening or selection clearing.
     public var onTapItem: ((String, CGPoint) -> Bool)?
+    /// Accessibility label exposed on the scroll document container.
     public var accessibilityLabel: String
 
     #if os(iOS)
         public var insets = EdgeInsets()
 
+        /// Returns a copy of this view with updated top and bottom viewport insets on iOS.
+        ///
+        /// When insets change during a system keyboard animation, `DisplayScrollView` animates
+        /// the inset transition in lockstep with the keyboard curve.
         public func viewportInsets(_ insets: EdgeInsets) -> DisplayView {
             var view = self
             view.insets = insets
@@ -68,6 +82,7 @@ public struct DisplayView {
             scrollView.menuActions = menuActions
             scrollView.overlayProvider = overlayProvider
             scrollView.onTapItem = onTapItem
+            scrollView.accessibilityLabel = accessibilityLabel
             scrollView.setViewportInsets(
                 UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
         }

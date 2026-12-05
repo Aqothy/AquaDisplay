@@ -2,14 +2,33 @@ import CoreGraphics
 import CoreText
 import Foundation
 
+/// Configuration controlling wrapping, line height, direction alignment, and truncation in
+/// ``PreparedText`` and ``TextLayoutEngine``.
 public struct TextLayoutOptions: Equatable, Sendable {
+    /// Extra vertical space inserted between consecutive lines of the same paragraph, in points.
+    ///
+    /// Ignored when ``fixedLineHeight`` is set.
     public var lineSpacing: CGFloat
+    /// Whether lines wrap to fit the target column width.
+    ///
+    /// When `false`, lines break only at explicit newline characters.
     public var wraps: Bool
+    /// Optional uniform line height in points, overriding each font's natural ascent and descent.
     public var fixedLineHeight: CGFloat?
+    /// Whether right-to-left paragraphs using ``TextAlignment/natural`` right-align within the
+    /// available column width.
     public var alignsRTLToWidth: Bool
+    /// Maximum number of visual lines to emit, or `0` for unlimited lines.
+    ///
+    /// When positive and the text exceeds this limit, the final visible line is tail-truncated
+    /// using ``truncationToken``, and ``TextLayout/isTruncated`` is set to `true`.
     public var maximumNumberOfLines: Int
+    /// Suffix inserted when truncating the final line under ``maximumNumberOfLines``.
+    ///
+    /// Defaults to the horizontal ellipsis (`"\u{2026}"`). Pass `""` to clip without a marker.
     public var truncationToken: String
 
+    /// Creates layout options. Negative `maximumNumberOfLines` values are clamped to `0`.
     public init(
         lineSpacing: CGFloat = 0,
         wraps: Bool = true,
@@ -27,7 +46,20 @@ public struct TextLayoutOptions: Equatable, Sendable {
     }
 }
 
+/// Entry points for one-shot text layout along with Unicode cluster, BiDi, and Core Text caret helpers.
 public enum TextLayoutEngine {
+    /// Measures and wraps `text` to `width` in one call.
+    ///
+    /// If you will refit the same text at multiple widths (such as during live resize), keep the
+    /// resulting ``TextLayout/prepared`` or call ``TextLayout/resized(toWidth:)`` instead of
+    /// calling this repeatedly.
+    ///
+    /// - Parameters:
+    ///   - text: The attributed text to lay out.
+    ///   - width: Maximum column width in points.
+    ///   - options: Wrapping, spacing, line limit, and truncation options.
+    ///   - previous: Optional prior ``PreparedText`` to reuse unchanged leading paragraphs during
+    ///     streaming updates.
     public static func layout(
         _ text: StyledText, width: CGFloat, options: TextLayoutOptions = TextLayoutOptions(),
         previous: PreparedText? = nil
@@ -37,11 +69,16 @@ public enum TextLayoutEngine {
     }
 
     // Matches Apple's composed character sequences plus UAX #29 GB4 control boundaries.
+    /// Returns whether UTF-16 offset `index` begins a grapheme cluster boundary in `string`.
     public static func startsCluster(_ string: NSString, at index: Int) -> Bool {
         index == 0 || endsCluster(string.character(at: index - 1))
             || CFStringGetRangeOfComposedCharactersAtIndex(string, index).location == index
     }
 
+    /// Returns the UTF-16 range of the grapheme cluster containing `index` in `string`.
+    ///
+    /// Control characters always form single-unit clusters so caret navigation never merges them
+    /// with neighboring characters.
     public static func clusterRange(in string: NSString, at index: Int) -> NSRange {
         guard index >= 0, index < string.length else { return NSRange(location: index, length: 0) }
         if endsCluster(string.character(at: index)) { return NSRange(location: index, length: 1) }
@@ -53,6 +90,7 @@ public enum TextLayoutEngine {
         return range
     }
 
+    /// Expands `range` outward to the nearest grapheme cluster boundaries in `string`.
     public static func clusterRange(in string: NSString, for range: NSRange) -> NSRange {
         guard range.length > 0 else { return range }
         let start = clusterRange(in: string, at: range.location).location
@@ -60,6 +98,7 @@ public enum TextLayoutEngine {
         return NSRange(location: start, length: max(0, end - start))
     }
 
+    /// Returns whether `unit` is a mandatory line break character (LF, VT, FF, CR, NEL, LS, or PS).
     public static func endsLine(_ unit: unichar) -> Bool {
         switch unit {
         case 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029: true
@@ -68,14 +107,16 @@ public enum TextLayoutEngine {
     }
 
     @inline(__always)
-    public static func isBiDiParagraphSeparator(_ unit: unichar) -> Bool {
+    static func isBiDiParagraphSeparator(_ unit: unichar) -> Bool {
         unit == 0x0A || unit == 0x0D || unit == 0x85 || unit == 0x2029
     }
 
-    public static func endsCluster(_ unit: unichar) -> Bool {
+    static func endsCluster(_ unit: unichar) -> Bool {
         unit < 0x20 || (unit >= 0x7F && unit <= 0x9F) || unit == 0x2028 || unit == 0x2029
     }
 
+    /// Returns whether `u` falls in a Unicode block or format range that can trigger right-to-left
+    /// reordering.
     public static func isBiDiCodeUnit(_ u: unichar) -> Bool {
         (u >= 0x0590 && u <= 0x08FF) || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
             || (u >= 0x2066 && u <= 0x2069) || (u >= 0xD802 && u <= 0xD803)
@@ -101,11 +142,13 @@ public enum TextLayoutEngine {
         return nil
     }
 
+    /// Resolves whether the paragraph starting at UTF-16 offset `start` is right-to-left using
+    /// UAX #9 P2/P3 first-strong-character detection, stopping at any line break.
     public static func paragraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
         scanIsRTL(string, startingAt: start, bidiParagraph: false)
     }
 
-    public static func bidiParagraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
+    static func bidiParagraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
         scanIsRTL(string, startingAt: start, bidiParagraph: true)
     }
 
@@ -145,6 +188,8 @@ public enum TextLayoutEngine {
         width.isFinite && width < 1e9
     }
 
+    /// Computes the horizontal origin x-coordinate of a line given its indent, visible width,
+    /// available column width, resolved BiDi direction, and alignment.
     public static func lineOriginX(
         indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool,
         alignment: TextAlignment = .natural
@@ -323,16 +368,22 @@ public enum TextLayoutEngine {
         return attributed as NSAttributedString
     }
 
-    public static func needsCoreTextCarets(_ run: CTRun) -> Bool {
+    static func needsCoreTextCarets(_ run: CTRun) -> Bool {
         !CTRunGetStatus(run).isDisjoint(with: [.rightToLeft, .nonMonotonic])
     }
 
+    /// Computes layout-space caret x-positions for every UTF-16 offset in `range` on `line`.
+    ///
+    /// Returns an array with `range.count + 1` elements aligned to `indent`. Offsets inside a
+    /// grapheme cluster repeat the cluster's leading caret position.
     public static func caretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat
     ) -> [CGFloat] {
         enumeratedCaretOffsets(of: line, range: range, string: string, indent: indent, width: width)
     }
 
+    /// Enumerates Core Text caret offsets for `line` over `range`, optionally snapping non-cluster
+    /// interior offsets when `string` is supplied.
     public static func enumeratedCaretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString? = nil, indent: CGFloat, width: CGFloat
     ) -> [CGFloat] {

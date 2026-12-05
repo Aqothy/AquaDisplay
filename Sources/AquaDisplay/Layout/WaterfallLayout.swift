@@ -4,9 +4,16 @@ import Foundation
 // Multi-column shortest-column masonry layout. Because each item is placed into the current
 // shortest column, `frames[i].minY` is monotonically non-decreasing; pairing that with
 // `prefixMaxBottom` gives exact O(log n + k) 2D overlap queries without missing tall cards.
+/// A 2D multi-column shortest-column masonry ``DisplayLayout``.
+///
+/// Places each item into whichever column currently has the smallest bottom edge, with
+/// O(log n + k) spatial overlap queries and an O(k) append fast path for paginated feeds.
 public struct WaterfallLayout: DisplayLayout, Sendable {
     public enum Columns: Equatable, Sendable {
+        /// Fixed number of equal-width columns (clamped to at least `1`).
         case fixed(Int)
+        /// Fits as many equal-width columns as possible where each column is at least
+        /// `minimumWidth` points wide.
         case adaptive(minimumWidth: CGFloat)
     }
 
@@ -51,6 +58,7 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
     public func frame(forItemAt index: Int) -> CGRect { frames[index] }
     @inline(__always) public func isSelectable(at index: Int) -> Bool { selectableSpans[index] > 0 }
 
+    /// Computes the resolved `(count, width)` column metrics for `viewportWidth`.
     public func columnMetrics(for viewportWidth: CGFloat) -> (count: Int, width: CGFloat) {
         let available = max(0, viewportWidth - insets.leading - insets.trailing)
         let count: Int =

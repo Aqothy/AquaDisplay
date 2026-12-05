@@ -1,8 +1,13 @@
 import CoreGraphics
 import Foundation
 
+/// A model-space character position inside a ``DisplayController``.
+///
+/// Addressing selection by `(itemID, offset)` rather than screen coordinates lets selection survive
+/// virtualization, offscreen eviction, and live width changes.
 public struct TextPosition: Hashable, Sendable {
     public let itemID: String
+    /// UTF-16 code unit offset within the item's selectable text.
     public let offset: Int
 
     public init(itemID: String, offset: Int) {
@@ -11,6 +16,11 @@ public struct TextPosition: Hashable, Sendable {
     }
 }
 
+/// An active text selection or collapsed caret spanning one or more selectable items.
+///
+/// ``anchor`` is where the selection started and ``focus`` is the moving end. ``anchor`` may come
+/// before or after ``focus`` in document order. Use ``DisplayController/orderedSelection()`` when
+/// you need endpoints sorted in document order.
 public struct DisplaySelection: Hashable, Sendable {
     public var anchor: TextPosition
     public var focus: TextPosition
@@ -27,11 +37,15 @@ public struct DisplaySelection: Hashable, Sendable {
     public var isEmpty: Bool { anchor == focus }
 }
 
+/// Snapshot of the current selection passed to custom `menuActions` providers.
 public struct DisplaySelectionContext: Sendable {
+    /// Plain text covered by ``selection``, with items joined by `"\n"`.
     public let selectedText: String
     public let selection: DisplaySelection
     public let itemIDs: [String]
+    /// Deduplicated ``DisplayItem/groupID`` values in document order across selected items.
     public let groupIDs: [String]
+    /// Deduplicated non-`nil` ``DisplayItem/selectionGroupID`` values in document order.
     public let selectionGroupIDs: [String]
 
     public init(

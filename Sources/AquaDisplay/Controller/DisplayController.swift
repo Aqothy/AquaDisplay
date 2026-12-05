@@ -3,6 +3,16 @@ import Foundation
 import Observation
 import Synchronization
 
+/// Main-actor coordinator that owns the item list, virtualized ``DisplayLayout``, off-main layout
+/// queue, scroll anchoring, and cross-item text selection.
+///
+/// Create one `DisplayController` per scrollable surface, populate it with
+/// ``setItems(_:measuredSizes:)`` (or incremental splices via ``replaceItems(_:with:sizes:prebuilt:shouldSchedule:)``
+/// and ``updateItems(_:sizes:prebuilt:)``), and pass it to ``DisplayView``, `DisplayDocumentView`
+/// (macOS), or `DisplayScrollView` (iOS).
+///
+/// `DisplayController` conforms to `Observable` with ``isEndVisible`` tracked so SwiftUI views can
+/// show or hide a "scroll to bottom" button without re-rendering on every scroll tick.
 @MainActor
 @Observable
 public final class DisplayController {
@@ -31,11 +41,14 @@ public final class DisplayController {
         let state = Mutex<State>(State())
     }
 
+    /// Observed property indicating whether the document bottom is within
+    /// ``ScrollFollowPolicy/nearEndDistance`` of the visible viewport.
     public private(set) var isEndVisible = true
 
     @ObservationIgnored public let configuration: DisplayConfiguration
     @ObservationIgnored public private(set) weak var host: (any DisplayViewportHost)?
     @ObservationIgnored public private(set) var items: [any DisplayItem] = []
+    /// Per-item content version counters parallel to ``items``.
     @ObservationIgnored public private(set) var itemVersions: [Int] = []
     // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
     @ObservationIgnored var itemSelectionGroups: [String?] = []
@@ -45,10 +58,14 @@ public final class DisplayController {
     @ObservationIgnored private var updateDepth = 0
     @ObservationIgnored private var baselineTop: CGFloat = 0
     @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
+    /// Whether content is still held hidden while waiting for initial visible items to prepare and
+    /// initial scroll alignment to complete.
     @ObservationIgnored public private(set) var isAwaitingInitialAlignment = true
     @ObservationIgnored private var detachedPlace: ReadingPlace?
     @ObservationIgnored private var detachedTop: CGFloat = 0
-    @ObservationIgnored public var pendingRestorePlace: DisplaySavedPlace?
+    /// Pending scroll position applied when initial alignment completes, set via ``restoreSavedPlace(_:)``.
+    @ObservationIgnored public private(set) var pendingRestorePlace: DisplaySavedPlace?
+    /// Active animated end-jump state, or `nil` when no animated jump is in flight.
     @ObservationIgnored public private(set) var endJump:
         (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
@@ -56,9 +73,17 @@ public final class DisplayController {
     @ObservationIgnored private var revealTimeoutTask: Task<Void, Never>?
 
     @ObservationIgnored public var appearance: DisplayAppearance = .fallback
+    /// Optional hook invoked whenever the platform host resolves system Light/Dark colors, letting
+    /// you attach custom `TextColorToken` mappings or a custom theme via
+    /// ``DisplayAppearance/with(colors:theme:themeVersion:)``.
     @ObservationIgnored public var appearanceProvider:
         (@MainActor (_ base: DisplayAppearance) -> DisplayAppearance)?
+    /// Optional callback invoked when system typography environment traits change (such as Dynamic
+    /// Type or Bold Text on iOS).
+    ///
+    /// When `nil`, ``environmentDidChange()`` automatically increments ``DisplayAppearance/themeVersion``.
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
+    /// Most recent viewport width in points applied to ``layout``.
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedItems: [String: PreparedEntry] = [:]
     @ObservationIgnored var preparedBytes = 0
@@ -70,6 +95,10 @@ public final class DisplayController {
     @ObservationIgnored var urgentGeneration = 0
     @ObservationIgnored var lastScheduledTop: CGFloat = 0
     @ObservationIgnored var isScrollingDown = true
+    /// Timestamp when initial open or ``beginRevealTimeout(duration:)`` started.
+    ///
+    /// Initial alignment reveals content unconditionally after 1 second if slow items are still
+    /// preparing.
     @ObservationIgnored public var openStarted = ContinuousClock.now
     @ObservationIgnored var backfillResumeTask: Task<Void, Never>?
     @ObservationIgnored var isResizing = false
@@ -88,16 +117,35 @@ public final class DisplayController {
         if shouldSchedule { Task { @MainActor [weak self] in self?.drainInbox() } }
     }
 
+    /// Saved horizontal scroll offsets (in points) for items with a ``DisplayScrollableRegion``,
+    /// keyed by item ID so horizontal position survives scrolling offscreen and back.
     @ObservationIgnored public var scrollableRegionOffsets: [String: CGFloat] = [:]
+    /// Active cross-item text selection, or `nil` when nothing is selected.
+    ///
+    /// Prefer ``setSelection(_:)`` over mutating directly so host highlights and backfill pausing
+    /// stay in sync.
     @ObservationIgnored public var selection: DisplaySelection?
+    /// Per-frame callback driven while ``setNeedsFrameUpdates(_:)`` is enabled.
     @ObservationIgnored public var onFrameTick: (() -> Void)?
+    /// Edge-triggered callback fired when the user scrolls within one screen (or at least 240 pt)
+    /// of the top edge, suitable for triggering older-page pagination.
     @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
+    /// Callback invoked whenever a user scroll gesture is classified by ``ScrollFollowPolicy``.
     @ObservationIgnored public var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
+    /// Callback invoked right before an ``ExpandableDisplayItem`` is replaced by its expanded
+    /// children, allowing callers to update their backing model if needed.
     @ObservationIgnored public var onExpanded:
         ((_ source: any ExpandableDisplayItem, _ expanded: [any DisplayItem]) -> Void)?
+    /// Callback invoked when the host detaches (for example when navigating away), passing the
+    /// ``DisplaySavedPlace`` to persist, or `nil` if initial alignment never finished or the view
+    /// was following the end.
     @ObservationIgnored public var onDetach: ((_ savedPlace: DisplaySavedPlace?) -> Void)?
+    /// Callback invoked once when initial alignment finishes and content becomes visible.
     @ObservationIgnored public var onDidShow: (() -> Void)?
+    /// Callback invoked whenever all currently visible items have up-to-date prepared entries.
     @ObservationIgnored public var onWarm: (() -> Void)?
+    /// Optional predicate that holds initial reveal while returning `true` (until the reveal
+    /// timeout expires).
     @ObservationIgnored public var isInitialAlignmentBlocked: (() -> Bool)?
 
     public init(
@@ -112,6 +160,7 @@ public final class DisplayController {
 
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
     public var contentSize: CGSize { layout.contentSize }
+    /// Current item constraint width in points for ``viewportWidth``.
     public var itemWidth: CGFloat { layout.constraint(forViewportWidth: viewportWidth).width }
     public var preparedCount: Int { preparedItems.count }
     public var preparedRetainedBytes: Int { preparedBytes }
@@ -129,6 +178,8 @@ public final class DisplayController {
         widthDidChange(width)
     }
 
+    /// Swaps the active ``DisplayLayout`` at runtime (for example switching between ``ListLayout``
+    /// and ``WaterfallLayout``) while preserving cached prepared items whose constraint still matches.
     public func setLayout(_ newLayout: any DisplayLayout) {
         var next = newLayout
         next.setViewportWidth(viewportWidth)
@@ -163,17 +214,23 @@ public final class DisplayController {
         }
     }
 
+    /// Applies the current theme and ``appearanceProvider`` (if any) on top of a platform-resolved
+    /// base appearance.
     public func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
         return appearanceProvider?(baseWithTheme) ?? baseWithTheme
     }
 
+    /// Whether the controller is currently pinned to follow new content at the document end.
     public var isFollowing: Bool { configuration.scrollBehavior.pinsToEnd && follow.isFollowing }
+    /// Whether the controller is inside an internal scroll adjustment or an ``updating(_:)`` batch.
     public var isUpdating: Bool { isAdjusting || updateDepth > 0 }
     private var isFollowingEnd: Bool {
         configuration.scrollBehavior.pinsToEnd && (isAwaitingInitialAlignment || follow.isFollowing)
     }
 
+    /// Batches multiple item or geometry mutations and triggers one item placement pass when the
+    /// outermost `updating` call exits.
     public func updating(_ body: () -> Void) {
         updateDepth += 1
         body()
@@ -181,6 +238,7 @@ public final class DisplayController {
         if updateDepth == 0 { host?.setNeedsItemPlacement() }
     }
 
+    /// Requests or cancels continuous per-frame ``onFrameTick`` callbacks from the attached host.
     public func setNeedsFrameUpdates(_ needed: Bool) {
         externalNeedsFrameUpdates = needed
         updateFrameUpdates()
@@ -190,11 +248,15 @@ public final class DisplayController {
         host?.setNeedsFrameUpdates(endJump != nil || externalNeedsFrameUpdates)
     }
 
+    /// Advances active animated end-jumps and invokes ``onFrameTick``. Called by the platform host
+    /// on each display link tick.
     public func frameDidTick() {
         if endJump != nil { stepEndJump() }
         onFrameTick?()
     }
 
+    /// Starts or resets the fallback timer that guarantees initial content reveal after `duration`
+    /// even if slow items have not finished preparing.
     public func beginRevealTimeout(duration: Duration = .seconds(1.05)) {
         openStarted = .now
         revealTimeoutTask?.cancel()
@@ -205,6 +267,8 @@ public final class DisplayController {
         }
     }
 
+    /// Binds a platform ``DisplayViewportHost`` to this controller and syncs document height,
+    /// initial alignment, and background layout work.
     public func attach(_ host: any DisplayViewportHost) {
         self.host = host
         lastViewport = nil
@@ -218,6 +282,8 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
+    /// Unbinds `host`, notifies ``onDetach``, trims far offscreen prepared items, and cancels
+    /// queued background work.
     public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
         if endJump != nil, let viewport = host.viewport {
@@ -245,6 +311,11 @@ public final class DisplayController {
         self.host = nil
     }
 
+    /// Notifies the controller that ``host``'s viewport size, insets, or scroll offset changed.
+    ///
+    /// Called by `DisplayDocumentView` and `DisplayScrollView` on scroll, resize, and inset
+    /// changes. Handles character-anchored width resize, follow-state transitions, and scheduling
+    /// visible layout work.
     public func viewportDidChange() {
         guard let host, !isAdjusting, let viewport = host.viewport else { return }
         let top = host.viewportTop
@@ -340,6 +411,11 @@ public final class DisplayController {
         viewportDidMove()
     }
 
+    /// Replaces the full item list while preserving cached prepared items and scroll anchoring for
+    /// items whose ID and content did not change.
+    ///
+    /// Pass `measuredSizes` when you already know exact item sizes for the current constraint.
+    /// Removed items have their cached prepared entries released off the main thread.
     public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
         var matchedPrefix = 0
         let versions = newItems.map { item in
@@ -384,17 +460,30 @@ public final class DisplayController {
         scheduleWork()
     }
 
+    /// Updates item sizes in ``layout`` while keeping the viewport anchored to the current reading place.
     public func setSizes(_ sizes: [String: CGSize]) {
         guard !sizes.isEmpty else { return }
         changeGeometry(preservesIDs: true) { layout.setSizes(sizes) }
     }
 
+    /// Records externally measured item sizes in the controller's measured-size cache and applies
+    /// them to ``layout``.
     public func recordMeasuredSizes(_ sizes: [String: CGSize]) {
         guard !sizes.isEmpty else { return }
         for (id, size) in sizes { measuredItemSizes[id] = size }
         setSizes(sizes)
     }
 
+    /// Splices `replacement` into `range` of ``items`` while anchoring scroll position and
+    /// remapping any active selection whose item was replaced within the same `groupID`.
+    ///
+    /// - Parameters:
+    ///   - range: Index range in ``items`` to replace (use `items.count..<items.count` to append).
+    ///   - replacement: New items to insert.
+    ///   - sizes: Optional known sizes keyed by item ID.
+    ///   - prebuilt: Optional pre-prepared entries keyed by item ID to store immediately.
+    ///   - shouldSchedule: Pass `false` when batching multiple splices inside ``updating(_:)`` and
+    ///     calling ``scheduleWork()`` afterward.
     public func replaceItems(
         _ range: Range<Int>, with replacement: [any DisplayItem],
         sizes: [String: CGSize] = [:], prebuilt: [String: PreparedEntry] = [:],
@@ -492,6 +581,11 @@ public final class DisplayController {
         return TextPosition(itemID: last.id, offset: lastLen)
     }
 
+    /// Updates existing items in place by index without modifying item IDs or rebuilding the
+    /// layout index.
+    ///
+    /// Entries whose `index` is out of bounds or whose `item.id` does not match `items[index].id`
+    /// are ignored.
     public func updateItems(
         _ updates: [(index: Int, item: any DisplayItem)], sizes: [String: CGSize] = [:],
         prebuilt: [String: PreparedEntry] = [:]
@@ -561,6 +655,11 @@ public final class DisplayController {
         host.setNeedsItemPlacement()
     }
 
+    /// Scrolls to the bottom of the document and resumes end-following when
+    /// ``ScrollBehavior/pinsToEnd`` is enabled.
+    ///
+    /// When `animated` is `true` and ``host`` supports animated jumps, scrolls smoothly over 0.3
+    /// seconds via display-link ticks.
     public func jumpToEnd(animated: Bool) {
         pendingRestorePlace = nil
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
@@ -598,8 +697,12 @@ public final class DisplayController {
         }
     }
 
+    /// Temporarily pauses end-following while an item expands in place, automatically resuming once
+    /// the document end becomes visible again.
     public func noteExpansion() { follow.noteExpansion() }
+    /// Current unobscured viewport top offset in document coordinates.
     public var viewportTop: CGFloat { host?.viewportTop ?? detachedTop }
+    /// Returns the maximum vertical scroll offset (`max(0, totalHeight - visibleHeight)`) for `viewport`.
     public func endTop(_ viewport: DisplayViewport) -> CGFloat {
         max(0, layout.totalHeight - viewport.visibleHeight)
     }
@@ -635,6 +738,10 @@ public final class DisplayController {
         }
     }
 
+    /// Captures the current scroll anchor for persistence across view teardown or app restarts.
+    ///
+    /// Returns `nil` if the list is empty, initial alignment has not finished yet, or the
+    /// controller is actively following the document end.
     public func savedPlace() -> DisplaySavedPlace? {
         guard !isAwaitingInitialAlignment, !isFollowing, !layout.isEmpty else { return nil }
         let top = host.map { $0.viewport != nil ? $0.viewportTop : baselineTop } ?? detachedTop
@@ -645,10 +752,18 @@ public final class DisplayController {
         }
     }
 
+    /// Schedules `saved` to be restored when initial alignment completes.
+    ///
+    /// Has no effect after initial alignment has already completed.
     public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
         if isAwaitingInitialAlignment { pendingRestorePlace = saved }
     }
 
+    /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
+    /// background backfill runs.
+    ///
+    /// Applied automatically whenever the active ``itemWidth`` and ``DisplayAppearance/themeVersion``
+    /// match `sizes`.
     public func seedMeasuredSizes(_ sizes: DisplayMeasuredSizes) {
         rememberedSizes = sizes
         applyRememberedSizesIfMatching()
@@ -680,6 +795,11 @@ public final class DisplayController {
         if !updates.isEmpty { setSizes(updates) }
     }
 
+    /// Captures state on the main actor and returns a `Sendable` closure that builds a
+    /// ``DisplayMeasuredSizes`` snapshot off the main thread.
+    ///
+    /// Use this when persisting large lists during app backgrounding or tab switching so
+    /// aggregating group totals does not stall the main thread.
     public func measuredSizesBuilder(
         excludingItemIDs: Set<String> = [], excludingGroupIDs: Set<String> = []
     ) -> @Sendable () -> DisplayMeasuredSizes? {
@@ -713,6 +833,8 @@ public final class DisplayController {
         }
     }
 
+    /// Synchronously builds a ``DisplayMeasuredSizes`` snapshot for the current width and theme
+    /// version, or returns `nil` if no measured sizes exist yet.
     public func snapshotMeasuredSizes(
         excludingItemIDs: Set<String> = [], excludingGroupIDs: Set<String> = []
     ) -> DisplayMeasuredSizes? {
@@ -738,6 +860,8 @@ public final class DisplayController {
         if configuration.scrollBehavior.pinsToEnd { follow.noteEndVisible(visible) }
     }
 
+    /// Completes initial scroll alignment and reveals content once the viewport is non-empty and
+    /// initial visible items are prepared (or the reveal timeout has elapsed).
     public func alignInitialIfPossible() {
         guard isAwaitingInitialAlignment, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0,

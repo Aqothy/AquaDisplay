@@ -2,13 +2,38 @@ public import AquaText
 import CoreGraphics
 import Foundation
 
+/// An immutable prepared snapshot of a ``DisplayItem``, ready for off-main tiled rasterization.
+///
+/// Produced by ``DisplayItem/prepare(for:context:previous:)`` and cached by ``DisplayController``.
+/// Conform to optional capability protocols (``SelectablePreparedItem``,
+/// ``ScrollableRegionPreparedItem``, ``OverlayPreparedItem``) to opt into text selection, nested
+/// horizontal scrolling, or pooled native overlay views.
 public protocol DisplayPreparedItem: Sendable {
+    /// Final laid-out size of the item in points.
     var size: CGSize { get }
+    /// Optional rounded or bordered background rendered as a zero-bitmap `CALayer` behind bands.
     var backgroundShape: DisplayBackgroundShape? { get }
+    /// Optional monotonic revision token that triggers overlay reconfiguration even when
+    /// ``LayoutKey`` stays the same. Defaults to `0`.
     var visualRevision: Int { get }
+    /// Approximate heap memory retained by this prepared item in bytes, used to enforce
+    /// ``DisplayController``'s memory budget. Defaults to `0`.
     var retainedBytes: Int { get }
+    /// Returns the tight rectangle within `itemSize` that ``draw(in:clip:displayContext:)`` paints.
+    ///
+    /// Returning a smaller rect avoids allocating `IOSurface` pixels for empty margins or pure
+    /// ``backgroundShape`` areas. Returning `.zero` skips band allocation completely.
     func paintedBounds(in itemSize: CGSize) -> CGRect
+    /// Draws the portion of the item intersecting `clip` into a top-down Core Graphics context.
+    ///
+    /// Called on background raster queues. Must be thread-safe and must not read AppKit or UIKit
+    /// view state. Resolve colors through `displayContext.colors`.
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext)
+    /// Returns the height from the top of the item whose pixels are guaranteed unchanged compared
+    /// to `previous`, or `.infinity` if the entire item is visually identical.
+    ///
+    /// Bands completely above the returned y-coordinate are reused without re-rasterization during
+    /// streaming updates. Defaults to `0`.
     func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat
 }
 
@@ -25,6 +50,8 @@ extension DisplayPreparedItem {
 
     public func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { 0 }
 
+    /// Clamps `rect` to `itemSize` on integral point boundaries and aligns multi-tile bounds to
+    /// origin `0` along tiled axes so band tiling stays consistent.
     public static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize) -> CGRect {
         let itemRect = CGRect(
             x: 0, y: 0, width: max(0, itemSize.width), height: max(0, itemSize.height))
@@ -40,6 +67,11 @@ extension DisplayPreparedItem {
         return clipped
     }
 
+    /// Computes tight ``paintedBounds(in:)`` around `layout` positioned at `origin`, padded slightly
+    /// for glyph overhang and antialiasing.
+    ///
+    /// Pass `expandsToFullWidth: true` when the item also paints full-width decorations (such as
+    /// horizontal rules or quote bars) alongside the text.
     public static func tightTextBounds(
         _ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize,
         expandsToFullWidth: Bool = false
@@ -63,9 +95,17 @@ extension DisplayPreparedItem {
     }
 }
 
+/// Opt-in capability for a ``DisplayPreparedItem`` that supports native text selection, carets,
+/// and link hit-testing.
+///
+/// Provide ``textSegments`` ordered by ascending `TextSegment.start`. Default implementations
+/// handle string concatenation, hit-testing, caret geometry, BiDi selection rectangles, and links.
 public protocol SelectablePreparedItem: DisplayPreparedItem {
+    /// Positioned text layouts composing this item's selectable text in ascending offset order.
     var textSegments: [TextSegment] { get }
+    /// Plain concatenated selectable text across all ``textSegments``.
     var selectableString: String { get }
+    /// Total UTF-16 length across all ``textSegments``.
     var selectableLength: Int { get }
 }
 
@@ -81,6 +121,8 @@ extension SelectablePreparedItem {
         textSegments.last?.end ?? 0
     }
 
+    /// Returns the nearest UTF-16 offset to `point` (in item coordinates), snapping to the closest
+    /// segment even when `point` lies in whitespace outside text bounds.
     public func textOffset(closestTo point: CGPoint) -> Int? {
         let segments = textSegments
         guard !segments.isEmpty else { return nil }
@@ -92,6 +134,8 @@ extension SelectablePreparedItem {
         return segment.start + segment.layout.offset(closestTo: local)
     }
 
+    /// Returns the UTF-16 offset at `point` only when `point` falls directly over glyphs or an
+    /// explicit `TextSegment.hitRect`, or `nil` in surrounding whitespace.
     public func strictTextOffset(at point: CGPoint) -> Int? {
         guard
             let segment = textSegments.first(where: { segment in
@@ -112,6 +156,7 @@ extension SelectablePreparedItem {
         return segment.start + segment.layout.offset(closestTo: segmentLocal)
     }
 
+    /// Returns whether `point` (in item coordinates) falls inside any selectable segment's bounds.
     public func containsSelectablePoint(_ point: CGPoint) -> Bool {
         textSegments.contains { segment in
             (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(
@@ -119,6 +164,7 @@ extension SelectablePreparedItem {
         }
     }
 
+    /// Returns the caret rectangle in item coordinates for `utf16Offset`, or `nil` if out of range.
     public func caretRect(for utf16Offset: Int) -> CGRect? {
         for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end
         {
@@ -130,6 +176,7 @@ extension SelectablePreparedItem {
         return nil
     }
 
+    /// Returns whether the line containing `utf16Offset` has a right-to-left base writing direction.
     public func isRightToLeft(at utf16Offset: Int) -> Bool {
         for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end
         {
@@ -140,6 +187,8 @@ extension SelectablePreparedItem {
         return false
     }
 
+    /// Returns selection highlight rectangles in item coordinates covering the UTF-16 `range`,
+    /// clipped vertically to ``DisplayPreparedItem/size``.
     public func selectionRects(for range: Range<Int>) -> [CGRect] {
         var rects: [CGRect] = []
         for segment in textSegments {
@@ -164,6 +213,7 @@ extension SelectablePreparedItem {
         return rects
     }
 
+    /// Returns the link URL at `point` (in item coordinates), or `nil` if no link covers `point`.
     public func link(at point: CGPoint) -> URL? {
         for segment in textSegments where segment.hitRect.map({ $0.contains(point) }) ?? true {
             let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
@@ -180,15 +230,23 @@ extension SelectablePreparedItem {
     }
 }
 
+/// Opt-in capability for a ``DisplayPreparedItem`` that embeds a nested horizontally scrollable region.
 public protocol ScrollableRegionPreparedItem: DisplayPreparedItem {
+    /// The nested horizontal region to mount, or `nil` if the content fits without horizontal scrolling.
     var scrollableRegion: DisplayScrollableRegion? { get }
 }
 
+/// Opt-in capability for a ``DisplayPreparedItem`` that hosts pooled native overlay views.
 public protocol OverlayPreparedItem: DisplayPreparedItem {
+    /// Returns the overlay slots to mount over this item while it is near the viewport.
     func overlaySlots() -> [DisplayOverlaySlot]
 }
 
+/// A blank prepared item that allocates no raster bands and draws nothing.
+///
+/// Useful for spacers, invisible placeholders, or items that render only via overlays.
 public struct EmptyPreparedItem: DisplayPreparedItem {
+    /// Clamped size in points (width at least `0`, height at least `1`).
     public let size: CGSize
 
     public init(size: CGSize) {

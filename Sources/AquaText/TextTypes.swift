@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 
+/// A `Sendable` wrapper around a Core Text font with metric accessors.
 public struct TextFont: Equatable, @unchecked Sendable {
     public let font: CTFont
 
@@ -9,6 +10,7 @@ public struct TextFont: Equatable, @unchecked Sendable {
         self.font = font
     }
 
+    /// Returns the platform system UI font, falling back to Helvetica if unavailable.
     public static func system(size: CGFloat = 15) -> TextFont {
         let font =
             CTFontCreateUIFontForLanguage(.system, size, nil)
@@ -16,6 +18,7 @@ public struct TextFont: Equatable, @unchecked Sendable {
         return TextFont(font: font)
     }
 
+    /// Returns the platform fixed-pitch font, falling back to Menlo Regular if unavailable.
     public static func monospaced(size: CGFloat = 13) -> TextFont {
         let font =
             CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
@@ -29,10 +32,16 @@ public struct TextFont: Equatable, @unchecked Sendable {
 
     public var pointSize: CGFloat { CTFontGetSize(font) }
     public var ascent: CGFloat { CTFontGetAscent(font) }
+    /// Positive distance below the baseline, in points.
     public var descent: CGFloat { CTFontGetDescent(font) }
     public var leading: CGFloat { CTFontGetLeading(font) }
+    /// Rounded-up single-line height (`ceil(ascent + descent + leading)`), in points.
     public var lineHeight: CGFloat { ceil(ascent + descent + leading) }
 
+    /// Returns a copy of this font with the requested bold and italic traits applied.
+    ///
+    /// Returns `self` unchanged if both flags are `false` or the font family has no matching
+    /// variant.
     public func with(bold: Bool, italic: Bool) -> TextFont {
         var traits: CTFontSymbolicTraits = []
         if bold { traits.insert(.traitBold) }
@@ -44,6 +53,7 @@ public struct TextFont: Equatable, @unchecked Sendable {
     }
 }
 
+/// Symmetric horizontal and vertical padding in points, used for inline background fills.
 public struct TextEdgeInsets: Hashable, Sendable {
     public var horizontal: CGFloat
     public var vertical: CGFloat
@@ -56,14 +66,22 @@ public struct TextEdgeInsets: Hashable, Sendable {
     public static let zero = TextEdgeInsets()
 }
 
+/// Horizontal alignment applied to each line within a paragraph.
 public enum TextAlignment: Equatable, Hashable, Sendable {
+    /// Aligns left for left-to-right paragraphs and right for right-to-left paragraphs when
+    /// ``TextLayoutOptions/alignsRTLToWidth`` is enabled.
     case natural
+    /// Aligns every line to the left edge (after paragraph indent), regardless of script direction.
     case leading
     case center
     case trailing
+    /// Stretches wrapped non-final lines across the full available width.
+    ///
+    /// Hard-break lines and the final line of a paragraph fall back to natural alignment.
     case justified
 }
 
+/// Visual and typographic attributes for a ``StyledRun``.
 public struct TextRunStyle: Hashable, Sendable {
     public var color: TextColor
     public var backgroundColor: TextColor?
@@ -71,8 +89,16 @@ public struct TextRunStyle: Hashable, Sendable {
     public var backgroundInsets: TextEdgeInsets
     public var isUnderlined: Bool
     public var isStruck: Bool
+    /// Index into ``StyledText/links``, or `nil` if the run is not a link.
     public var linkIndex: Int?
+    /// Additional inter-character spacing in points (`kCTTrackingAttributeName`).
+    ///
+    /// Leaving this at `0` keeps ASCII prose on the fast glyph-width path.
     public var tracking: CGFloat
+    /// Vertical offset from the line baseline in points (`kCTBaselineOffsetAttributeName`).
+    ///
+    /// Positive values raise the run upward. Leaving this at `0` keeps ASCII prose on the fast
+    /// glyph-width path.
     public var baselineOffset: CGFloat
 
     public init(
@@ -98,6 +124,7 @@ public struct TextRunStyle: Hashable, Sendable {
     }
 }
 
+/// A resolved inline decoration rectangle in a ``TextLayout``'s top-down coordinate space.
 public struct TextDecoration: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case background(cornerRadius: CGFloat)
@@ -106,6 +133,7 @@ public struct TextDecoration: Equatable, Sendable {
     }
 
     public let kind: Kind
+    /// Frame in layout coordinates (origin at top-left, y increasing downward).
     public let rect: CGRect
     public var color: TextColor?
 
@@ -115,6 +143,7 @@ public struct TextDecoration: Equatable, Sendable {
         self.color = color
     }
 
+    /// `true` for backgrounds painted behind glyphs, `false` for underlines and strikethroughs.
     public var isBehindText: Bool {
         switch kind {
         case .background: true
@@ -123,9 +152,14 @@ public struct TextDecoration: Equatable, Sendable {
     }
 }
 
+/// Paragraph-level layout geometry starting at a UTF-16 offset in a ``StyledText``.
+///
+/// Paragraphs in ``StyledText/paragraphs`` must be ordered by ascending ``start``.
 public struct StyledParagraph: Equatable, Sendable {
+    /// UTF-16 offset in ``StyledText/text`` where this paragraph begins.
     public var start: Int
     public var firstLineIndent: CGFloat
+    /// Leading indent applied to wrapped continuation lines, in points.
     public var headIndent: CGFloat
     public var spacingBefore: CGFloat
     public var alignment: TextAlignment
@@ -147,10 +181,16 @@ public struct StyledParagraph: Equatable, Sendable {
 
 // Packed to 64 bytes: a 1 MB paragraph has ~26k lines, rebuilt every frame of a live resize. Geometry that
 // feeds glyph positions stays CGFloat; heights and gaps are whole or small values that Float holds exactly.
+/// Geometry and metadata for one laid-out line inside a ``TextLayout``.
+///
+/// Coordinates are top-down in points (y increases downward), and ``range`` is in UTF-16 code units.
 public struct TextLine: Equatable, Sendable {
     public let top: CGFloat
+    /// Baseline y-coordinate measured from the layout's top edge, in points.
     public let baseline: CGFloat
+    /// Leading x-coordinate of the line's glyphs, including indent and alignment offset.
     public let x: CGFloat
+    /// Visible width in points, excluding trailing whitespace.
     public let width: CGFloat
     private let packedHeight: Float
     private let packedGapAbove: Float
@@ -170,7 +210,9 @@ public struct TextLine: Equatable, Sendable {
     private static let justifiedFlag: UInt8 = 64
 
     public var height: CGFloat { CGFloat(packedHeight) }
+    /// Vertical gap inserted above this line (paragraph spacing or line spacing), in points.
     public var gapAbove: CGFloat { CGFloat(packedGapAbove) }
+    /// UTF-16 code unit range in ``PreparedText/text`` covered by this line.
     public var range: Range<Int> { Int(start)..<Int(end) }
     public var paragraphIndex: Int { Int(packedParagraphIndex) }
     public var isParagraphStart: Bool { flags & Self.paragraphStartFlag != 0 }
@@ -178,9 +220,11 @@ public struct TextLine: Equatable, Sendable {
     public var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
     public var hasTabs: Bool { flags & Self.tabsFlag != 0 }
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
+    /// Resolved base writing direction for this line (`true` for right-to-left).
     public var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
     public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
     public var isJustified: Bool { flags & Self.justifiedFlag != 0 }
+    /// UTF-8 byte range eligible for the uniform-width ASCII code fast path, or `nil`.
     public var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
 
     public init(
@@ -225,10 +269,21 @@ public struct TextLine: Equatable, Sendable {
     public var bottom: CGFloat { top + height }
 }
 
+/// A positioned ``TextLayout`` within a composite selectable item.
+///
+/// Composite items that render multiple text blocks expose one `TextSegment` per layout so
+/// selection and hit-testing span all of them in a single UTF-16 offset space.
 public struct TextSegment: Sendable {
     public let layout: TextLayout
+    /// Top-left origin of ``layout`` in the owning item's coordinate space.
     public let origin: CGPoint
+    /// Starting UTF-16 offset of this segment in the owning item's concatenated text.
     public let start: Int
+    /// Optional explicit hit-testing bounds in item coordinates.
+    ///
+    /// When `nil`, hit-testing uses `CGRect(origin: origin, size: layout.size)`. Supply a larger
+    /// rect (such as a padded card frame) when taps in surrounding padding should target this
+    /// segment.
     public let hitRect: CGRect?
 
     public init(layout: TextLayout, origin: CGPoint, start: Int, hitRect: CGRect? = nil) {

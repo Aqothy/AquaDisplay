@@ -1,6 +1,11 @@
 #if os(iOS)
     import UIKit
 
+    /// Native UIKit scroll host for a ``DisplayController``.
+    ///
+    /// Manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
+    /// regions, system Light/Dark and Dynamic Type trait changes, memory-warning surface eviction,
+    /// and native non-editable `UITextInteraction` cross-item selection.
     public final class DisplayScrollView: UIScrollView, UIScrollViewDelegate, DisplayViewportHost,
         DisplayItemMounterDelegate
     {
@@ -18,6 +23,7 @@
                 }
             }
         }
+        /// Optional tap handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume the tap.
         public var onTapItem: ((String, CGPoint) -> Bool)? {
             get { contentView.onTapItem }
             set { contentView.onTapItem = newValue }
@@ -45,8 +51,10 @@
             let options: UIView.AnimationOptions
         }
 
+        /// Underlying `UITextInput` content view backing native iOS text selection and edit menus.
         public var textInputView: UIView & UITextInput { contentView }
 
+        /// Enables recording diagnostic counters into ``placementMetrics`` on each placement pass.
         public var tracksPlacementMetrics: Bool {
             get { mounter.tracksPlacementMetrics }
             set { mounter.tracksPlacementMetrics = newValue }
@@ -54,6 +62,7 @@
 
         public var placementMetrics: DisplayPlacementMetrics { mounter.placementMetrics }
 
+        /// Active nested horizontal scroll views keyed by owning item ID.
         public var scrollableRegionViews: [String: DisplayPlatformScrollView] { scrollableRegions }
 
         public init(controller: DisplayController) {
@@ -199,6 +208,8 @@
                 options: UIView.AnimationOptions(rawValue: curve << 16))
         }
 
+        /// Updates `contentInset` and `verticalScrollIndicatorInsets`, animating alongside an active
+        /// keyboard frame transition when one is in flight.
         public func setViewportInsets(_ insets: UIEdgeInsets) {
             guard contentInset != insets else { return }
             let change = {
@@ -216,6 +227,8 @@
             }
         }
 
+        /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
+        /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
             overlayHost.reload()
         }
