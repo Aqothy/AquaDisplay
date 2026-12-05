@@ -7,35 +7,6 @@ import Testing
 
 @MainActor
 struct TextEngineAndRendererTests {
-    private static func context(width: Int, height: Int) -> CGContext? {
-        CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-    }
-
-    private static func pixels(_ context: CGContext) -> [UInt8] {
-        guard let data = context.data else { return [] }
-        let count = context.bytesPerRow * context.height
-        return Array(
-            UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: count))
-    }
-
-    private static func drawTopDown(
-        _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int,
-        colors: any TextColorResolving
-    ) throws -> CGContext {
-        let ctx = try #require(Self.context(width: width, height: height))
-        ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-        ctx.translateBy(x: 0, y: CGFloat(height) / CGFloat(scale))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let clip = CGRect(
-            x: 0, y: 0, width: CGFloat(width) / CGFloat(scale),
-            height: CGFloat(height) / CGFloat(scale))
-        TextRenderer.draw(layout, at: origin, clip: clip, colors: colors, in: ctx)
-        return ctx
-    }
 
     @Test(arguments: [
         "Plain ASCII prose with AVToWaVe kerning and numbers 0123456789.",
@@ -56,11 +27,11 @@ struct TextEngineAndRendererTests {
         )
         let colors = TextTestFonts.blackColors
 
-        let ours = try Self.drawTopDown(
+        let ours = try TextTestRender.drawTopDown(
             layout, origin: CGPoint(x: 4, y: 4), width: width, height: height, scale: scale,
             colors: colors)
 
-        let reference = try #require(Self.context(width: width, height: height))
+        let reference = try #require(TextTestRender.bitmapContext(width: width, height: height))
         reference.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         reference.setFillColor(colors.primary)
         let attributed = NSAttributedString(
@@ -72,15 +43,7 @@ struct TextEngineAndRendererTests {
         let ctLine = CTLineCreateWithAttributedString(attributed)
         reference.textPosition = CGPoint(x: 4, y: CGFloat(height / scale) - 4 - line.baseline)
         CTLineDraw(ctLine, reference)
-
-        let a = Self.pixels(ours)
-        let b = Self.pixels(reference)
-        #expect(a.count == b.count)
-        let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
-        #expect(
-            Double(differing) / Double(max(1, a.count)) < 0.002,
-            "\(differing) of \(a.count) bytes differ")
-        #expect(a.contains { $0 != 0 })
+        TextTestRender.assertPixelParity(ours, reference)
     }
 
     @Test(arguments: [
@@ -102,11 +65,11 @@ struct TextEngineAndRendererTests {
         )
         let colors = TextTestFonts.blackColors
 
-        let ours = try Self.drawTopDown(
+        let ours = try TextTestRender.drawTopDown(
             layout, origin: CGPoint(x: 4, y: 4), width: width, height: height, scale: scale,
             colors: colors)
 
-        let reference = try #require(Self.context(width: width, height: height))
+        let reference = try #require(TextTestRender.bitmapContext(width: width, height: height))
         reference.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         reference.setFillColor(colors.primary)
         let tab = CTTextTabCreate(.left, Double(tabInterval), nil)
@@ -131,15 +94,7 @@ struct TextEngineAndRendererTests {
         let ctLine = CTLineCreateWithAttributedString(attributed)
         reference.textPosition = CGPoint(x: 4, y: CGFloat(height / scale) - 4 - line.baseline)
         CTLineDraw(ctLine, reference)
-
-        let a = Self.pixels(ours)
-        let b = Self.pixels(reference)
-        #expect(a.count == b.count)
-        let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
-        #expect(
-            Double(differing) / Double(max(1, a.count)) < 0.002,
-            "\(differing) of \(a.count) bytes differ")
-        #expect(a.contains { $0 != 0 })
+        TextTestRender.assertPixelParity(ours, reference)
     }
 
     @Test func rtlParagraphAlignsRightAndLinksHitTestExactly() throws {
@@ -301,9 +256,9 @@ struct TextEngineAndRendererTests {
         // Clear text stays selectable/measurable but draws zero opaque pixels.
         let clearStyled = StyledText("---", font: font, style: TextRunStyle(color: .clear))
         let clearLayout = TextLayoutEngine.layout(clearStyled, width: 200)
-        let ctx = try Self.drawTopDown(
+        let ctx = try TextTestRender.drawTopDown(
             clearLayout, origin: .zero, width: 100, height: 40, scale: 1,
             colors: TextTestFonts.blackColors)
-        #expect(!Self.pixels(ctx).contains { $0 != 0 })
+        #expect(!TextTestRender.pixels(ctx).contains { $0 != 0 })
     }
 }

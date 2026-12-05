@@ -362,6 +362,7 @@ final class DisplayItemLayer: CALayer {
     // Above the background shape, below the bands so text draws over the highlight.
     private func makeSelectionLayer() -> CAShapeLayer {
         let layer = CAShapeLayer()
+        layer.masksToBounds = true
         layer.actions = [
             "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(),
             "fillColor": NSNull(),

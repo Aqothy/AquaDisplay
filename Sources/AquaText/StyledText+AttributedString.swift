@@ -1,0 +1,306 @@
+import CoreGraphics
+import CoreText
+import Foundation
+
+#if canImport(AppKit)
+    import AppKit
+#elseif canImport(UIKit)
+    import UIKit
+#endif
+
+extension StyledText {
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    private static let ctFontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+    private static let ctForegroundColorKey = NSAttributedString.Key(
+        kCTForegroundColorAttributeName as String)
+    private static let nsForegroundColorKey = NSAttributedString.Key("NSColor")
+    private static let nsBackgroundColorKey = NSAttributedString.Key("NSBackgroundColor")
+    private static let underlineStyleKey = NSAttributedString.Key(
+        kCTUnderlineStyleAttributeName as String)
+    private static let strikethroughStyleKey = NSAttributedString.Key("NSStrikethrough")
+    private static let linkKey = NSAttributedString.Key("NSLink")
+    private static let paragraphStyleKey = NSAttributedString.Key(
+        kCTParagraphStyleAttributeName as String)
+    private static let ctTrackingKey = NSAttributedString.Key(kCTTrackingAttributeName as String)
+    private static let ctKernKey = NSAttributedString.Key(kCTKernAttributeName as String)
+    private static let ctBaselineOffsetKey = NSAttributedString.Key(
+        kCTBaselineOffsetAttributeName as String)
+    private static let nsBaselineOffsetKey = NSAttributedString.Key("NSBaselineOffset")
+    private static let inlinePresentationIntentKey = NSAttributedString.Key(
+        "NSInlinePresentationIntent")
+
+    private struct BridgedParagraphInfo {
+        var firstLineIndent: CGFloat = 0
+        var headIndent: CGFloat = 0
+        var spacingBefore: CGFloat = 0
+        var spacingAfter: CGFloat = 0
+        var alignment: TextAlignment = .natural
+        var tabInterval: CGFloat = 0
+    }
+
+    public init(
+        attributedString: NSAttributedString,
+        defaultFont: TextFont,
+        defaultColor: TextColor = .primary
+    ) {
+        self.init()
+        let totalLength = attributedString.length
+        guard totalLength > 0 else { return }
+
+        let nsString = attributedString.string as NSString
+        attributedString.enumerateAttributes(
+            in: NSRange(location: 0, length: totalLength), options: []
+        ) { attrs, range, _ in
+            guard range.length > 0 else { return }
+            var font = Self.extractFont(attrs[Self.ctFontKey], fallback: defaultFont)
+            var isStruck = Self.nonZeroInt(attrs[Self.strikethroughStyleKey])
+            if let rawIntent = (attrs[Self.inlinePresentationIntentKey] as? NSNumber)?.uintValue {
+                let intent = InlinePresentationIntent(rawValue: rawIntent)
+                let bold = intent.contains(.stronglyEmphasized)
+                let italic = intent.contains(.emphasized)
+                if bold || italic { font = font.with(bold: bold, italic: italic) }
+                if intent.contains(.strikethrough) { isStruck = true }
+            }
+
+            let foreground =
+                Self.extractColor(attrs[Self.ctForegroundColorKey])
+                ?? Self.extractColor(attrs[Self.nsForegroundColorKey])
+                ?? defaultColor
+
+            var background: TextColor?
+            var backgroundCornerRadius: CGFloat = 4
+            var backgroundInsets = TextEdgeInsets(horizontal: 3, vertical: 1)
+            if let bg = Self.extractColor(attrs[Self.nsBackgroundColorKey]), bg != .clear {
+                background = bg
+                backgroundCornerRadius = 0
+                backgroundInsets = .zero
+            }
+
+            let isUnderlined = Self.nonZeroInt(attrs[Self.underlineStyleKey])
+            let linkIndex = Self.extractURL(attrs[Self.linkKey]).map { self.link($0) }
+            let tracking =
+                Self.nonZeroCGFloat(attrs[Self.ctTrackingKey])
+                ?? Self.nonZeroCGFloat(attrs[Self.ctKernKey])
+                ?? 0
+            let baselineOffset =
+                Self.nonZeroCGFloat(attrs[Self.ctBaselineOffsetKey])
+                ?? Self.nonZeroCGFloat(attrs[Self.nsBaselineOffsetKey])
+                ?? 0
+            let tabInterval = Self.extractParagraphInfo(attrs[Self.paragraphStyleKey]).tabInterval
+
+            let style = TextRunStyle(
+                color: foreground,
+                backgroundColor: background,
+                backgroundCornerRadius: backgroundCornerRadius,
+                backgroundInsets: backgroundInsets,
+                isUnderlined: isUnderlined,
+                isStruck: isStruck,
+                linkIndex: linkIndex,
+                tracking: tracking,
+                baselineOffset: baselineOffset
+            )
+            append(
+                nsString.substring(with: range), font: font, style: style, tabInterval: tabInterval)
+        }
+
+        var parsedParagraphs: [StyledParagraph] = []
+        var hasCustomParagraph = false
+        var prevSpacingAfter: CGFloat = 0
+        var cursor = 0
+        while cursor < totalLength {
+            let pStart = cursor
+            let info = Self.extractParagraphInfo(
+                attributedString.attribute(Self.paragraphStyleKey, at: pStart, effectiveRange: nil))
+            let spacingBefore =
+                pStart > 0 ? prevSpacingAfter + info.spacingBefore : info.spacingBefore
+            let para = StyledParagraph(
+                start: pStart,
+                firstLineIndent: info.firstLineIndent,
+                headIndent: info.headIndent,
+                spacingBefore: spacingBefore,
+                alignment: info.alignment)
+            if para.firstLineIndent != 0 || para.headIndent != 0 || para.spacingBefore != 0
+                || para.alignment != .natural
+            {
+                hasCustomParagraph = true
+            }
+            parsedParagraphs.append(para)
+            prevSpacingAfter = info.spacingAfter
+
+            while cursor < totalLength {
+                let u = nsString.character(at: cursor)
+                cursor += 1
+                if u == 0x0D {
+                    if cursor < totalLength, nsString.character(at: cursor) == 0x0A { cursor += 1 }
+                    break
+                }
+                if u == 0x0A || u == 0x2029 { break }
+            }
+        }
+        if hasCustomParagraph { paragraphs = parsedParagraphs }
+    }
+
+    public init(
+        attributedString: AttributedString,
+        defaultFont: TextFont,
+        defaultColor: TextColor = .primary
+    ) {
+        self.init(
+            attributedString: NSAttributedString(attributedString),
+            defaultFont: defaultFont,
+            defaultColor: defaultColor)
+    }
+
+    private static func nonZeroInt(_ value: Any?) -> Bool {
+        ((value as? NSNumber)?.intValue ?? 0) != 0
+    }
+
+    private static func nonZeroCGFloat(_ value: Any?) -> CGFloat? {
+        guard let number = value as? NSNumber else { return nil }
+        let v = CGFloat(number.doubleValue)
+        return v != 0 ? v : nil
+    }
+
+    private static func extractURL(_ value: Any?) -> URL? {
+        if let url = value as? URL { return url }
+        if let string = value as? String { return URL(string: string) }
+        return nil
+    }
+
+    private static func extractFont(_ value: Any?, fallback: TextFont) -> TextFont {
+        guard let value else { return fallback }
+        #if canImport(AppKit)
+            if let nsFont = value as? NSFont { return TextFont(font: nsFont as CTFont) }
+        #elseif canImport(UIKit)
+            if let uiFont = value as? UIFont { return TextFont(font: uiFont as CTFont) }
+        #endif
+        let obj = value as AnyObject
+        if CFGetTypeID(obj) == CTFontGetTypeID() {
+            return TextFont(font: unsafeDowncast(obj, to: CTFont.self))
+        }
+        return fallback
+    }
+
+    #if canImport(AppKit)
+        private nonisolated(unsafe) static let lightAppearance = NSAppearance(named: .aqua)
+        private nonisolated(unsafe) static let darkAppearance = NSAppearance(named: .darkAqua)
+    #endif
+
+    private static func extractColor(_ value: Any?) -> TextColor? {
+        guard let value else { return nil }
+        #if canImport(AppKit)
+            if let nsColor = value as? NSColor {
+                var lightCG: CGColor?
+                var darkCG: CGColor?
+                lightAppearance?.performAsCurrentDrawingAppearance { lightCG = nsColor.cgColor }
+                darkAppearance?.performAsCurrentDrawingAppearance { darkCG = nsColor.cgColor }
+                guard let light = extractRGBA(lightCG ?? nsColor.cgColor),
+                    let dark = extractRGBA(darkCG ?? nsColor.cgColor)
+                else { return nil }
+                return makeTextColor(light: light, dark: dark)
+            }
+        #elseif canImport(UIKit)
+            if let uiColor = value as? UIColor {
+                let lightCG = uiColor.resolvedColor(
+                    with: UITraitCollection(userInterfaceStyle: .light)
+                ).cgColor
+                let darkCG = uiColor.resolvedColor(
+                    with: UITraitCollection(userInterfaceStyle: .dark)
+                ).cgColor
+                guard let light = extractRGBA(lightCG), let dark = extractRGBA(darkCG) else {
+                    return nil
+                }
+                return makeTextColor(light: light, dark: dark)
+            }
+        #endif
+        let obj = value as AnyObject
+        guard CFGetTypeID(obj) == CGColor.typeID else { return nil }
+        let cgColor = unsafeDowncast(obj, to: CGColor.self)
+        guard let rgba = extractRGBA(cgColor) else { return nil }
+        return makeTextColor(light: rgba, dark: rgba)
+    }
+
+    private static func extractRGBA(_ cgColor: CGColor) -> TextRGBA? {
+        let srgb =
+            sRGBColorSpace.flatMap {
+                cgColor.converted(to: $0, intent: .defaultIntent, options: nil)
+            } ?? cgColor
+        guard let components = srgb.components, !components.isEmpty else { return nil }
+        let alpha = Float(srgb.alpha)
+        if components.count >= 3 {
+            return TextRGBA(
+                red: Float(components[0]), green: Float(components[1]),
+                blue: Float(components[2]), alpha: alpha)
+        }
+        let gray = Float(components[0])
+        return TextRGBA(red: gray, green: gray, blue: gray, alpha: alpha)
+    }
+
+    private static func makeTextColor(light: TextRGBA, dark: TextRGBA) -> TextColor {
+        if light == dark {
+            return light.alpha <= 0
+                ? .clear
+                : .rgba(red: light.red, green: light.green, blue: light.blue, alpha: light.alpha)
+        }
+        return .dynamic(light: light, dark: dark)
+    }
+
+    private static func extractParagraphInfo(_ value: Any?) -> BridgedParagraphInfo {
+        guard let value else { return BridgedParagraphInfo() }
+        #if canImport(AppKit) || canImport(UIKit)
+            if let nsStyle = value as? NSParagraphStyle {
+                return BridgedParagraphInfo(
+                    firstLineIndent: max(0, nsStyle.firstLineHeadIndent),
+                    headIndent: max(0, nsStyle.headIndent),
+                    spacingBefore: max(0, nsStyle.paragraphSpacingBefore),
+                    spacingAfter: max(0, nsStyle.paragraphSpacing),
+                    alignment: mapNSTextAlignment(nsStyle.alignment),
+                    tabInterval: max(0, nsStyle.defaultTabInterval))
+            }
+        #endif
+        let obj = value as AnyObject
+        guard CFGetTypeID(obj) == CTParagraphStyleGetTypeID() else {
+            return BridgedParagraphInfo()
+        }
+        let ctStyle = unsafeDowncast(obj, to: CTParagraphStyle.self)
+        func cgFloat(_ spec: CTParagraphStyleSpecifier) -> CGFloat {
+            var value: CGFloat = 0
+            return CTParagraphStyleGetValueForSpecifier(
+                ctStyle, spec, MemoryLayout<CGFloat>.size, &value) ? max(0, value) : 0
+        }
+        var alignment = CTTextAlignment.natural
+        let hasAlignment = CTParagraphStyleGetValueForSpecifier(
+            ctStyle, .alignment, MemoryLayout<CTTextAlignment>.size, &alignment)
+        return BridgedParagraphInfo(
+            firstLineIndent: cgFloat(.firstLineHeadIndent),
+            headIndent: cgFloat(.headIndent),
+            spacingBefore: cgFloat(.paragraphSpacingBefore),
+            spacingAfter: cgFloat(.paragraphSpacing),
+            alignment: hasAlignment ? mapCTTextAlignment(alignment) : .natural,
+            tabInterval: cgFloat(.defaultTabInterval))
+    }
+
+    #if canImport(AppKit) || canImport(UIKit)
+        private static func mapNSTextAlignment(_ alignment: NSTextAlignment) -> TextAlignment {
+            switch alignment {
+            case .natural: .natural
+            case .left: .leading
+            case .center: .center
+            case .right: .trailing
+            case .justified: .justified
+            @unknown default: .natural
+            }
+        }
+    #endif
+
+    private static func mapCTTextAlignment(_ alignment: CTTextAlignment) -> TextAlignment {
+        switch alignment {
+        case .natural: .natural
+        case .left: .leading
+        case .center: .center
+        case .right: .trailing
+        case .justified: .justified
+        @unknown default: .natural
+        }
+    }
+}

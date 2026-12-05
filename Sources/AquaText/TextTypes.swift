@@ -2,11 +2,29 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-public struct TextFont: @unchecked Sendable {
+public struct TextFont: Equatable, @unchecked Sendable {
     public let font: CTFont
 
     public init(font: CTFont) {
         self.font = font
+    }
+
+    public static func system(size: CGFloat = 15) -> TextFont {
+        let font =
+            CTFontCreateUIFontForLanguage(.system, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        return TextFont(font: font)
+    }
+
+    public static func monospaced(size: CGFloat = 13) -> TextFont {
+        let font =
+            CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+            ?? CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        return TextFont(font: font)
+    }
+
+    public static func == (lhs: TextFont, rhs: TextFont) -> Bool {
+        lhs.font === rhs.font || CFEqual(lhs.font, rhs.font)
     }
 
     public var pointSize: CGFloat { CTFontGetSize(font) }
@@ -38,6 +56,14 @@ public struct TextEdgeInsets: Hashable, Sendable {
     public static let zero = TextEdgeInsets()
 }
 
+public enum TextAlignment: Equatable, Hashable, Sendable {
+    case natural
+    case leading
+    case center
+    case trailing
+    case justified
+}
+
 public struct TextRunStyle: Hashable, Sendable {
     public var color: TextColor
     public var backgroundColor: TextColor?
@@ -46,6 +72,8 @@ public struct TextRunStyle: Hashable, Sendable {
     public var isUnderlined: Bool
     public var isStruck: Bool
     public var linkIndex: Int?
+    public var tracking: CGFloat
+    public var baselineOffset: CGFloat
 
     public init(
         color: TextColor = .primary,
@@ -54,7 +82,9 @@ public struct TextRunStyle: Hashable, Sendable {
         backgroundInsets: TextEdgeInsets = TextEdgeInsets(horizontal: 3, vertical: 1),
         isUnderlined: Bool = false,
         isStruck: Bool = false,
-        linkIndex: Int? = nil
+        linkIndex: Int? = nil,
+        tracking: CGFloat = 0,
+        baselineOffset: CGFloat = 0
     ) {
         self.color = color
         self.backgroundColor = backgroundColor
@@ -63,6 +93,8 @@ public struct TextRunStyle: Hashable, Sendable {
         self.isUnderlined = isUnderlined
         self.isStruck = isStruck
         self.linkIndex = linkIndex
+        self.tracking = tracking
+        self.baselineOffset = baselineOffset
     }
 }
 
@@ -96,17 +128,20 @@ public struct StyledParagraph: Equatable, Sendable {
     public var firstLineIndent: CGFloat
     public var headIndent: CGFloat
     public var spacingBefore: CGFloat
+    public var alignment: TextAlignment
 
     public init(
         start: Int,
         firstLineIndent: CGFloat = 0,
         headIndent: CGFloat = 0,
-        spacingBefore: CGFloat = 0
+        spacingBefore: CGFloat = 0,
+        alignment: TextAlignment = .natural
     ) {
         self.start = start
         self.firstLineIndent = firstLineIndent
         self.headIndent = headIndent
         self.spacingBefore = spacingBefore
+        self.alignment = alignment
     }
 }
 
@@ -131,6 +166,8 @@ public struct TextLine: Equatable, Sendable {
     private static let inlineDecorationsFlag: UInt8 = 4
     private static let tabsFlag: UInt8 = 8
     private static let rtlFlag: UInt8 = 16
+    private static let truncatedFlag: UInt8 = 32
+    private static let justifiedFlag: UInt8 = 64
 
     public var height: CGFloat { CGFloat(packedHeight) }
     public var gapAbove: CGFloat { CGFloat(packedGapAbove) }
@@ -142,6 +179,8 @@ public struct TextLine: Equatable, Sendable {
     public var hasTabs: Bool { flags & Self.tabsFlag != 0 }
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
     public var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
+    public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
+    public var isJustified: Bool { flags & Self.justifiedFlag != 0 }
     public var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
 
     public init(
@@ -158,7 +197,9 @@ public struct TextLine: Equatable, Sendable {
         hasInlineDecorations: Bool = false,
         fastASCIIByteRange: Range<Int>? = nil,
         hasTabs: Bool = false,
-        bidiIsRTL: Bool = false
+        bidiIsRTL: Bool = false,
+        isTruncated: Bool = false,
+        isJustified: Bool = false
     ) {
         self.top = top
         self.baseline = baseline
@@ -177,6 +218,8 @@ public struct TextLine: Equatable, Sendable {
             | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0)
             | (hasTabs ? Self.tabsFlag : 0)
             | (bidiIsRTL ? Self.rtlFlag : 0)
+            | (isTruncated ? Self.truncatedFlag : 0)
+            | (isJustified ? Self.justifiedFlag : 0)
     }
 
     public var bottom: CGFloat { top + height }

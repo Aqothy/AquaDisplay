@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import Testing
 
 @testable import AquaText
 
@@ -55,4 +56,48 @@ enum TextTestFonts {
         let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         return TextColorMap(primary: black, secondary: black, tertiary: black)
     }()
+}
+
+enum TextTestRender {
+    static func bitmapContext(width: Int, height: Int) -> CGContext? {
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+
+    static func pixels(_ context: CGContext) -> [UInt8] {
+        guard let data = context.data else { return [] }
+        return Array(
+            UnsafeBufferPointer(
+                start: data.assumingMemoryBound(to: UInt8.self),
+                count: context.bytesPerRow * context.height))
+    }
+
+    static func drawTopDown(
+        _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int,
+        colors: any TextColorResolving
+    ) throws -> CGContext {
+        let ctx = try #require(bitmapContext(width: width, height: height))
+        ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+        ctx.translateBy(x: 0, y: CGFloat(height) / CGFloat(scale))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        let clip = CGRect(
+            x: 0, y: 0, width: CGFloat(width) / CGFloat(scale),
+            height: CGFloat(height) / CGFloat(scale))
+        TextRenderer.draw(layout, at: origin, clip: clip, colors: colors, in: ctx)
+        return ctx
+    }
+
+    static func assertPixelParity(_ ours: CGContext, _ reference: CGContext) {
+        let a = pixels(ours)
+        let b = pixels(reference)
+        #expect(a.count == b.count)
+        let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
+        #expect(
+            Double(differing) / Double(max(1, a.count)) < 0.002,
+            "\(differing) of \(a.count) bytes differ")
+        #expect(a.contains { $0 != 0 })
+    }
 }

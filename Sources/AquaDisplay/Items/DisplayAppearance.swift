@@ -69,7 +69,8 @@ extension DisplayAppearance {
                 let colors = TextColorMap(
                     primary: NSColor.labelColor.cgColor,
                     secondary: NSColor.secondaryLabelColor.cgColor,
-                    tertiary: NSColor.tertiaryLabelColor.cgColor
+                    tertiary: NSColor.tertiaryLabelColor.cgColor,
+                    isDark: isDark
                 )
                 resolved = DisplayAppearance(
                     isDark: isDark,
@@ -94,7 +95,8 @@ extension DisplayAppearance {
             let colors = TextColorMap(
                 primary: cg(.label),
                 secondary: cg(.secondaryLabel),
-                tertiary: cg(.tertiaryLabel)
+                tertiary: cg(.tertiaryLabel),
+                isDark: isDark
             )
             return DisplayAppearance(
                 isDark: isDark,

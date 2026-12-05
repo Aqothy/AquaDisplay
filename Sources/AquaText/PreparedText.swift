@@ -159,7 +159,11 @@ public final class PreparedText: Sendable {
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
         let asciiMode: Int =
-            if options.wraps && !styled.runs.contains(where: { $0.tabInterval > 0 }) {
+            if options.wraps
+                && !styled.runs.contains(where: {
+                    $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
+                })
+            {
                 styled.text.utf8.withContiguousStorageIfAvailable { buf -> Int in
                     if Self.isPurePrintableASCIIOrLF(buf) { return 1 }
                     let hasBOM =
@@ -302,17 +306,22 @@ public final class PreparedText: Sendable {
             return fitCode(codeLines, table: codeFontTable, width: width)
         }
         var fitter = LineFitter(prepared: self, width: width, expectedLineCount: expectedLineCount)
-        for index in paragraphs.indices { fitter.fit(paragraphAt: index) }
+        for index in paragraphs.indices {
+            fitter.fit(paragraphAt: index)
+            if fitter.reachedLineLimit { break }
+        }
         return TextLayout(
             prepared: self, availableWidth: width,
             size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)),
-            lines: fitter.lines, hasComplexBiDi: hasComplexBiDi)
+            lines: fitter.lines, hasComplexBiDi: hasComplexBiDi,
+            isTruncated: fitter.isTruncated)
     }
 
     struct RunFonts {
         var tables: [FontWidthTable] = []
         var hasInlineDecorations = false
         var hasTabs = false
+        var hasCustomShaping = false
         init(
             _ runSlice: Range<Int>, of runs: [StyledRun],
             cache: inout [(font: CTFont, table: FontWidthTable)]
@@ -324,6 +333,7 @@ public final class PreparedText: Sendable {
                     hasInlineDecorations = true
                 }
                 if run.tabInterval > 0 { hasTabs = true }
+                if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
                 let font = run.font.font
                 if let hit = cache.first(where: { $0.font === font || CFEqual($0.font, font) }) {
                     tables.append(hit.table)
@@ -367,7 +377,7 @@ public final class PreparedText: Sendable {
 
         var nonASCIICount = 0
         var hasBiDiUnits = false
-        var hasControlOrTab = !options.wraps || fonts.hasTabs
+        var hasControlOrTab = !options.wraps || fonts.hasTabs || fonts.hasCustomShaping
         for u in units {
             if u >= 0x80 {
                 nonASCIICount += 1

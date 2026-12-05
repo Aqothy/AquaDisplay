@@ -8,9 +8,17 @@ struct LineFitter {
     let prepared: PreparedText
     let width: CGFloat
     private let ns: NSString
+    private let wraps: Bool
+    private let lineSpacing: CGFloat
+    private let fixedLineHeight: CGFloat?
+    private let alignsRTLToWidth: Bool
+    private let finiteWidth: Bool
+    private let maxLines: Int
     private(set) var lines: [TextLine] = []
     private(set) var y: CGFloat = 0
     private(set) var maxWidth: CGFloat = 0
+    private(set) var isTruncated = false
+    private(set) var reachedLineLimit = false
 
     private var paragraphIndex = 0
     private var base = 0
@@ -18,6 +26,9 @@ struct LineFitter {
     private var firstLineIndent: CGFloat = 0
     private var headIndent: CGFloat = 0
     private var spacingBefore: CGFloat = 0
+    private var alignment: TextAlignment = .natural
+    private var hasSpecialEmit = false
+    private var justifiesWrapped = false
     private var defaultMetrics = LineFontMetrics.zero
     private var alignsRight = false
     private var hasInlineDecorations = false
@@ -30,20 +41,30 @@ struct LineFitter {
         self.prepared = prepared
         self.width = width
         ns = prepared.text as NSString
+        let options = prepared.options
+        wraps = options.wraps
+        lineSpacing = options.lineSpacing
+        fixedLineHeight = options.fixedLineHeight
+        alignsRTLToWidth = options.alignsRTLToWidth
+        finiteWidth = TextLayoutEngine.hasFiniteWidth(width)
+        maxLines = options.maximumNumberOfLines
         lines.reserveCapacity(max(8, prepared.paragraphs.count * 2, expectedLineCount))
     }
 
     mutating func fit(paragraphAt index: Int) {
         let para = prepared.paragraphs[index]
-        let options = prepared.options
         paragraphIndex = index
         base = para.range.lowerBound
         paragraphLength = para.range.count
         firstLineIndent = para.styled.firstLineIndent
         headIndent = para.styled.headIndent
         spacingBefore = para.styled.spacingBefore
+        alignment = para.styled.alignment
         defaultMetrics = para.defaultMetrics
-        alignsRight = options.wraps && options.alignsRTLToWidth && width.isFinite && para.isRTL
+        alignsRight = wraps && alignsRTLToWidth && width.isFinite && para.isRTL
+        let simpleIndentOnly = alignment == .leading || (alignment == .natural && !alignsRight)
+        hasSpecialEmit = maxLines > 0 || !simpleIndentOnly
+        justifiesWrapped = alignment == .justified && finiteWidth
         hasInlineDecorations = para.hasInlineDecorations
         hasBiDiUnits = para.hasBiDiUnits
         isFirstLine = true
@@ -56,7 +77,7 @@ struct LineFitter {
     }
 
     private var availableWidth: Double {
-        prepared.options.wraps
+        wraps
             ? Double(max(1, width - (isFirstLine ? firstLineIndent : headIndent)))
             : .greatestFiniteMagnitude
     }
@@ -76,28 +97,29 @@ struct LineFitter {
     private mutating func emit(
         _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool
     ) {
-        let options = prepared.options
+        if hasSpecialEmit {
+            emitSpecial(
+                start, end, visibleWidth: visibleWidth, metrics: metrics, isHardBreak: isHardBreak)
+            return
+        }
         let indent = isFirstLine ? firstLineIndent : headIndent
         let gapAbove: CGFloat =
-            lines.isEmpty ? 0 : options.lineSpacing + (isFirstLine ? spacingBefore : 0)
+            lines.isEmpty ? 0 : lineSpacing + (isFirstLine ? spacingBefore : 0)
         y += gapAbove
         let m = metrics.isZero ? defaultMetrics : metrics
-        let lineHeight = options.fixedLineHeight ?? m.lineHeight
+        let lineHeight = fixedLineHeight ?? m.lineHeight
         let ascent = CGFloat(m.ascent)
         let baseline =
-            y + (options.fixedLineHeight.map { ($0 - ascent - CGFloat(m.descent)) / 2 } ?? 0)
-            + ascent
+            y + (fixedLineHeight.map { ($0 - ascent - CGFloat(m.descent)) / 2 } ?? 0) + ascent
         let lineWidth = max(0, CGFloat(visibleWidth))
-        let x = TextLayoutEngine.lineOriginX(
-            indent: indent, lineWidth: lineWidth, availableWidth: width, isRTL: alignsRight)
         lines.append(
             TextLine(
-                top: y, baseline: baseline, height: lineHeight, x: x, width: lineWidth,
+                top: y, baseline: baseline, height: lineHeight, x: indent, width: lineWidth,
                 range: (base + start)..<(base + end), paragraphIndex: paragraphIndex,
                 gapAbove: gapAbove,
                 isParagraphStart: isFirstLine, endsWithNewline: isHardBreak,
                 hasInlineDecorations: hasInlineDecorations, bidiIsRTL: bidiIsRTL))
-        maxWidth = max(maxWidth, x + lineWidth)
+        maxWidth = max(maxWidth, indent + lineWidth)
         y += lineHeight
         isFirstLine = false
         if isHardBreak, hasBiDiUnits, end < paragraphLength,
@@ -107,9 +129,97 @@ struct LineFitter {
         }
     }
 
+    // Cold path for alignment/truncation kept out-of-line so the common LTR emit path stays tight.
+    @inline(never)
+    private mutating func emitSpecial(
+        _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool
+    ) {
+        let indent = isFirstLine ? firstLineIndent : headIndent
+        let lineAvailW: CGFloat = finiteWidth ? max(1, width - indent) : width
+        var range = (base + start)..<(base + end)
+        var rawWidth = max(0, CGFloat(visibleWidth))
+        var resolvedMetrics = metrics
+        var lineEndsWithNewline = isHardBreak
+        var lineTruncated = false
+
+        if maxLines > 0, lines.count + 1 == maxLines {
+            let hasOverflow = !wraps && finiteWidth && visibleWidth > Double(lineAvailW)
+            if base + end < prepared.length || hasOverflow {
+                let trunc = truncatedLineGeometry(from: start, availableWidth: lineAvailW)
+                range = trunc.range
+                rawWidth = trunc.width
+                resolvedMetrics = trunc.metrics
+                lineEndsWithNewline = false
+                lineTruncated = true
+                isTruncated = true
+            }
+            reachedLineLimit = true
+        }
+
+        let gapAbove: CGFloat =
+            lines.isEmpty ? 0 : lineSpacing + (isFirstLine ? spacingBefore : 0)
+        y += gapAbove
+        let m = resolvedMetrics.isZero ? defaultMetrics : resolvedMetrics
+        let lineHeight = fixedLineHeight ?? m.lineHeight
+        let ascent = CGFloat(m.ascent)
+        let baseline =
+            y + (fixedLineHeight.map { ($0 - ascent - CGFloat(m.descent)) / 2 } ?? 0) + ascent
+        let isJustified =
+            justifiesWrapped && !lineTruncated && !lineEndsWithNewline
+            && end < paragraphLength && rawWidth > 0 && rawWidth < lineAvailW
+        let lineWidth = isJustified ? lineAvailW : rawWidth
+        let x =
+            isJustified
+            ? indent
+            : TextLayoutEngine.lineOriginX(
+                indent: indent, lineWidth: lineWidth, availableWidth: width, isRTL: alignsRight,
+                alignment: alignment)
+        lines.append(
+            TextLine(
+                top: y, baseline: baseline, height: lineHeight, x: x, width: lineWidth,
+                range: range, paragraphIndex: paragraphIndex, gapAbove: gapAbove,
+                isParagraphStart: isFirstLine, endsWithNewline: lineEndsWithNewline,
+                hasInlineDecorations: hasInlineDecorations, bidiIsRTL: bidiIsRTL,
+                isTruncated: lineTruncated, isJustified: isJustified))
+        maxWidth = max(maxWidth, x + lineWidth)
+        y += lineHeight
+        isFirstLine = false
+        if lineEndsWithNewline, hasBiDiUnits, end < paragraphLength,
+            TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
+        {
+            bidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base + end)
+        }
+    }
+
+    @inline(never)
+    private func truncatedLineGeometry(from start: Int, availableWidth: CGFloat) -> (
+        range: Range<Int>, width: CGFloat, metrics: LineFontMetrics
+    ) {
+        let maxChars =
+            TextLayoutEngine.hasFiniteWidth(availableWidth)
+            ? max(128, Int(ceil(availableWidth))) : 4_096
+        let remaining = max(0, paragraphLength - start)
+        let scanLen = min(remaining, maxChars)
+        var scanEnd = start
+        if scanLen > 0 {
+            var buf = [UInt16](repeating: 0, count: scanLen)
+            ns.getCharacters(&buf, range: NSRange(location: base + start, length: scanLen))
+            var offset = 0
+            while offset < scanLen && !TextLayoutEngine.endsLine(buf[offset]) { offset += 1 }
+            scanEnd = start + offset
+            if scanEnd < paragraphLength, offset > 0, (0xD800...0xDBFF).contains(buf[offset - 1]) {
+                scanEnd += 1
+            }
+        }
+        let sourceRange = (base + start)..<(base + scanEnd)
+        let ctLine = TextLayoutEngine.truncatedCTLine(
+            for: prepared, range: sourceRange, availableWidth: availableWidth,
+            baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
+        return (sourceRange, max(0, CGFloat(Self.visibleWidth(of: ctLine))), Self.metrics(of: ctLine))
+    }
+
     // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to chunked CTTypesetter.
     private mutating func fit(_ hardLines: [PreparedText.CoreTextHardLine]) {
-        let wraps = prepared.options.wraps
         for hard in hardLines {
             let (start, hardEnd) = (Int(hard.start), Int(hard.end))
             bidiIsRTL = hard.bidiIsRTL
@@ -118,6 +228,7 @@ struct LineFitter {
                 emit(
                     start, hardEnd, visibleWidth: Double(hard.visibleWidth), metrics: hard.metrics,
                     isHardBreak: hard.isHardBreak)
+                if reachedLineLimit { return }
                 continue
             }
             let units = paragraphUnits()
@@ -153,6 +264,7 @@ struct LineFitter {
                         segStart, segEnd, visibleWidth: Self.visibleWidth(of: line),
                         metrics: Self.metrics(of: line),
                         isHardBreak: TextLayoutEngine.endsLine(units[segEnd - 1]))
+                    if reachedLineLimit { return }
                     local += count
                 }
                 chunkStart = chunkEnd
@@ -169,7 +281,7 @@ struct LineFitter {
         var lineStart = 0
         var breaksInside = false
 
-        while segIdx < count {
+        while segIdx < count && !reachedLineLimit {
             let availW = availableWidth
             var k = segIdx
             var lineW: Double = 0
@@ -394,6 +506,14 @@ struct LineFitter {
             var d: CGFloat = 0
             var l: CGFloat = 0
             _ = CTRunGetTypographicBounds(run, CFRange(), &a, &d, &l)
+            if CTRunGetGlyphCount(run) > 0 {
+                var firstPos = CGPoint.zero
+                CTRunGetPositions(run, CFRange(location: 0, length: 1), &firstPos)
+                if firstPos.y != 0 {
+                    a = max(0, a + firstPos.y)
+                    d = max(0, d - firstPos.y)
+                }
+            }
             metrics.formMax(LineFontMetrics(ascent: Float(a), descent: Float(d), leading: Float(l)))
         }
         return metrics

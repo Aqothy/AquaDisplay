@@ -66,16 +66,18 @@ public struct TextLayout: Sendable {
     public let size: CGSize
     public let lines: [TextLine]
     public let hasComplexBiDi: Bool
+    public let isTruncated: Bool
 
     public init(
         prepared: PreparedText, availableWidth: CGFloat, size: CGSize, lines: [TextLine],
-        hasComplexBiDi: Bool = false
+        hasComplexBiDi: Bool = false, isTruncated: Bool = false
     ) {
         self.prepared = prepared
         self.availableWidth = availableWidth
         self.size = size
         self.lines = lines
         self.hasComplexBiDi = hasComplexBiDi
+        self.isTruncated = isTruncated
     }
 
     public var string: String { prepared.text }
@@ -88,17 +90,24 @@ public struct TextLayout: Sendable {
 
     public func resized(toWidth width: CGFloat) -> TextLayout {
         if width == availableWidth { return self }
-        if !prepared.options.wraps {
+        if !prepared.options.wraps && prepared.options.maximumNumberOfLines == 0
+            && prepared.paragraphs.allSatisfy({
+                $0.styled.alignment == .natural || $0.styled.alignment == .leading
+            })
+        {
             return TextLayout(
                 prepared: prepared, availableWidth: width, size: size, lines: lines,
-                hasComplexBiDi: hasComplexBiDi)
+                hasComplexBiDi: hasComplexBiDi, isTruncated: isTruncated)
         }
-        let expected =
-            width > 0
-            ? Int(
-                (Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up))
-            : 0
-        return prepared.fit(width: width, expectedLineCount: min(expected, prepared.length + 1))
+        let expected: Int
+        if TextLayoutEngine.hasFiniteWidth(availableWidth), width > 0 {
+            let scaled =
+                (Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up)
+            expected = Int(min(scaled, Double(prepared.length + 1)))
+        } else {
+            expected = lines.count
+        }
+        return prepared.fit(width: width, expectedLineCount: expected)
     }
 
     public func lineIndices(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
@@ -114,30 +123,33 @@ public struct TextLayout: Sendable {
             lineIndex: index)
         if let cached = ShapedLineCache.shared.info(for: key) { return cached }
         let line = lines[index]
-        let baseDir: CTWritingDirection? =
-            prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
-            ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil
-        let attr = StyledText.attributedSlice(
-            of: prepared.text as NSString, range: line.range, runs: prepared.runs,
-            includeStyleIndex: true, baseWritingDirection: baseDir)
-        let ctLine = CTLineCreateWithAttributedString(attr)
+        let ctLine = TextLayoutEngine.shapedCTLine(
+            for: prepared, line: line, layoutWidth: availableWidth, colors: nil,
+            includeStyleIndex: true)
+        let lineString =
+            (prepared.text as NSString).substring(
+                with: NSRange(location: line.range.lowerBound, length: line.range.count))
+            as NSString
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
         let lineComplexBiDi = ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
         let carets = TextLayoutEngine.caretOffsets(
-            of: ctLine, range: 0..<line.range.count, string: attr.string as NSString,
+            of: ctLine, range: 0..<line.range.count, string: lineString,
             indent: line.x, width: line.width)
         var runInfos: [ShapedLineInfo.Run] = []
         runInfos.reserveCapacity(ctRuns.count)
+        let lineLen = line.range.count
         for run in ctRuns where CTRunGetGlyphCount(run) > 0 {
             let styleIdx =
                 ((CTRunGetAttributes(run) as NSDictionary)[StyledText.styleKey.rawValue]
                 as? NSNumber)?.intValue
             let linkIndex = styleIdx.flatMap { prepared.runs[$0].style.linkIndex }
             let sr = CTRunGetStringRange(run)
-            let start = line.range.lowerBound + sr.location
+            let localStart = min(max(0, sr.location), lineLen)
+            let localEnd = min(max(localStart, sr.location + sr.length), lineLen)
+            let start = line.range.lowerBound + localStart
             runInfos.append(
                 .init(
-                    range: start..<(start + sr.length),
+                    range: start..<(line.range.lowerBound + localEnd),
                     linkIndex: linkIndex,
                     isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft),
                     visualWidth: lineComplexBiDi
@@ -152,12 +164,12 @@ public struct TextLayout: Sendable {
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
         let line = lines[index]
         guard line.hasInlineDecorations else { return [] }
-        var result: [TextDecoration] = []
-        let attr = StyledText.attributedSlice(
-            of: prepared.text as NSString, range: line.range, runs: prepared.runs,
+        let ctLine = TextLayoutEngine.shapedCTLine(
+            for: prepared, line: line, layoutWidth: availableWidth, colors: nil,
             includeStyleIndex: true)
+        var result: [TextDecoration] = []
         TextRenderer.appendInlineDecorations(
-            of: CTLineCreateWithAttributedString(attr), runs: prepared.runs,
+            of: ctLine, runs: prepared.runs,
             lineX: line.x, baseline: line.baseline, into: &result)
         return result
     }
@@ -392,7 +404,10 @@ extension TextLayout {
         }
         let (c0, c1) = (shaped.caretOffsets[from], shaped.caretOffsets[to])
         let minX = from == 0 ? min(min(c0, c1), line.x) : min(c0, c1)
-        let maxX = max(c0, c1) + newlinePad
+        let truncatedTailX =
+            (line.isTruncated && range.upperBound > line.range.upperBound)
+            ? max(max(c0, c1), line.x + line.width) : max(c0, c1)
+        let maxX = truncatedTailX + newlinePad
         rects.append(
             CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top))
     }

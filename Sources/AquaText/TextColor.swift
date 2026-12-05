@@ -14,9 +14,34 @@ public struct TextColorToken: RawRepresentable, Hashable, Sendable {
     public static let clear = TextColorToken(rawValue: 3)
 }
 
+public struct TextRGBA: Hashable, Sendable {
+    public var red: Float
+    public var green: Float
+    public var blue: Float
+    public var alpha: Float
+
+    public init(red: Float, green: Float, blue: Float, alpha: Float) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        self.alpha = alpha
+    }
+
+    public var cgColor: CGColor {
+        CGColor(
+            srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
+            alpha: CGFloat(alpha))
+    }
+
+    public var resolvedCGColor: CGColor? {
+        alpha <= 0 ? nil : cgColor
+    }
+}
+
 public enum TextColor: Hashable, Sendable {
     case token(TextColorToken)
     case rgba(red: Float, green: Float, blue: Float, alpha: Float)
+    case dynamic(light: TextRGBA, dark: TextRGBA)
 
     public static let primary: TextColor = .token(.primary)
     public static let secondary: TextColor = .token(.secondary)
@@ -33,18 +58,21 @@ public final class TextColorMap: TextColorResolving, @unchecked Sendable {
     public let primary: CGColor
     public let secondary: CGColor
     public let tertiary: CGColor
+    public let isDark: Bool
     private let custom: [TextColorToken: CGColor]
 
     public init(
         primary: CGColor,
         secondary: CGColor,
         tertiary: CGColor,
-        custom: [TextColorToken: CGColor] = [:]
+        custom: [TextColorToken: CGColor] = [:],
+        isDark: Bool = false
     ) {
         self.primary = primary
         self.secondary = secondary
         self.tertiary = tertiary
         self.custom = custom
+        self.isDark = isDark
     }
 
     public func resolve(_ color: TextColor) -> CGColor? {
@@ -61,18 +89,22 @@ public final class TextColorMap: TextColorResolving, @unchecked Sendable {
             CGColor(
                 srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
                 alpha: CGFloat(alpha))
+        case .dynamic(let light, let dark):
+            (isDark ? dark : light).resolvedCGColor
         }
     }
 
     public static let lightFallback = TextColorMap(
         primary: CGColor(gray: 0, alpha: 0.85),
         secondary: CGColor(gray: 0, alpha: 0.5),
-        tertiary: CGColor(gray: 0, alpha: 0.26)
+        tertiary: CGColor(gray: 0, alpha: 0.26),
+        isDark: false
     )
 
     public static let darkFallback = TextColorMap(
         primary: CGColor(gray: 1, alpha: 0.9),
         secondary: CGColor(gray: 1, alpha: 0.55),
-        tertiary: CGColor(gray: 1, alpha: 0.3)
+        tertiary: CGColor(gray: 1, alpha: 0.3),
+        isDark: true
     )
 }

@@ -240,7 +240,11 @@ extension PreparedText {
             let piece = range.clamped(
                 to: (run.range.lowerBound - pStart)..<(run.range.upperBound - pStart))
             if piece.isEmpty { continue }
-            if table.hasASCIILigatures || run.tabInterval != interval { return nil }
+            if table.hasASCIILigatures || run.tabInterval != interval || run.style.tracking != 0
+                || run.style.baselineOffset != 0
+            {
+                return nil
+            }
             metrics.formMax(table.baseMetrics)
             for i in piece.clamped(to: range.lowerBound..<end) {
                 let c = Int(units[i])

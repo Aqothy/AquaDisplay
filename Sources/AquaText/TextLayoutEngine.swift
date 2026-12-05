@@ -7,17 +7,23 @@ public struct TextLayoutOptions: Equatable, Sendable {
     public var wraps: Bool
     public var fixedLineHeight: CGFloat?
     public var alignsRTLToWidth: Bool
+    public var maximumNumberOfLines: Int
+    public var truncationToken: String
 
     public init(
         lineSpacing: CGFloat = 0,
         wraps: Bool = true,
         fixedLineHeight: CGFloat? = nil,
-        alignsRTLToWidth: Bool = true
+        alignsRTLToWidth: Bool = true,
+        maximumNumberOfLines: Int = 0,
+        truncationToken: String = "\u{2026}"
     ) {
         self.lineSpacing = lineSpacing
         self.wraps = wraps
         self.fixedLineHeight = fixedLineHeight
         self.alignsRTLToWidth = alignsRTLToWidth
+        self.maximumNumberOfLines = max(0, maximumNumberOfLines)
+        self.truncationToken = truncationToken
     }
 }
 
@@ -135,10 +141,186 @@ public enum TextLayoutEngine {
         return false
     }
 
+    static func hasFiniteWidth(_ width: CGFloat) -> Bool {
+        width.isFinite && width < 1e9
+    }
+
     public static func lineOriginX(
-        indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool
+        indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool,
+        alignment: TextAlignment = .natural
     ) -> CGFloat {
-        isRTL && availableWidth.isFinite ? max(indent, availableWidth - lineWidth) : indent
+        let finiteWidth = hasFiniteWidth(availableWidth)
+        switch alignment {
+        case .natural, .justified:
+            return isRTL && finiteWidth ? max(indent, availableWidth - lineWidth) : indent
+        case .leading:
+            return indent
+        case .center:
+            guard finiteWidth else { return indent }
+            return indent + max(0, (availableWidth - indent - lineWidth) / 2)
+        case .trailing:
+            guard finiteWidth else { return indent }
+            return max(indent, availableWidth - lineWidth)
+        }
+    }
+
+    static func shapedCTLine(
+        for prepared: PreparedText,
+        line: TextLine,
+        layoutWidth: CGFloat,
+        colors: (any TextColorResolving)?,
+        includeStyleIndex: Bool
+    ) -> CTLine {
+        let baseDir: CTWritingDirection? =
+            if prepared.paragraphs.indices.contains(line.paragraphIndex),
+                prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
+            {
+                line.bidiIsRTL ? .rightToLeft : .leftToRight
+            } else {
+                nil
+            }
+        if line.isTruncated {
+            let lineAvailW = lineAvailableWidth(
+                for: line, in: prepared, layoutWidth: layoutWidth)
+            return truncatedCTLine(
+                for: prepared, range: line.range, availableWidth: lineAvailW,
+                baseWritingDirection: baseDir, colors: colors,
+                includeStyleIndex: includeStyleIndex)
+        }
+        let attr = StyledText.attributedSlice(
+            of: prepared.text as NSString, range: line.range, runs: prepared.runs, colors: colors,
+            includeStyleIndex: includeStyleIndex, baseWritingDirection: baseDir)
+        let ctLine = CTLineCreateWithAttributedString(attr)
+        if line.isJustified, line.width > 0 {
+            return CTLineCreateJustifiedLine(ctLine, 1.0, Double(line.width)) ?? ctLine
+        }
+        return ctLine
+    }
+
+    static func lineAvailableWidth(
+        for line: TextLine, in prepared: PreparedText, layoutWidth: CGFloat
+    ) -> CGFloat {
+        guard hasFiniteWidth(layoutWidth) else { return layoutWidth }
+        let para = prepared.paragraphs[line.paragraphIndex]
+        let indent = line.isParagraphStart ? para.styled.firstLineIndent : para.styled.headIndent
+        return max(1, layoutWidth - indent)
+    }
+
+    private static let clearColor = CGColor(gray: 0, alpha: 0)
+
+    static func truncatedCTLine(
+        for prepared: PreparedText,
+        range: Range<Int>,
+        availableWidth: CGFloat,
+        baseWritingDirection: CTWritingDirection?,
+        colors: (any TextColorResolving)?,
+        includeStyleIndex: Bool
+    ) -> CTLine {
+        let ns = prepared.text as NSString
+        let runs = prepared.runs
+        let tokenString = prepared.options.truncationToken
+
+        func makeToken(samplingAt offset: Int) -> (NSAttributedString, CTLine)? {
+            guard !tokenString.isEmpty, let sampleRun = run(at: offset, in: runs) else {
+                return nil
+            }
+            let attr = makeTokenAttributedString(
+                tokenString, run: sampleRun, colors: colors,
+                baseWritingDirection: baseWritingDirection)
+            return (attr, CTLineCreateWithAttributedString(attr))
+        }
+
+        let baseAttr = StyledText.attributedSlice(
+            of: ns, range: range, runs: runs, colors: colors,
+            includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection)
+        let baseLine = CTLineCreateWithAttributedString(baseAttr)
+
+        let finiteLimit = hasFiniteWidth(availableWidth)
+        if finiteLimit, LineFitter.visibleWidth(of: baseLine) > Double(availableWidth) {
+            let cut = CTLineGetStringIndexForPosition(
+                baseLine, CGPoint(x: max(0, availableWidth), y: 0))
+            let localSample =
+                cut > 0 && cut != kCFNotFound
+                ? min(cut - 1, max(0, range.count - 1))
+                : 0
+            let tokenLine = makeToken(samplingAt: range.lowerBound + localSample)?.1
+            return CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
+                ?? tokenLine ?? baseLine
+        }
+
+        // Hard-break truncation: the line fits on its own, so trim trailing spaces and append the token.
+        var trimmedEnd = range.upperBound
+        while trimmedEnd > range.lowerBound {
+            let u = ns.character(at: trimmedEnd - 1)
+            if u == 0x20 || u == 0x09 {
+                trimmedEnd -= 1
+            } else {
+                break
+            }
+        }
+        let sampleOffset = trimmedEnd > range.lowerBound ? trimmedEnd - 1 : range.lowerBound
+        guard let (tokenAttr, tokenLine) = makeToken(samplingAt: sampleOffset) else {
+            return baseLine
+        }
+        let trimmedRange = range.lowerBound..<trimmedEnd
+        let combined = NSMutableAttributedString(
+            attributedString: trimmedRange == range
+                ? baseAttr
+                : StyledText.attributedSlice(
+                    of: ns, range: trimmedRange, runs: runs, colors: colors,
+                    includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection))
+        combined.append(tokenAttr)
+        let combinedLine = CTLineCreateWithAttributedString(combined)
+        if finiteLimit, LineFitter.visibleWidth(of: combinedLine) > Double(availableWidth) {
+            return CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
+                ?? tokenLine
+        }
+        return combinedLine
+    }
+
+    private static func run(at offset: Int, in runs: [StyledRun]) -> StyledRun? {
+        guard !runs.isEmpty else { return nil }
+        var low = 0
+        var high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            if runs[mid].range.upperBound <= offset { low = mid + 1 } else { high = mid }
+        }
+        return low < runs.count ? runs[low] : runs.last
+    }
+
+    private static func makeTokenAttributedString(
+        _ token: String,
+        run: StyledRun,
+        colors: (any TextColorResolving)?,
+        baseWritingDirection: CTWritingDirection?
+    ) -> NSAttributedString {
+        guard let attributed = CFAttributedStringCreateMutable(nil, token.utf16.count) else {
+            return NSAttributedString(string: token)
+        }
+        let cfToken = token as CFString
+        let cfRange = CFRange(location: 0, length: CFStringGetLength(cfToken))
+        CFAttributedStringBeginEditing(attributed)
+        CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfToken)
+        CFAttributedStringSetAttribute(attributed, cfRange, kCTFontAttributeName, run.font.font)
+        if let colors {
+            let cgColor = colors.resolve(run.style.color) ?? clearColor
+            CFAttributedStringSetAttribute(
+                attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
+        }
+        if run.style.baselineOffset != 0 {
+            CFAttributedStringSetAttribute(
+                attributed, cfRange, kCTBaselineOffsetAttributeName,
+                NSNumber(value: Double(run.style.baselineOffset)))
+        }
+        if let pStyle = StyledText.paragraphStyle(
+            tabInterval: 0, baseWritingDirection: baseWritingDirection)
+        {
+            CFAttributedStringSetAttribute(
+                attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
+        }
+        CFAttributedStringEndEditing(attributed)
+        return attributed as NSAttributedString
     }
 
     public static func needsCoreTextCarets(_ run: CTRun) -> Bool {
@@ -159,14 +341,15 @@ public enum TextLayoutEngine {
         CTLineEnumerateCaretOffsets(line) { offset, index, leadingEdge, _ in
             let position: Int
             if leadingEdge {
-                if let string, !startsCluster(string, at: index) { return }
                 position = index - start
+                guard offsets.indices.contains(position) else { return }
+                if let string, index < string.length, !startsCluster(string, at: index) { return }
             } else {
                 let next = index + 1
-                if let string, next < string.length, !startsCluster(string, at: next) { return }
                 position = next - start
+                guard offsets.indices.contains(position) else { return }
+                if let string, next < string.length, !startsCluster(string, at: next) { return }
             }
-            guard offsets.indices.contains(position) else { return }
             if leadingEdge || offsets[position].isNaN {
                 offsets[position] = indent + CGFloat(offset)
             }

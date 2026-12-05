@@ -21,7 +21,7 @@ public struct StyledRun: Equatable, Sendable {
     }
 }
 
-public struct StyledText: Sendable {
+public struct StyledText: Equatable, Sendable {
     public static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
     public var text = ""
@@ -30,6 +30,11 @@ public struct StyledText: Sendable {
     public var paragraphs: [StyledParagraph] = []
     public private(set) var links: [URL] = []
     private var linkIndices: [URL: Int] = [:]
+
+    public static func == (lhs: StyledText, rhs: StyledText) -> Bool {
+        lhs.text == rhs.text && lhs.runs == rhs.runs && lhs.paragraphs == rhs.paragraphs
+            && lhs.links == rhs.links
+    }
 
     public init(existingLinks: [URL] = []) {
         guard !existingLinks.isEmpty else { return }
@@ -40,8 +45,16 @@ public struct StyledText: Sendable {
         }
     }
 
-    public init(_ string: String, font: TextFont, style: TextRunStyle = TextRunStyle()) {
+    public init(
+        _ string: String,
+        font: TextFont,
+        style: TextRunStyle = TextRunStyle(),
+        alignment: TextAlignment = .natural
+    ) {
         guard !string.isEmpty else { return }
+        if alignment != .natural {
+            paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
+        }
         append(string, font: font, style: style)
     }
 
@@ -132,11 +145,15 @@ public struct StyledText: Sendable {
                 let runFont = run.font.font
                 let runColor = colors != nil ? run.style.color : .primary
                 let runTab = run.tabInterval
+                let runTracking = run.style.tracking
+                let runBaselineOffset = run.style.baselineOffset
                 while idx < runs.count, runs[idx].range.lowerBound == segHi,
                     runs[idx].range.lowerBound < range.upperBound
                 {
                     let next = runs[idx]
                     guard next.tabInterval == runTab,
+                        next.style.tracking == runTracking,
+                        next.style.baselineOffset == runBaselineOffset,
                         colors == nil || next.style.color == runColor,
                         next.font.font === runFont || CFEqual(next.font.font, runFont)
                     else { break }
@@ -151,6 +168,16 @@ public struct StyledText: Sendable {
                 let cgColor = colors.resolve(run.style.color) ?? Self.clearColor
                 CFAttributedStringSetAttribute(
                     attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
+            }
+            if run.style.tracking != 0 {
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, kCTTrackingAttributeName,
+                    NSNumber(value: Double(run.style.tracking)))
+            }
+            if run.style.baselineOffset != 0 {
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, kCTBaselineOffsetAttributeName,
+                    NSNumber(value: Double(run.style.baselineOffset)))
             }
             if includeStyleIndex {
                 CFAttributedStringSetAttribute(
@@ -172,7 +199,7 @@ public struct StyledText: Sendable {
     private nonisolated(unsafe) static let rtlParagraphStyle: CTParagraphStyle = makeParagraphStyle(
         tabInterval: 0, baseWritingDirection: .rightToLeft)
 
-    private static func paragraphStyle(
+    static func paragraphStyle(
         tabInterval: CGFloat, baseWritingDirection: CTWritingDirection?
     ) -> CTParagraphStyle? {
         if tabInterval <= 0 {

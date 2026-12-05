@@ -149,7 +149,16 @@ extension SelectablePreparedItem {
             for rect in segment.layout.selectionRects(
                 for: (from - segment.start)..<(to - segment.start))
             {
-                rects.append(rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y))
+                let shifted = rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
+                guard shifted.minY < size.height else { continue }
+                if shifted.maxY > size.height {
+                    rects.append(
+                        CGRect(
+                            x: shifted.minX, y: shifted.minY, width: shifted.width,
+                            height: size.height - shifted.minY))
+                } else {
+                    rects.append(shifted)
+                }
             }
         }
         return rects

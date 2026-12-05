@@ -66,7 +66,7 @@ public enum TextRenderer {
             }
 
             if let paraModel, !paraModel.hasBiDiUnits, !line.hasInlineDecorations, !line.bidiIsRTL,
-                !line.hasTabs,
+                !line.hasTabs, !line.isTruncated, !line.isJustified,
                 !line.range.isEmpty, line.range.count <= 1_024,
                 drawFastASCIIProseLine(
                     ns: ns, line: line, runs: runs, colors: colors, tableFor: tableFor,
@@ -75,16 +75,9 @@ public enum TextRenderer {
                 continue
             }
 
-            let baseDir: CTWritingDirection? =
-                if let paraModel, paraModel.hasBiDiUnits {
-                    line.bidiIsRTL ? .rightToLeft : .leftToRight
-                } else {
-                    nil
-                }
-            let attr = StyledText.attributedSlice(
-                of: ns, range: line.range, runs: runs, colors: colors,
-                includeStyleIndex: line.hasInlineDecorations, baseWritingDirection: baseDir)
-            let ctLine = CTLineCreateWithAttributedString(attr)
+            let ctLine = TextLayoutEngine.shapedCTLine(
+                for: prepared, line: line, layoutWidth: layout.availableWidth,
+                colors: colors, includeStyleIndex: line.hasInlineDecorations)
 
             var inlineDecorations: [TextDecoration] = []
             if line.hasInlineDecorations {
@@ -173,7 +166,8 @@ public enum TextRenderer {
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
             let tbl = tableFor(run.font.font)
-            guard !tbl.hasASCIILigatures else { return false }
+            guard !tbl.hasASCIILigatures, run.style.tracking == 0, run.style.baselineOffset == 0
+            else { return false }
             let color = colors.resolve(run.style.color)
             for i in s..<e {
                 let u = units[i]
@@ -249,6 +243,7 @@ public enum TextRenderer {
             var firstPos = CGPoint.zero
             CTRunGetPositions(run, CFRange(location: 0, length: 1), &firstPos)
             let start = lineX + firstPos.x
+            let runBaseline = baseline - firstPos.y
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
             let runWidth = CGFloat(
@@ -262,7 +257,7 @@ public enum TextRenderer {
                     TextDecoration(
                         kind: .background(cornerRadius: style.backgroundCornerRadius),
                         rect: CGRect(
-                            x: start - h, y: baseline - ascent - v, width: runWidth + h * 2,
+                            x: start - h, y: runBaseline - ascent - v, width: runWidth + h * 2,
                             height: ascent + descent + v * 2),
                         color: bgColor))
             }
@@ -271,7 +266,7 @@ public enum TextRenderer {
                     TextDecoration(
                         kind: .underline,
                         rect: CGRect(
-                            x: start, y: baseline - CTFontGetUnderlinePosition(ctFont),
+                            x: start, y: runBaseline - CTFontGetUnderlinePosition(ctFont),
                             width: runWidth,
                             height: thickness),
                         color: style.color))
@@ -281,7 +276,7 @@ public enum TextRenderer {
                     TextDecoration(
                         kind: .strikethrough,
                         rect: CGRect(
-                            x: start, y: baseline - CTFontGetXHeight(ctFont) / 2 - thickness / 2,
+                            x: start, y: runBaseline - CTFontGetXHeight(ctFont) / 2 - thickness / 2,
                             width: runWidth,
                             height: thickness),
                         color: style.color))
