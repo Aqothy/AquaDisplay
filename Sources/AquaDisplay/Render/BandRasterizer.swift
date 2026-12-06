@@ -39,11 +39,6 @@ public enum DisplayRasterizer {
 struct BandBitmap: @unchecked Sendable {
     let surface: IOSurface
     let colorSpaceName: String?
-
-    init(surface: IOSurface, colorSpaceName: String? = nil) {
-        self.surface = surface
-        self.colorSpaceName = colorSpaceName
-    }
 }
 
 struct BandRaster: Sendable {

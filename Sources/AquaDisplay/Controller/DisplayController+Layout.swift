@@ -240,7 +240,10 @@ extension DisplayController {
         if moved > viewport.visibleHeight / 4 { scheduleWork() }
     }
 
-    func widthDidChange(_ newViewportWidth: CGFloat) {
+    /// Applies a new viewport width, re-preparing visible items when the item constraint changes.
+    ///
+    /// ``viewportDidChange()`` calls this for attached hosts. Call it directly only without a host.
+    public func setViewportWidth(_ newViewportWidth: CGFloat) {
         let clamped = max(0, newViewportWidth)
         guard clamped != viewportWidth else { return }
         let oldWidth = viewportWidth

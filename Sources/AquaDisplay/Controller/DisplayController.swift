@@ -174,10 +174,6 @@ public final class DisplayController {
         layout.frame(forItemAt: index)
     }
 
-    public func setViewportWidth(_ width: CGFloat) {
-        widthDidChange(width)
-    }
-
     /// Swaps the active ``DisplayLayout`` at runtime (for example switching between ``ListLayout``
     /// and ``WaterfallLayout``) while preserving cached prepared items whose constraint still matches.
     public func setLayout(_ newLayout: any DisplayLayout) {
@@ -340,7 +336,7 @@ public final class DisplayController {
                     .textOffset(closestTo: CGPoint(x: 0, y: localY))
                 resizeAnchor = (id, charOff, frame.height > 0 ? min(1, localY / frame.height) : 0)
             }
-            if widthChanged { widthDidChange(viewport.size.width) }
+            if widthChanged { setViewportWidth(viewport.size.width) }
             if endJump != nil {
                 stepEndJump()
             } else if isAwaitingInitialAlignment {
@@ -389,7 +385,7 @@ public final class DisplayController {
         lastViewport = viewport
         let wasAwaiting = isAwaitingInitialAlignment
         if viewportWidth != viewport.size.width {
-            widthDidChange(viewport.size.width)
+            setViewportWidth(viewport.size.width)
         }
         if !isAwaitingInitialAlignment {
             if !wasAwaiting {

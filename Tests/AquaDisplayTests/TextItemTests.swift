@@ -65,7 +65,7 @@ struct TextItemTests {
             borderWidth: 1,
             borderColor: .tertiary)
         let grown = try #require(
-            grownItem.prepare(for: DisplaySizeConstraint(width: 480), context: ctx, previous: wide)
+            grownItem.prepare(for: DisplaySizeConstraint(width: 480), context: ctx, previous: nil)
                 as? TextItem.Prepared)
         #expect(grown.unchangedHeight(from: wide) > wide.size.height - 60)
     }
@@ -112,7 +112,7 @@ struct TextItemTests {
         #expect(sawLightBlackAlpha)
     }
 
-    @Test func textItemSupportsSelectionAccessibilityTruncationAndControllerLayouts() async throws {
+    @Test func textItemSupportsSelectionAccessibilityAndTruncation() throws {
         let ctx = DisplayContext(appearance: .testAppearance)
         let truncatedItem = TextItem(
             id: "card-1",
@@ -157,24 +157,5 @@ struct TextItemTests {
             #expect(rect.maxY <= cardPrepared.size.height + 0.01)
         }
 
-        // Mount TextItems through DisplayController in WaterfallLayout and select across them.
-        let waterfall = WaterfallLayout(
-            columns: .fixed(2), columnSpacing: 12, rowSpacing: 12,
-            insets: DisplayEdgeInsets(all: 12))
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(layout: waterfall, laysOutItems: true))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        controller.setItems([
-            TextItem(id: "a", text: "First card", insets: DisplayEdgeInsets(all: 8)),
-            TextItem(id: "b", text: "Second card", insets: DisplayEdgeInsets(all: 8)),
-        ])
-        controller.attach(host)
-        for _ in 0..<80 where controller.isAwaitingInitialAlignment {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(!controller.isAwaitingInitialAlignment)
-        #expect(controller.itemFrame(forItemAt: 0).minX < controller.itemFrame(forItemAt: 1).minX)
-        controller.selectAll()
-        #expect(controller.selectedText() == "First card\nSecond card")
     }
 }

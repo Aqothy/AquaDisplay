@@ -291,7 +291,7 @@
 
         public func setNeedsSelectionDisplay() {
             lastNotifiedSelectionRects = currentSelectionRects()
-            selectionDidChange()
+            if !contentView.isApplyingSystemSelection { contentView.selectionGeometryDidChange() }
         }
 
         public func selectedTextWillChange() {
@@ -503,11 +503,6 @@
             } else if controller.selection != nil {
                 controller.setSelection(nil)
             }
-        }
-
-        func selectionDidChange() {
-            guard !contentView.isApplyingSystemSelection else { return }
-            contentView.selectionGeometryDidChange()
         }
     }
 #endif

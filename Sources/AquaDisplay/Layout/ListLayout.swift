@@ -222,10 +222,6 @@ public struct ListLayout: DisplayLayout, Sendable {
 
     /// Returns the top y-offset of the item at `index` in O(log n) time.
     public func offset(at index: Int) -> CGFloat { prefix(index, in: tree) }
-    /// Returns `(minY, height)` for the item at `index` in O(log n) time.
-    public func span(at index: Int) -> (minY: CGFloat, height: CGFloat) {
-        (prefix(index, in: tree), heights[index])
-    }
 
     /// Returns the item index covering vertical offset `y` (clamped to the last item if past the
     /// end), or `nil` when empty.

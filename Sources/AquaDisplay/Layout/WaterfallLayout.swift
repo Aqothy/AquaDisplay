@@ -175,9 +175,12 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
 
     public func indices(overlapping rect: CGRect) -> [Int] {
         guard !frames.isEmpty, !rect.isNull, !rect.isEmpty else { return [] }
-        let lower = firstIndexWithMaxBottomGreater(than: rect.minY)
+        // Read bounds once: `CGRect.minY`/`maxY` call into CoreGraphics on every search probe.
+        let minY = rect.minY
+        let lower = firstIndex { prefixMaxBottom[$0] > minY }
         guard lower < frames.count else { return [] }
-        let upper = firstIndexWithMinYGreaterOrEqual(to: rect.maxY)
+        let maxY = rect.maxY
+        let upper = firstIndex { frames[$0].minY >= maxY }
         guard lower < upper else { return [] }
         var result: [Int] = []
         result.reserveCapacity(min(64, upper - lower))
@@ -189,9 +192,9 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
 
     public func index(at point: CGPoint) -> Int? {
         guard !frames.isEmpty, point.y >= 0, point.y < contentSize.height else { return nil }
-        let lower = firstIndexWithMaxBottomGreater(than: point.y)
+        let lower = firstIndex { prefixMaxBottom[$0] > point.y }
         guard lower < frames.count else { return nil }
-        let upper = firstIndexWithMinYGreater(than: point.y)
+        let upper = firstIndex { frames[$0].minY > point.y }
         guard lower < upper else { return nil }
         for i in lower..<upper where frames[i].contains(point) {
             return i
@@ -205,7 +208,7 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
         // Within each column, cards are disjoint and ordered by Y, so the global closest card is
         // either the last card with minY < point.y or the first card with minY >= point.y in some
         // column.
-        let upper = firstIndexWithMinYGreaterOrEqual(to: point.y)
+        let upper = firstIndex { frames[$0].minY >= point.y }
         let colCount = max(1, columnCount)
         let stride = columnWidth + columnSpacing
         var bestIdx = 0
@@ -224,31 +227,22 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
             return min(colCount - 1, max(0, raw))
         }
 
-        var seen = [Bool](repeating: false, count: colCount)
-        var remaining = colCount
-        var i = upper - 1
-        while i >= 0, remaining > 0 {
-            let c = column(of: i)
-            if !seen[c] {
-                seen[c] = true
-                remaining -= 1
-                consider(i)
+        func considerNearestPerColumn(from start: Int, step: Int) {
+            var seen = [Bool](repeating: false, count: colCount)
+            var remaining = colCount
+            var i = start
+            while i >= 0, i < frames.count, remaining > 0 {
+                let c = column(of: i)
+                if !seen[c] {
+                    seen[c] = true
+                    remaining -= 1
+                    consider(i)
+                }
+                i += step
             }
-            i -= 1
         }
-
-        seen = [Bool](repeating: false, count: colCount)
-        remaining = colCount
-        i = upper
-        while i < frames.count, remaining > 0 {
-            let c = column(of: i)
-            if !seen[c] {
-                seen[c] = true
-                remaining -= 1
-                consider(i)
-            }
-            i += 1
-        }
+        considerNearestPerColumn(from: upper - 1, step: -1)
+        considerNearestPerColumn(from: upper, step: 1)
         return bestIdx
     }
 
@@ -257,7 +251,7 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
     ) -> ReadingPlace? {
         guard !frames.isEmpty else { return nil }
         let clampedTop = max(0, top)
-        let lower = firstIndexWithMaxBottomGreater(than: clampedTop)
+        let lower = firstIndex { prefixMaxBottom[$0] > clampedTop }
         let idx = min(lower, frames.count - 1)
         let itemTop = frames[idx].minY
         let group = groups[idx]
@@ -298,40 +292,13 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
         return nil
     }
 
-    private func firstIndexWithMaxBottomGreater(than y: CGFloat) -> Int {
-        var lo = 0
-        var hi = prefixMaxBottom.count
-        while lo < hi {
-            let mid = (lo + hi) >> 1
-            if prefixMaxBottom[mid] > y {
-                hi = mid
-            } else {
-                lo = mid + 1
-            }
-        }
-        return lo
-    }
-
-    private func firstIndexWithMinYGreater(than y: CGFloat) -> Int {
+    /// Binary-searches `frames.indices` for the first index where monotonic `isPast` holds.
+    private func firstIndex(where isPast: (Int) -> Bool) -> Int {
         var lo = 0
         var hi = frames.count
         while lo < hi {
             let mid = (lo + hi) >> 1
-            if frames[mid].minY > y {
-                hi = mid
-            } else {
-                lo = mid + 1
-            }
-        }
-        return lo
-    }
-
-    private func firstIndexWithMinYGreaterOrEqual(to y: CGFloat) -> Int {
-        var lo = 0
-        var hi = frames.count
-        while lo < hi {
-            let mid = (lo + hi) >> 1
-            if frames[mid].minY >= y {
+            if isPast(mid) {
                 hi = mid
             } else {
                 lo = mid + 1

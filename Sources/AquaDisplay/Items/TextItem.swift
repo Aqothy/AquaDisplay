@@ -128,19 +128,10 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         previous: (any DisplayPreparedItem)?
     ) -> any DisplayPreparedItem {
         let textWidth = max(1, constraint.width - insets.leading - insets.trailing)
-        let layout: TextLayout
-        if content.length == 0 {
-            layout = .empty
-        } else if let old = previous as? Prepared,
-            old.content == content,
-            old.layout.prepared.options == options
-        {
-            layout = old.layout.resized(toWidth: textWidth)
-        } else {
-            layout = TextLayoutEngine.layout(
-                content, width: textWidth, options: options,
-                previous: (previous as? Prepared)?.layout.prepared)
-        }
+        // `previous` always has this item's content version, so only the width can differ.
+        let layout =
+            (previous as? Prepared)?.layout.resized(toWidth: textWidth)
+            ?? TextLayoutEngine.layout(content, width: textWidth, options: options)
 
         let origin = CGPoint(x: insets.leading, y: insets.top)
         let rawHeight = max(1, ceil(insets.top + layout.size.height + insets.bottom))
@@ -159,7 +150,6 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             }
 
         return Prepared(
-            content: content,
             layout: layout,
             origin: origin,
             size: size,
@@ -168,7 +158,6 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     }
 
     struct Prepared: SelectablePreparedItem {
-        let content: StyledText
         let layout: TextLayout
         let origin: CGPoint
         let size: CGSize

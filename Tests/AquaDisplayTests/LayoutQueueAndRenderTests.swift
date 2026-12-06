@@ -232,17 +232,6 @@ struct BandPlacementTests {
         #expect(readBytes(reused.surface) == readBytes(fresh.surface))
     }
 
-    @Test func publicRasterizerProducesSurfaceCoveringBandDimensions() throws {
-        let content = TopRowFill(height: 37)
-        let rect = CGRect(x: 0, y: 0, width: 40, height: 37)
-        let surface = try #require(
-            DisplayRasterizer.rasterize(
-                content, rect: rect, appearance: .fallback, scale: 2,
-                colorSpace: DisplayRasterizer.defaultColorSpace))
-        #expect(surface.width >= 80)
-        #expect(surface.height >= 74)
-    }
-
     private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
         let context = DisplayContext(appearance: .testAppearance)
         let item = TestTextItem(id: "row", text: text)

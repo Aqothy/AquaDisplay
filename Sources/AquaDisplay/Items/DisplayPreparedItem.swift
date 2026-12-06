@@ -112,7 +112,6 @@ public protocol SelectablePreparedItem: DisplayPreparedItem {
 extension SelectablePreparedItem {
     public var selectableString: String {
         let segments = textSegments
-        if segments.isEmpty { return "" }
         if segments.count == 1 { return segments[0].layout.string }
         return segments.map(\.layout.string).joined()
     }

@@ -199,12 +199,7 @@ final class DisplayItemLayer: CALayer {
     }
 
     @MainActor
-    func drawBands(in rect: CGRect, visible: CGRect) {
-        drawBands(in: rect, visible: visible, frameDraws: nil)
-    }
-
-    @MainActor
-    func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws?) {
+    func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
         guard let appearance, colCount > 0, rowCount > 0, !rect.isNull, !rect.isEmpty else {
             return
         }

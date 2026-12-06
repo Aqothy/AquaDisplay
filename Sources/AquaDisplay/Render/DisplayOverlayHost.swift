@@ -38,11 +38,7 @@ final class DisplayOverlayHost {
     }
 
     func reload() {
-        guard let provider else {
-            tearDownAll(using: nil)
-            drainPool()
-            return
-        }
+        guard let provider else { return }
         for entries in mounted.values {
             for entry in entries {
                 provider.configureOverlayView(entry.view, for: entry.slot)
@@ -51,10 +47,7 @@ final class DisplayOverlayHost {
     }
 
     func show(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-        guard let provider else {
-            remove(itemID: itemID)
-            return
-        }
+        guard let provider else { return }
         var existing = mounted[itemID] ?? []
         var matched: [DisplayPlatformView?] = Array(repeating: nil, count: slots.count)
         for (index, slot) in slots.enumerated() {
@@ -65,7 +58,7 @@ final class DisplayOverlayHost {
             }
         }
         for unused in existing {
-            recycle(unused.view, reuseIdentifier: unused.slot.reuseIdentifier, provider: provider)
+            recycle(unused.view, reuseIdentifier: unused.slot.reuseIdentifier)
         }
         var next: [MountedOverlay] = []
         next.reserveCapacity(slots.count)
@@ -98,7 +91,7 @@ final class DisplayOverlayHost {
 
     func remove(itemID: String) {
         for entry in mounted.removeValue(forKey: itemID) ?? [] {
-            recycle(entry.view, reuseIdentifier: entry.slot.reuseIdentifier, provider: provider)
+            recycle(entry.view, reuseIdentifier: entry.slot.reuseIdentifier)
         }
     }
 
@@ -119,10 +112,7 @@ final class DisplayOverlayHost {
     }
 
     // Keep pooled controls attached and hidden so scroll recycling does not trigger SwiftUI host re-layout.
-    private func recycle(
-        _ view: DisplayPlatformView, reuseIdentifier: String,
-        provider: (any DisplayOverlayProvider)?
-    ) {
+    private func recycle(_ view: DisplayPlatformView, reuseIdentifier: String) {
         provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
         view.isHidden = true
         var bucket = pool[reuseIdentifier] ?? []

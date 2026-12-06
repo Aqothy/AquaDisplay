@@ -7,17 +7,7 @@ actor LayoutQueue {
         let item: any DisplayItem
         let key: LayoutKey
         let context: DisplayContext
-        let previous: (any DisplayPreparedItem)?
-
-        init(
-            item: any DisplayItem, key: LayoutKey, context: DisplayContext,
-            previous: (any DisplayPreparedItem)? = nil
-        ) {
-            self.item = item
-            self.key = key
-            self.context = context
-            self.previous = previous
-        }
+        var previous: (any DisplayPreparedItem)?
 
         func prepare() -> PreparedEntry {
             PreparedEntry(
@@ -48,12 +38,6 @@ actor LayoutQueue {
         let id: String
         let work: Work
         let priority: Int
-
-        init(id: String, work: Work, priority: Int) {
-            self.id = id
-            self.work = work
-            self.priority = priority
-        }
     }
 
     private enum WorkKey: Equatable {
