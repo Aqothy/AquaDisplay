@@ -166,7 +166,18 @@ extension DisplayController {
         var seenGroups: Set<String> = []
         var selGroups: [String] = []
         var seenSelGroups: Set<String> = []
-        for i in ends.start.index...ends.end.index where selectedRange(inItemAt: i) != nil {
+        let first = ends.start.index
+        let last = ends.end.index
+        for i in first...last where itemIndex.isSelectable(at: i) {
+            if i == first || i == last {
+                let from = i == first ? ends.start.offset : 0
+                guard let to = i == last ? ends.end.offset : selectableLength(ofItemAt: i),
+                    from < to
+                else { continue }
+            } else if !itemIndex.hasSelectableText(at: i), (selectableLength(ofItemAt: i) ?? 0) <= 0
+            {
+                continue
+            }
             let item = items[i]
             itemIDs.append(item.id)
             if seenGroups.insert(item.groupID).inserted { groupIDs.append(item.groupID) }

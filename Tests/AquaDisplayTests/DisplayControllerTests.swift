@@ -869,5 +869,22 @@ struct DisplayControllerTests {
         wf.setViewportWidth(400)
         wf.replaceSizes(in: 0..<0, with: [])
         #expect(wf.contentSize.height == 20)
+
+        // 5. selectionContext skips empty/non-selectable items and respects partial endpoint offsets.
+        let selCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        selCtrl.setItems([
+            TestTextItem(id: "s0", text: "alpha", groupID: "g0"),
+            TestTextItem(id: "s1", text: "", groupID: "g1"),
+            TestTextItem(id: "s2", text: "skip", groupID: "g2", isSelectable: false),
+            TestTextItem(id: "s3", text: "beta", groupID: "g3"),
+            TestTextItem(id: "s4", text: "gamma", groupID: "g4"),
+        ])
+        selCtrl.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "s0", offset: 5),
+                focus: TextPosition(itemID: "s4", offset: 0)))
+        let ctx = try #require(selCtrl.selectionContext())
+        #expect(ctx.itemIDs == ["s3"])
+        #expect(ctx.groupIDs == ["g3"])
     }
 }
