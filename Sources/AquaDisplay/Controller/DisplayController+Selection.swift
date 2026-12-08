@@ -66,7 +66,7 @@ extension DisplayController {
         let frame = layout.frame(forItemAt: index)
         var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
         if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
-            local.y >= region.frame.minY
+            local.y >= region.frame.minY, local.y <= region.frame.maxY
         {
             if strict, local.x < region.frame.minX || local.x > region.frame.maxX { return nil }
             local.x += scrollX(items[index].id)
@@ -184,7 +184,8 @@ extension DisplayController {
     /// ``SelectableDisplayItem/copyBreak``, as Chrome copies blocks. An unexpanded placeholder
     /// copies as the items it expands into.
     public func selectedText() -> String {
-        guard let sel = selection, let anchorFirst = isBefore(sel.anchor, sel.focus) else {
+        guard let sel = selection, !sel.isEmpty, let anchorFirst = isBefore(sel.anchor, sel.focus)
+        else {
             return ""
         }
         let (start, end) = anchorFirst ? (sel.anchor, sel.focus) : (sel.focus, sel.anchor)
@@ -608,7 +609,8 @@ extension DisplayController {
                 let len = selectableLength(ofItemAt: i)
             else { continue }
             let (from, to) = (
-                i == first ? min(start.offset, len) : 0, i == last ? min(end.offset, len) : len
+                i == first ? min(max(0, start.offset), len) : 0,
+                i == last ? min(max(0, end.offset), len) : len
             )
             guard from < to else { continue }
             let frame = layout.frame(forItemAt: i)
@@ -813,7 +815,7 @@ extension DisplayController {
         else { return nil }
         let ns = text as NSString
         var r = ns.paragraphRange(
-            for: NSRange(location: min(position.offset, ns.length), length: 0))
+            for: NSRange(location: min(max(0, position.offset), ns.length), length: 0))
         while r.length > 0, ns.character(at: NSMaxRange(r) - 1) == 0x0A { r.length -= 1 }
         return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: r.location),
@@ -827,7 +829,7 @@ extension DisplayController {
         else { return nil }
         let ns = text as NSString
         guard ns.length > 0 else { return DisplaySelection(caret: position) }
-        let r = range(ns, min(position.offset, ns.length - 1))
+        let r = range(ns, min(max(0, position.offset), ns.length - 1))
         return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: r.location),
             focus: .init(itemID: position.itemID, offset: NSMaxRange(r)))

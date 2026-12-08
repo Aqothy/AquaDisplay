@@ -799,4 +799,75 @@ struct DisplayControllerTests {
         }
         #expect(firstDroppedOnMain.onMain.withLock { $0 } == false)
     }
+
+    @Test func detachReattachBackfillBudgetTrimZeroByteEvictionResizeTopAndBoundaries() async throws {
+        // 1. Repeated detach/reattach before initial reveal must not wedge backfill generations.
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
+        let placeholders: [any DisplayItem] = (0..<5).map { TestTextItem(id: "v\($0)", text: "v\($0)") }
+            + (0..<12).map { i in
+                LazyPlaceholderItem(
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "src",
+                    expandedParts: ["expanded \(i)"], estimated: 120)
+            }
+        controller.setItems(placeholders)
+        controller.attach(host)
+        controller.detach(host)
+        controller.attach(host)
+        controller.detach(host)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while controller.items.contains(where: { $0 is LazyPlaceholderItem }),
+            ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+
+        // 2. Detach evicts offscreen entries even when retainedBytes == 0.
+        let zeroCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        let zeroHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 200)))
+        zeroCtrl.attach(zeroHost)
+        let zeroItems: [any DisplayItem] = (0..<200).map { TestTextItem(id: "z\($0)", text: "z\($0)") }
+        var zeroPrep: [String: any DisplayPreparedItem] = [:]
+        for item in zeroItems { zeroPrep[item.id] = EmptyPreparedItem(width: 400, height: 40) }
+        zeroCtrl.replaceItems(0..<0, with: zeroItems, prepared: zeroPrep)
+        #expect(zeroCtrl.preparedCount == 200)
+        zeroCtrl.detach(zeroHost)
+        #expect(zeroCtrl.preparedCount < 40)
+
+        // 3. Resize while scrolled to y = 0 keeps top padding visible (no jump by insets.top).
+        let topCtrl = DisplayController(
+            configuration: DisplayConfiguration(
+                laysOutItems: false,
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+        let topHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let padded: [any DisplayItem] = (0..<30).map {
+            TextItem(id: "pad\($0)", text: "Padded item \($0) wrapping text.", insets: DisplayEdgeInsets(all: 16))
+        }
+        topCtrl.setItems(padded)
+        topCtrl.attach(topHost)
+        let p0 = padded[0].prepare(
+            for: DisplaySizeConstraint(width: 500), context: topCtrl.context, previous: nil)
+        topCtrl.storePreparedItem(
+            PreparedEntry(itemID: "pad0", key: topCtrl.currentKey(forItemAt: 0), content: p0))
+        topHost.viewport = DisplayViewport(size: CGSize(width: 360, height: 400))
+        topCtrl.viewportDidChange()
+        #expect(topHost.viewportTop == 0)
+
+        // 4. Negative offsets in wordRange/paragraphRange & infinite widths on TextItem/WaterfallLayout.
+        #expect(topCtrl.wordRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
+        #expect(topCtrl.paragraphRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
+        let est = TextItem(id: "inf", text: "hello").estimatedSize(
+            for: DisplaySizeConstraint(width: .infinity), context: topCtrl.context)
+        #expect(est.height > 0)
+        var wf = WaterfallLayout(
+            columns: .adaptive(minimumWidth: 150), rowSpacing: 12,
+            insets: DisplayEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+        wf.setViewportWidth(.infinity)
+        #expect(wf.columnMetrics(for: .infinity).count == 1)
+        wf.setViewportWidth(400)
+        wf.replaceSizes(in: 0..<0, with: [])
+        #expect(wf.contentSize.height == 20)
+    }
 }

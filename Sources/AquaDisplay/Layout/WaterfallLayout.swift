@@ -50,7 +50,8 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
 
     /// Computes the resolved `(count, width)` column metrics for `viewportWidth`.
     public func columnMetrics(for viewportWidth: CGFloat) -> (count: Int, width: CGFloat) {
-        let available = max(0, viewportWidth - insets.leading - insets.trailing)
+        let available =
+            viewportWidth.isFinite ? max(0, viewportWidth - insets.leading - insets.trailing) : 0
         let count: Int =
             switch columns {
             case .fixed(let n):
@@ -68,7 +69,7 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
     }
 
     public mutating func setViewportWidth(_ width: CGFloat) {
-        let clamped = max(0, width)
+        let clamped = width.isFinite ? max(0, width) : 0
         let metrics = columnMetrics(for: clamped)
         viewportWidth = clamped
         guard metrics.count != columnCount || metrics.width != columnWidth || frames.count != sizes.count
@@ -243,6 +244,10 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
     private mutating func appendFrames(from start: Int) {
         if columnBottoms.count != max(1, columnCount) {
             rebuildFrames()
+            return
+        }
+        guard !sizes.isEmpty else {
+            contentSize = CGSize(width: viewportWidth, height: insets.top + insets.bottom)
             return
         }
         let colCount = columnBottoms.count

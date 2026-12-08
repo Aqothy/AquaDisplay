@@ -362,13 +362,17 @@ public final class DisplayController {
             from: detachedTop, screen: host.viewport?.visibleHeight ?? Self.fallbackScreenHeight)
         revealTimeoutTask?.cancel()
         revealTimeoutTask = nil
+        revealClockStart = nil
         activity = .idle
         backfill = .idle
         hasPendingInboxDrain = false
         queue.setBackfillPaused(false)
-        Task { await queue.cancelAll() }
+        urgentGeneration &+= 1
+        backfillGeneration &+= 1
+        let (uGen, bGen) = (urgentGeneration, backfillGeneration)
+        Task { await queue.cancelAll(urgentGeneration: uGen, backfillGeneration: bGen) }
         host.setNeedsFrameUpdates(false)
-        self.host = nil
+        if self.host === host { self.host = nil }
     }
 
     /// Notifies the controller that ``host``'s viewport size, insets, or scroll offset changed.
@@ -387,16 +391,19 @@ public final class DisplayController {
         if viewport != last {
             lastViewport = viewport
             let widthChanged = viewport.size.width != last.size.width
-            var resizeAnchor: (itemID: String, charOffset: Int?, fraction: CGFloat)?
+            var resizeAnchor: (itemID: String, charOffset: Int?, deltaY: CGFloat, fraction: CGFloat)?
             if widthChanged, !isFollowingEnd, !isAwaitingInitialAlignment,
                 let anchorIdx = layout.anchorIndex(atViewportTop: baselineTop, height: last.visibleHeight)
             {
                 let id = items[anchorIdx].id
                 let frame = layout.frame(forItemAt: anchorIdx)
                 let localY = max(0, baselineTop - frame.minY)
-                let charOff = (preparedCache[id]?.content as? any SelectablePreparedItem)?
-                    .textOffset(closestTo: CGPoint(x: 0, y: localY))
-                resizeAnchor = (id, charOff, frame.height > 0 ? min(1, localY / frame.height) : 0)
+                let selectable = preparedCache[id]?.content as? any SelectablePreparedItem
+                let charOff = selectable?.textOffset(closestTo: CGPoint(x: 0, y: localY))
+                let oldCaretY = charOff.flatMap { selectable?.caretRect(for: $0)?.minY }
+                let deltaY = oldCaretY.map { localY - $0 } ?? 0
+                resizeAnchor = (
+                    id, charOff, deltaY, frame.height > 0 ? min(1, localY / frame.height) : 0)
             }
             if widthChanged { setViewportWidth(viewport.size.width) }
             if endJump != nil {
@@ -417,7 +424,7 @@ public final class DisplayController {
                 }
                 move(
                     to: frame.minY
-                        + (caretY.map { min(frame.height, max(0, $0)) }
+                        + (caretY.map { min(frame.height, max(0, $0 + anchor.deltaY)) }
                             ?? anchor.fraction * frame.height))
             } else {
                 move(to: baselineTop)
@@ -538,8 +545,13 @@ public final class DisplayController {
             layout.replaceSizes(in: 0..<layout.count, with: sizes)
         }
         finishSelectionEdit()
+        let oldCount = oldItems.count
         releaseOffMain(consume dropped, consume oldItems)
         if selection != nil, !hasValidSelection { setSelection(nil) }
+        if !isAwaitingInitialAlignment, matchedPrefix < oldCount || newItems.count != oldCount {
+            backfill = .needsRebuild
+            syncBackfillPause()
+        }
         requestWork()
     }
 
@@ -587,7 +599,9 @@ public final class DisplayController {
     ) {
         let previousExpandables = expandableCount
         splice(range, with: replacement, sizes: sizes, prepared: prepared)
-        if expandableCount > previousExpandables { backfill = .needsRebuild }
+        if expandableCount > previousExpandables || (!replacement.isEmpty && backfill == .idle) {
+            backfill = .needsRebuild
+        }
         noteActivity()
         requestWork()
     }
@@ -663,6 +677,7 @@ public final class DisplayController {
         }
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume old)
+        if !prepared.isEmpty { trimPreparedItems() }
         if selection != nil, !hasValidSelection { setSelection(nil) }
     }
 
@@ -732,6 +747,7 @@ public final class DisplayController {
         }
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume discardedItems)
+        if !prepared.isEmpty { trimPreparedItems() }
         noteActivity()
         if needsPreparation { requestWork() }
     }

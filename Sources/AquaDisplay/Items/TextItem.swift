@@ -112,19 +112,27 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     public func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext)
         -> CGSize
     {
-        let textWidth = max(1, constraint.width - insets.leading - insets.trailing)
+        let textWidth =
+            constraint.width.isFinite
+            ? max(1, constraint.width - insets.leading - insets.trailing) : .infinity
         let font = content.runs.first?.font ?? .system(size: 15)
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
-        let charsPerLine = max(
-            1, Int((textWidth / max(6, font.pointSize * 0.52)).rounded(.down)))
-        var estimatedLines = max(1, (content.length + charsPerLine - 1) / charsPerLine)
+        var estimatedLines: Int
+        if textWidth.isFinite {
+            let rawChars = (textWidth / max(6, font.pointSize * 0.52)).rounded(.down)
+            let charsPerLine = rawChars < Double(Int.max) ? max(1, Int(rawChars)) : Int.max
+            estimatedLines =
+                content.length > 0 ? max(1, (content.length - 1) / charsPerLine + 1) : 1
+        } else {
+            estimatedLines = 1
+        }
         if options.maximumNumberOfLines > 0 {
             estimatedLines = min(estimatedLines, options.maximumNumberOfLines)
         }
         let rawHeight = max(
             1, ceil(insets.top + CGFloat(estimatedLines) * lineHeight + insets.bottom))
         let height = constraint.maxHeight.map { min(rawHeight, max(1, $0)) } ?? rawHeight
-        return CGSize(width: constraint.width, height: height)
+        return CGSize(width: constraint.width.isFinite ? constraint.width : 0, height: height)
     }
 
     public func prepare(
@@ -241,6 +249,10 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
                 old.size.width == size.width
             else { return 0 }
             let unchanged = TextDiff.unchangedHeight(old.layout, layout)
+            if old.size.height != size.height {
+                let textLimit = unchanged == .infinity ? .infinity : origin.y + unchanged
+                return min(textLimit, min(old.size.height, size.height))
+            }
             return unchanged == .infinity ? .infinity : origin.y + unchanged
         }
     }

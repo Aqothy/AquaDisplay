@@ -21,8 +21,9 @@ extension DisplayController {
         /// The selection once the current mutation lands, when `lands`.
         var landing: DisplaySelection?
         var lands = false
-        /// The drag anchor once the current mutation lands.
+        /// The drag anchor once the current mutation lands, when `landsDragAnchor`.
         var dragAnchor: DisplaySelection?
+        var landsDragAnchor = false
         /// Whether the host heard `selectedTextWillChange` and awaits `selectedTextDidChange`.
         var changesText = false
         var redraws = false
@@ -57,10 +58,9 @@ extension DisplayController {
         let texts = SpliceTexts(self, splice)
         var edit = pendingSelectionEdit ?? SelectionEdit()
         var touched = false
-        if let dragEnds, splice.touches(dragEnds.start.index...dragEnds.end.index),
-            let anchor = landedDragAnchor(dragEnds, texts)
-        {
-            edit.dragAnchor = anchor
+        if let dragEnds, splice.touches(dragEnds.start.index...dragEnds.end.index) {
+            edit.dragAnchor = landedDragAnchor(dragEnds, texts)
+            edit.landsDragAnchor = true
             touched = true
         }
         if let current = selection, let ends, splice.touches(ends.start.index...ends.end.index) {
@@ -106,8 +106,10 @@ extension DisplayController {
             if had != (selection != nil) { syncBackfillPause() }
             edit.redraws = true
         }
-        if let anchor = edit.dragAnchor {
+        if edit.landsDragAnchor {
+            let anchor = edit.dragAnchor
             edit.dragAnchor = nil
+            edit.landsDragAnchor = false
             if dragAnchor != nil { dragAnchor = anchor }
         }
         guard updateDepth == 0 else {

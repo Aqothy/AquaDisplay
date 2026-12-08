@@ -61,7 +61,7 @@ actor LayoutQueue {
     private let deliver: @Sendable (Result, Bool) -> Void
 
     init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
-        self.concurrency = concurrency
+        self.concurrency = max(1, concurrency)
         self.deliver = deliver
     }
 
@@ -118,9 +118,9 @@ actor LayoutQueue {
         updateBackfillIdle()
     }
 
-    func cancelAll() {
-        latestUrgentGeneration &+= 1
-        latestBackfillGeneration &+= 1
+    func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
+        latestUrgentGeneration = max(latestUrgentGeneration, urgentGeneration)
+        latestBackfillGeneration = max(latestBackfillGeneration, backfillGeneration)
         urgent.removeAll()
         backfillStack.removeAll()
         updateBackfillIdle()
@@ -132,23 +132,23 @@ actor LayoutQueue {
     }
 
     private func pump() {
-        while running.count < concurrency, let (job, isBackfill) = takeNext() {
+        while running.count < concurrency, let (job, isBackfill, backfillGen) = takeNext() {
             running[job.id] = Self.workKey(for: job.work)
             if isBackfill { runningBackfillCount += 1 }
             let taskPriority: TaskPriority = isBackfill ? .utility : .userInitiated
             Task.detached(priority: taskPriority) { [weak self] in
                 let result = Self.perform(job.work)
-                await self?.finish(job, isBackfill: isBackfill, result)
+                await self?.finish(job, isBackfill: isBackfill, backfillGeneration: backfillGen, result)
             }
         }
     }
 
-    private func takeNext() -> (Job, Bool)? {
+    private func takeNext() -> (Job, Bool, Int)? {
         if let job = urgent.values.lazy.filter({ self.running[$0.id] == nil }).min(by: {
             $0.priority < $1.priority
         }) {
             urgent[job.id] = nil
-            return (job, false)
+            return (job, false, 0)
         }
         // Backfill runs at most 1 .utility job and yields whenever paused or urgent work is active.
         guard !backfillPausedBox.withLock({ $0 }), runningBackfillCount == 0, running.isEmpty else {
@@ -157,17 +157,19 @@ actor LayoutQueue {
         while let job = backfillStack.popLast() {
             if urgent[job.id] != nil { continue }
             if running[job.id] == Self.workKey(for: job.work) { continue }
-            return (job, true)
+            return (job, true, latestBackfillGeneration)
         }
         return nil
     }
 
-    private func finish(_ job: Job, isBackfill: Bool, _ result: Result) {
+    private func finish(_ job: Job, isBackfill: Bool, backfillGeneration: Int, _ result: Result) {
         running[job.id] = nil
         if isBackfill { runningBackfillCount = max(0, runningBackfillCount - 1) }
         let shouldDeliver: Bool
         if isBackfill, backfillPausedBox.withLock({ $0 }) {
-            backfillStack.append(job)
+            if backfillGeneration == latestBackfillGeneration {
+                backfillStack.append(job)
+            }
             shouldDeliver = false
         } else {
             shouldDeliver = true

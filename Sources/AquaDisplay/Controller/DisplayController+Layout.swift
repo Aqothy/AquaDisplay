@@ -42,6 +42,7 @@ extension DisplayController {
     /// as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
         recordPreparedItem(entry)
+        trimPreparedItems()
         if isAwaitingInitialAlignment {
             alignInitialIfPossible()
         } else {
@@ -245,7 +246,10 @@ extension DisplayController {
         let wasInitial = itemWidth == 0
         viewportWidth = clamped
         layout.setViewportWidth(clamped)
-        guard itemWidth > 0 else { return }
+        guard itemWidth > 0 else {
+            if !measuredItemSizes.isEmpty { measuredItemSizes.removeAll() }
+            return
+        }
         if wasInitial {
             applyRememberedSizesIfMatching()
             adjusting { host?.setDocumentHeight(layout.totalHeight) }

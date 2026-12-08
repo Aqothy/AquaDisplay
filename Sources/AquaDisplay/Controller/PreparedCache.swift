@@ -29,16 +29,16 @@ struct PreparedCache: Sendable {
     mutating func insert(_ entry: PreparedEntry) -> PreparedEntry? {
         let old = entries.updateValue(entry, forKey: entry.itemID)
         if let old {
-            bytes -= old.content.retainedBytes
+            bytes -= max(0, old.content.retainedBytes)
         }
-        bytes += entry.content.retainedBytes
+        bytes += max(0, entry.content.retainedBytes)
         return old
     }
 
     @discardableResult
     mutating func remove(_ itemID: String) -> PreparedEntry? {
         let old = entries.removeValue(forKey: itemID)
-        bytes -= old?.content.retainedBytes ?? 0
+        bytes -= max(0, old?.content.retainedBytes ?? 0)
         return old
     }
 
@@ -89,7 +89,7 @@ struct PreparedCache: Sendable {
     /// Keeps only entries in `keptIDs` in O(k) by swapping out the old dictionary whole for
     /// off-main release (used on detach and memory warnings).
     mutating func dropFar(keeping keptIDs: [String]) -> [String: PreparedEntry] {
-        guard bytes > 0 else { return [:] }
+        guard !entries.isEmpty else { return [:] }
         let old = entries
         entries = [:]
         bytes = 0
