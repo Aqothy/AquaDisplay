@@ -33,7 +33,7 @@ public struct StyledText: Equatable, Sendable {
     /// Attribute key storing the originating run index (`NSNumber`) when
     /// ``attributedSlice(of:range:runs:colors:includeStyleIndex:baseWritingDirection:)`` is called
     /// with `includeStyleIndex: true`.
-    public static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
+    static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
     public var text = ""
     /// Total UTF-16 code unit count of ``text``.

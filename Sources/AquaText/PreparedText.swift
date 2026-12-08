@@ -71,14 +71,14 @@ public final class PreparedText: Sendable {
         /// UTF-8 byte range excluding any trailing line break.
         public var byteRange: Range<Int> { Int(byteStart)..<Int(byteEnd) }
         /// UTF-16 code unit range including any trailing line break.
-        public var utf16Range: Range<Int> { Int(utf16Start)..<Int(utf16End) }
+        var utf16Range: Range<Int> { Int(utf16Start)..<Int(utf16End) }
         /// Visible width in points, excluding trailing spaces.
         public var width: CGFloat { CGFloat(packedWidth) }
-        public var isPureASCII: Bool { flags & 1 != 0 }
-        public var hasTabs: Bool { flags & 2 != 0 }
-        public var endsWithNewline: Bool { flags & 4 != 0 }
+        var isPureASCII: Bool { flags & 1 != 0 }
+        var hasTabs: Bool { flags & 2 != 0 }
+        var endsWithNewline: Bool { flags & 4 != 0 }
 
-        public init(
+        init(
             byteRange: Range<Int>, utf16Range: Range<Int>, width: CGFloat, isPureASCII: Bool,
             hasTabs: Bool, endsWithNewline: Bool
         ) {
@@ -106,16 +106,16 @@ public final class PreparedText: Sendable {
         /// UTF-16 range of this paragraph in ``PreparedText/text``.
         public let range: Range<Int>
         /// Index range into ``PreparedText/runs`` covering runs that overlap this paragraph.
-        public let runSlice: Range<Int>
+        let runSlice: Range<Int>
         /// Whether `.natural` alignment resolved to right-to-left for this paragraph.
-        public let isRTL: Bool
+        package let isRTL: Bool
         let defaultMetrics: LineFontMetrics
         let extraMetrics: [LineFontMetrics]
         let content: Content
         /// Whether this paragraph qualified for the zero-Core-Text pure ASCII fast path.
-        public let isPureASCII: Bool
-        public let hasInlineDecorations: Bool
-        public let hasBiDiUnits: Bool
+        let isPureASCII: Bool
+        let hasInlineDecorations: Bool
+        let hasBiDiUnits: Bool
 
         // A paragraph is fitted from one or the other, so sharing a field saves a retain per copy.
         enum Content: Sendable {
@@ -148,8 +148,8 @@ public final class PreparedText: Sendable {
     public let codeLines: [CodeLine]?
     let codeFontTable: FontWidthTable?
     /// Tab stop interval in points for monospaced code blocks (`0` for prose or default stops).
-    public let codeTabInterval: CGFloat
-    public let hasComplexBiDi: Bool
+    let codeTabInterval: CGFloat
+    let hasComplexBiDi: Bool
     /// Approximate heap memory retained by this prepared text, in bytes.
     public let retainedBytes: Int
 

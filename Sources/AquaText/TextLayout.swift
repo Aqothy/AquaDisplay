@@ -4,21 +4,21 @@ import Foundation
 import Synchronization
 
 /// On-demand Core Text shaping results for a single ``TextLine``, cached in an LRU table.
-public struct ShapedLineInfo: Sendable {
+struct ShapedLineInfo: Sendable {
     /// A visual glyph run within a shaped line, ordered visually from left to right.
-    public struct Run: Sendable {
+    struct Run: Sendable {
         /// UTF-16 range in ``PreparedText/text``.
-        public let range: Range<Int>
-        public let linkIndex: Int?
-        public let isRightToLeft: Bool
+        let range: Range<Int>
+        let linkIndex: Int?
+        let isRightToLeft: Bool
         /// Visual advance width in points (populated only when ``ShapedLineInfo/hasComplexBiDi`` is `true`).
-        public let visualWidth: CGFloat
+        let visualWidth: CGFloat
     }
 
     /// Caret x-positions in layout coordinates for every line-local UTF-16 offset (`0...line.range.count`).
-    public let caretOffsets: [CGFloat]
-    public let runs: [Run]
-    public let hasComplexBiDi: Bool
+    let caretOffsets: [CGFloat]
+    let runs: [Run]
+    let hasComplexBiDi: Bool
 }
 
 /// An immutable laid-out block of text fitted to a specific column width.
@@ -79,10 +79,10 @@ public struct TextLayout: Sendable {
     /// Tight bounding size of ``lines``, rounded up to whole points.
     public let size: CGSize
     public let lines: [TextLine]
-    public let hasComplexBiDi: Bool
+    let hasComplexBiDi: Bool
     public let isTruncated: Bool
 
-    public init(
+    init(
         prepared: PreparedText, availableWidth: CGFloat, size: CGSize, lines: [TextLine],
         hasComplexBiDi: Bool = false, isTruncated: Bool = false
     ) {
@@ -138,7 +138,7 @@ public struct TextLayout: Sendable {
     }
 
     /// Returns cached Core Text shaping data (caret offsets and visual runs) for the line at `index`.
-    public func shapedLine(at index: Int) -> ShapedLineInfo {
+    func shapedLine(at index: Int) -> ShapedLineInfo {
         let key = ShapedLineCache.Key(
             preparedID: prepared.cacheID, widthBits: Double(availableWidth).bitPattern,
             lineIndex: index)
@@ -312,7 +312,7 @@ extension TextLayout {
     }
 
     /// Returns the horizontal caret x-coordinate in layout coordinates for a line-local UTF-16 offset.
-    public func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
+    func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange,
             let adv = prepared.codeFontTable?.uniformASCIIAdvance

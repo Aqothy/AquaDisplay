@@ -216,18 +216,18 @@ public struct TextLine: Equatable, Sendable {
     public var range: Range<Int> { Int(start)..<Int(end) }
     public var paragraphIndex: Int { Int(packedParagraphIndex) }
     public var isParagraphStart: Bool { flags & Self.paragraphStartFlag != 0 }
-    public var endsWithNewline: Bool { flags & Self.newlineFlag != 0 }
-    public var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
-    public var hasTabs: Bool { flags & Self.tabsFlag != 0 }
+    var endsWithNewline: Bool { flags & Self.newlineFlag != 0 }
+    var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
+    var hasTabs: Bool { flags & Self.tabsFlag != 0 }
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
     /// Resolved base writing direction for this line (`true` for right-to-left).
-    public var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
+    var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
     public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
-    public var isJustified: Bool { flags & Self.justifiedFlag != 0 }
+    var isJustified: Bool { flags & Self.justifiedFlag != 0 }
     /// UTF-8 byte range eligible for the uniform-width ASCII code fast path, or `nil`.
-    public var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
+    var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
 
-    public init(
+    init(
         top: CGFloat,
         baseline: CGFloat,
         height: CGFloat,
