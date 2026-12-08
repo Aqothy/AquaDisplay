@@ -86,4 +86,18 @@ struct ItemIndexTests {
         #expect(index.groupEnd(from: 2) == 4)
         #expect(index.index(for: "a0") == nil)
     }
+
+    @Test func bulkMidListRemovalWithDuplicateIDsRebuildsExactIndices() {
+        var index = ItemIndex()
+        let ids = (0..<200).map { "dup-\($0 % 20)" }
+        let groups = (0..<200).map { "g-\($0 % 10)" }
+        let spans = (0..<200).map { $0.isMultiple(of: 2) ? 10 : 0 }
+        index.replaceAll(ids: ids, groups: groups, spans: spans)
+        index.replace(0..<50, ids: [], groups: [], spans: [])
+        #expect(index.count == 150)
+        for k in 0..<20 {
+            let expected = Array(ids.dropFirst(50)).firstIndex(of: "dup-\(k)")
+            #expect(index.index(for: "dup-\(k)") == expected)
+        }
+    }
 }

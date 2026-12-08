@@ -56,6 +56,9 @@ struct ItemIndex: ~Copyable, Sendable {
 
     @inline(__always) func isSelectable(at index: Int) -> Bool { spans[index] > 0 }
 
+    // `spans[index]` is `1 + utf16Length` for selectable items (1 accounts for the inter-item break).
+    @inline(__always) func hasSelectableText(at index: Int) -> Bool { spans[index] > 1 }
+
     /// Sum of selectable spans over `range`, O(log n) once the span tree is current.
     mutating func selectableSpan(in range: Range<Int>) -> Int {
         if !isSpanTreeCurrent { rebuildSpanTree() }
@@ -109,7 +112,10 @@ struct ItemIndex: ~Copyable, Sendable {
         }
         // A tail splice shifts no surviving position before `start`, so it needs no log entry.
         if !isTail {
-            if edits.count >= 128 {
+            // Avoid O(removed * n) fallback scans when duplicates or scattered groups are present.
+            if edits.count >= 128
+                || ((hasDuplicateIDs || hasScatteredGroups) && removedIDs.count > 16)
+            {
                 rebuildIndex()
                 return
             }
