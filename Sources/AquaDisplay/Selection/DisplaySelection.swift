@@ -39,7 +39,8 @@ public struct DisplaySelection: Hashable, Sendable {
 
 /// Snapshot of the current selection passed to custom `menuActions` providers.
 public struct DisplaySelectionContext: Sendable {
-    /// Plain text covered by ``selection``, with items joined by `"\n"`.
+    /// The selected text as Copy puts it on the pasteboard (see
+    /// ``DisplayController/selectedText()``).
     public let selectedText: String
     public let selection: DisplaySelection
     public let itemIDs: [String]

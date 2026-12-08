@@ -87,7 +87,14 @@
             var last = down
             var dragged = false
             NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 0.05)
-            defer { NSEvent.stopPeriodicEvents() }
+            // The controller owns the anchor while dragging so streaming that re-splits its text
+            // keeps it on the same characters.
+            controller.dragAnchor = anchor
+            defer {
+                NSEvent.stopPeriodicEvents()
+                controller.dragAnchor = nil
+            }
+            var currentAnchor: DisplaySelection { controller.dragAnchor ?? anchor }
             while let event = window.nextEvent(matching: [
                 .leftMouseDragged, .leftMouseUp, .periodic,
             ]) {
@@ -101,12 +108,12 @@
                     dragged = true
                     _ = autoscroll(with: event)
                     extend(
-                        anchor, granularity: granularity,
+                        currentAnchor, granularity: granularity,
                         to: convert(event.locationInWindow, from: nil))
                 case .periodic:
                     guard dragged, autoscroll(with: last) else { continue }
                     extend(
-                        anchor, granularity: granularity,
+                        currentAnchor, granularity: granularity,
                         to: convert(last.locationInWindow, from: nil))
                 default:
                     if !dragged, granularity == .character, !down.modifierFlags.contains(.shift) {
@@ -328,7 +335,7 @@
 
         private func updateCursor(at point: CGPoint) {
             let geometry = controller.layout
-            guard !geometry.isEmpty, let index = geometry.index(at: point) else {
+            guard !controller.items.isEmpty, let index = geometry.index(at: point) else {
                 NSCursor.arrow.set()
                 return
             }
@@ -352,7 +359,7 @@
             }
             if selectable.link(at: local) != nil {
                 NSCursor.pointingHand.set()
-            } else if geometry.isSelectable(at: index), selectable.containsSelectablePoint(local) {
+            } else if controller.itemIndex.isSelectable(at: index), selectable.containsSelectablePoint(local) {
                 NSCursor.iBeam.set()
             } else {
                 NSCursor.arrow.set()
@@ -409,7 +416,7 @@
 
         private func isSelected(_ position: TextPosition) -> Bool {
             guard let ends = controller.orderedSelection(),
-                let index = controller.layout.index(for: position.itemID)
+                let index = controller.itemIndex.index(for: position.itemID)
             else { return false }
             let pos = (index, position.offset)
             return pos >= ends.start && pos < ends.end

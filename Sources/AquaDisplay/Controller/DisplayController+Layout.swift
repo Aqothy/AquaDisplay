@@ -17,10 +17,20 @@ extension DisplayController {
             themeVersion: appearance.themeVersion)
     }
 
-    /// Inserts a pre-built ``PreparedEntry`` into the controller's cache and records its measured size.
+    /// Inserts a pre-built ``PreparedEntry`` (keyed with ``currentKey(forItemAt:)``) into the
+    /// controller's cache and records its measured size.
+    ///
+    /// Use this when the app prepares items itself, for example in a streaming worker. Offscreen
+    /// background preparation pauses briefly so these updates get CPU priority, and the initial
+    /// reveal happens as soon as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
         insertPreparedItem(entry)
         measuredItemSizes[entry.itemID] = entry.size
+        if isAwaitingInitialAlignment {
+            alignInitialIfPossible()
+        } else {
+            pauseBackfillBriefly()
+        }
     }
 
     func insertPreparedItem(_ entry: PreparedEntry) {
@@ -60,7 +70,7 @@ extension DisplayController {
         var mid: [String] = []
         var near: [String] = []
         for id in preparedItems.keys where id != selAnchor && id != selFocus {
-            guard let index = layout.index(for: id) else {
+            guard let index = itemIndex.index(for: id) else {
                 far.append(id)
                 continue
             }
@@ -122,14 +132,14 @@ extension DisplayController {
     }
 
     /// Returns the cached ``PreparedEntry`` for the item at `index`, or `nil` if not currently cached.
-    public func preparedEntry(forItemAt index: Int) -> PreparedEntry? {
+    func preparedEntry(forItemAt index: Int) -> PreparedEntry? {
         preparedItems[items[index].id]
     }
 
     /// Synchronously expands and prepares any unready items overlapping `visible`.
     ///
     /// Called by platform hosts right before placing layers so fast jumps never flash blank frames.
-    public func ensureVisibleItemsReady(in visible: CGRect) {
+    func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         let indices = layout.indices(overlapping: visible)
         guard !indices.isEmpty, !isPrepared(indices) else { return }
@@ -223,7 +233,7 @@ extension DisplayController {
     ///
     /// Calls ``onEnvironmentChange`` if set, or increments ``DisplayAppearance/themeVersion`` to
     /// re-measure items automatically.
-    public func environmentDidChange() {
+    func environmentDidChange() {
         if let onEnvironmentChange {
             onEnvironmentChange()
             return
@@ -241,9 +251,7 @@ extension DisplayController {
     }
 
     /// Applies a new viewport width, re-preparing visible items when the item constraint changes.
-    ///
-    /// ``viewportDidChange()`` calls this for attached hosts. Call it directly only without a host.
-    public func setViewportWidth(_ newViewportWidth: CGFloat) {
+    func setViewportWidth(_ newViewportWidth: CGFloat) {
         let clamped = max(0, newViewportWidth)
         guard clamped != viewportWidth else { return }
         let oldWidth = viewportWidth
@@ -302,12 +310,10 @@ extension DisplayController {
         if !deferredBackfillResults.isEmpty { drainInbox() }
     }
 
-    /// Pauses low-priority offscreen backfill for 250 ms so active scrolling or resizing gets full
-    /// CPU priority.
-    ///
-    /// Pass `rebuildAfter: true` when layout constraints changed so backfill queues refresh once
-    /// the pause ends.
-    public func pauseBackfillBriefly(rebuildAfter: Bool = false) {
+    // Pauses low-priority offscreen backfill for 250 ms so scrolling, resizing, or app-driven
+    // updates get full CPU priority. `rebuildAfter` refreshes backfill queues once the pause ends
+    // because layout constraints changed.
+    func pauseBackfillBriefly(rebuildAfter: Bool = false) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         isBackfillTemporarilyPaused = true
         if rebuildAfter { needsBackfillRebuild = true }
@@ -323,7 +329,7 @@ extension DisplayController {
 
     /// Submits urgent off-main preparation and expansion jobs for items in and near the viewport,
     /// biased toward the active scroll direction.
-    public func scheduleWork() {
+    func scheduleWork() {
         guard configuration.laysOutItems, itemWidth > 0,
             let viewport = host?.viewport ?? lastViewport
         else { return }
@@ -448,7 +454,7 @@ extension DisplayController {
                         source: source, sourceVersion: ver, items: built,
                         entries: match ? entries : nil, isBackfill: isBackfill))
             case .prepared(let entry):
-                guard let i = layout.index(for: entry.itemID), entry.key == currentKey(forItemAt: i)
+                guard let i = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: i)
                 else {
                     discarded.append(entry)
                     continue
@@ -482,7 +488,7 @@ extension DisplayController {
 
     // Where an expandable still shows the content a finished expansion was built from.
     private func currentIndex(of source: any ExpandableDisplayItem, version: Int) -> Int? {
-        guard let i = layout.index(for: source.id), itemVersions[i] == version,
+        guard let i = itemIndex.index(for: source.id), itemVersions[i] == version,
             items[i].isContentEqual(to: source)
         else { return nil }
         return i
@@ -527,18 +533,17 @@ extension DisplayController {
                     }
                 }
             }
-            replaceItems(
-                run, with: replacement, sizes: sizes, prebuilt: prebuilt,
-                shouldSchedule: shouldSchedule)
+            splice(run, with: replacement, sizes: sizes, prebuilt: prebuilt)
         }
+        if shouldSchedule, !runs.isEmpty { scheduleWork() }
         releaseOffMain(discarded)
     }
 
     func isInitialScreenReady(_ viewport: DisplayViewport) -> Bool {
         guard configuration.laysOutItems else { return true }
         guard itemWidth > 0 else { return false }
-        if openStarted.duration(to: .now) > .seconds(1) { return true }
-        if isInitialAlignmentBlocked?() == true { return false }
+        if let start = revealClockStart, start.duration(to: .now) > .seconds(1) { return true }
+        if isInitialAlignmentBlocked?(pendingRestorePlace) == true { return false }
         return isPrepared(top: initialTargetTop(viewport).top, viewport)
     }
 
@@ -568,6 +573,6 @@ extension DisplayController {
         guard configuration.laysOutItems, !items.isEmpty, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport, isPrepared(top: viewportTop, viewport)
         else { return }
-        onWarm?()
+        onVisibleItemsReady?()
     }
 }

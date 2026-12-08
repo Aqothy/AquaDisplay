@@ -23,6 +23,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     public let borderWidth: CGFloat
     public let borderColor: TextColor?
     public let isSelectable: Bool
+    public let copyBreak: CopyBreak
     /// Explicit VoiceOver label, or `nil` to speak ``content``'s plain text.
     public let accessibilityLabel: String?
 
@@ -39,6 +40,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         borderWidth: CGFloat = 0,
         borderColor: TextColor? = nil,
         isSelectable: Bool = true,
+        copyBreak: CopyBreak = .line,
         groupID: String? = nil,
         selectionGroupID: String? = nil,
         accessibilityLabel: String? = nil
@@ -54,6 +56,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             borderWidth: borderWidth,
             borderColor: borderColor,
             isSelectable: isSelectable,
+            copyBreak: copyBreak,
             groupID: groupID,
             selectionGroupID: selectionGroupID,
             accessibilityLabel: accessibilityLabel
@@ -72,6 +75,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         borderWidth: CGFloat = 0,
         borderColor: TextColor? = nil,
         isSelectable: Bool = true,
+        copyBreak: CopyBreak = .line,
         groupID: String? = nil,
         selectionGroupID: String? = nil,
         accessibilityLabel: String? = nil
@@ -87,6 +91,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         self.borderWidth = max(0, borderWidth)
         self.borderColor = borderColor
         self.isSelectable = isSelectable
+        self.copyBreak = copyBreak
         self.accessibilityLabel = accessibilityLabel
     }
 

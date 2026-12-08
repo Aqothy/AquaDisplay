@@ -166,7 +166,7 @@ final class DisplayItemMounter {
         if !missingLayouts.isEmpty { controller.prefetch(missingLayouts) }
 
         for (id, layer) in mounted where layer.placementStamp != stamp {
-            if let index = geometry.index(for: id), controller.items[index].id == id {
+            if let index = controller.itemIndex.index(for: id) {
                 let frame = geometry.frame(forItemAt: index)
                 if frame.intersects(kept) {
                     if layer.placedFrame.origin != frame.origin {
@@ -198,11 +198,8 @@ final class DisplayItemMounter {
     func showSelection(_ controller: DisplayController) {
         guard drawsSelection, hasSelection || controller.selection != nil else { return }
         hasSelection = controller.selection != nil
-        let geometry = controller.layout
         for (id, layer) in mounted {
-            guard let index = geometry.index(for: id), controller.items[index].id == id else {
-                continue
-            }
+            guard let index = controller.itemIndex.index(for: id) else { continue }
             let range = controller.selectedRange(inItemAt: index)
             layer.showSelection(range, color: selectionColor)
             if layer.hasScrollableRegion {

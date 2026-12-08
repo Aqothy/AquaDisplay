@@ -14,7 +14,7 @@ public enum DisplayRasterizer {
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     /// Subdivides `bounds` into the band or 2D tile rectangles used by `AquaDisplay`'s layer tree.
-    public static func tileFrames(in bounds: CGRect) -> [CGRect] {
+    static func tileFrames(in bounds: CGRect) -> [CGRect] {
         DisplayItemLayer.bandFrames(in: bounds)
     }
 

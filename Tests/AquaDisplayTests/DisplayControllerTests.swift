@@ -37,6 +37,41 @@ struct DisplayControllerTests {
                 == nil)
     }
 
+    // A splice can only remove items in its range, so capturing fallbacks for just that range must
+    // resolve exactly like capturing every item above the anchor.
+    @Test func spliceReadingPlaceResolvesLikeFullFallbackCapture() {
+        var rng = TestRNG(seed: 0x1E6E_D115)
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        var next = 0
+        func makeItems(_ count: Int, group: String? = nil) -> [TestTextItem] {
+            (0..<count).map { _ in
+                next += 1
+                return TestTextItem(id: "r\(next)", text: "", groupID: group ?? "src-\(next / 3)")
+            }
+        }
+        func sizes(_ items: [TestTextItem]) -> [String: CGSize] {
+            Dictionary(uniqueKeysWithValues: items.map {
+                ($0.id, CGSize(width: 400, height: CGFloat(rng.int(in: 1..<400))))
+            })
+        }
+        let initial = makeItems(60)
+        controller.setItems(initial, measuredSizes: sizes(initial))
+
+        for step in 0..<400 {
+            let count = controller.items.count
+            let start = rng.int(in: 0..<(count + 1))
+            let range = start..<(start + rng.int(in: 0..<(min(6, count - start) + 1)))
+            let added = makeItems(rng.int(in: 0..<6), group: "src-\(rng.int(in: 0..<30))")
+            let top = CGFloat(rng.int(in: 0..<max(1, Int(controller.layout.contentSize.height))))
+            let narrowed = controller.readingPlace(atViewportTop: top, replacingRange: range)
+            let full = controller.readingPlace(atViewportTop: top)
+            controller.replaceItems(range, with: added, sizes: sizes(added))
+            #expect(
+                narrowed.flatMap { controller.offset(for: $0) } == full.flatMap { controller.offset(for: $0) },
+                "step \(step)")
+        }
+    }
+
     @Test func bottomAnchoredChatFollowsEndAndPreservesReadingPlaceOnPrepend() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 760, horizontalPadding: 16),

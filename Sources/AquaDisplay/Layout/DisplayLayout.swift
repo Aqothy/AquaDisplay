@@ -46,20 +46,24 @@ public struct DisplaySizeConstraint: Hashable, Sendable {
     }
 }
 
-/// Virtualized 1D or 2D item geometry engine owned by a ``DisplayController``.
+/// Item geometry for a ``DisplayController``: maps item sizes to document-space frames and answers
+/// spatial queries.
 ///
-/// A `DisplayLayout` maps item indices to 2D document-space `CGRect` frames, answers spatial
-/// overlap and hit-test queries, tracks selectable UTF-16 spans, and computes scroll anchors across
-/// incremental updates. `AquaDisplay` ships ``ListLayout`` (1D vertical list) and
-/// ``WaterfallLayout`` (2D multi-column masonry).
+/// A layout only sees sizes by item index; the controller owns item identity, grouping, selection,
+/// and scroll anchoring, so a custom layout implements placement and lookup and nothing else.
+/// `AquaDisplay` ships ``ListLayout`` (single vertical column) and ``WaterfallLayout`` (masonry
+/// columns).
+///
+/// Layouts are value types the controller mutates in place. Frames must lie within
+/// ``contentSize`` and keep the same index order as the sizes the controller passed in.
 public protocol DisplayLayout: Sendable {
-    var viewportWidth: CGFloat { get }
-    var contentSize: CGSize { get }
+    /// Number of items whose sizes the layout holds.
     var count: Int { get }
-    var isEmpty: Bool { get }
-    var ids: [String] { get }
+    /// Total document size in points.
+    var contentSize: CGSize { get }
 
-    mutating func setViewportWidth(_ width: CGFloat)
+    /// Size constraint items are prepared against when the viewport is `viewportWidth` points wide.
+    func constraint(forViewportWidth viewportWidth: CGFloat) -> DisplaySizeConstraint
     /// Returns whether changing the viewport width from `oldWidth` to `newWidth` requires
     /// re-preparing items.
     ///
@@ -68,48 +72,32 @@ public protocol DisplayLayout: Sendable {
     /// because only horizontal centering shifts.
     func invalidatesItemSizes(whenViewportWidthChangesFrom oldWidth: CGFloat, to newWidth: CGFloat)
         -> Bool
+    mutating func setViewportWidth(_ width: CGFloat)
 
-    func constraint(forViewportWidth viewportWidth: CGFloat) -> DisplaySizeConstraint
-
-    func id(at index: Int) -> String
-    func index(for id: String) -> Int?
+    /// Replaces the sizes in `range` with `sizes`, which may have a different count (insert,
+    /// delete, append, or `0..<count` to replace everything).
+    mutating func replaceSizes(in range: Range<Int>, with sizes: [CGSize])
+    /// Updates sizes at existing indices.
+    ///
+    /// The default implementation calls ``replaceSizes(in:with:)`` once per update; override it when
+    /// a batch can be applied more cheaply.
+    mutating func setSizes(_ updates: [(index: Int, size: CGSize)])
+    /// The size last set for the item at `index`, after any clamping the layout applies.
     func size(at index: Int) -> CGSize
-    func frame(forItemAt index: Int) -> CGRect
-    func isSelectable(at index: Int) -> Bool
-    /// Sum of selectable UTF-16 spans over `range`, used for cross-item text distances and buffer sizing.
-    func selectableSpan(in range: Range<Int>) -> Int
 
+    func frame(forItemAt index: Int) -> CGRect
+    /// Indices of items whose frames intersect `rect`, in ascending order.
     func indices(overlapping rect: CGRect) -> [Int]
     /// Returns the item whose frame contains `point`, or `nil` if `point` is in empty space.
+    ///
+    /// The default implementation filters ``indices(overlapping:)`` around `point`.
     func index(at point: CGPoint) -> Int?
     /// Returns the item closest to `point`, or `nil` only when empty.
     func indexClosest(to point: CGPoint) -> Int?
-
-    /// Replaces the entire layout contents, reusing `measured` sizes or previous sizes for matching
-    /// IDs and calling `estimate(index)` for newly inserted items.
-    mutating func replace(
-        ids: [String], groups: [String], measured: [String: CGSize],
-        selectableSpans: [Int]?, estimate: (Int) -> CGSize)
-    mutating func replaceItems(
-        _ range: Range<Int>, ids: [String], groups: [String],
-        sizes: [CGSize], selectableSpans: [Int]?)
-    /// Updates stored sizes for matching keys in `updates`, ignoring unknown IDs and non-finite heights.
-    mutating func setSizes(_ updates: [String: CGSize])
-    mutating func setSelectableSpan(_ span: Int, at index: Int)
-
-    /// Captures a scroll anchor at document y-coordinate `top`.
-    ///
-    /// Pass `includeFallbacks: true` to record fallback IDs above the anchor in case it is removed.
-    /// Pass `replacingRange` when splicing to narrow fallback capture to that range.
-    func readingPlace(
-        atViewportTop top: CGFloat, includeFallbacks: Bool, replacingRange: Range<Int>?
-    ) -> ReadingPlace?
-    func offset(for place: ReadingPlace) -> CGFloat?
-    func offset(for saved: DisplaySavedPlace) -> CGFloat?
 }
 
 extension DisplayLayout {
-    public var totalHeight: CGFloat { contentSize.height }
+    var totalHeight: CGFloat { contentSize.height }
 
     public func invalidatesItemSizes(
         whenViewportWidthChangesFrom oldWidth: CGFloat, to newWidth: CGFloat
@@ -117,8 +105,14 @@ extension DisplayLayout {
         constraint(forViewportWidth: oldWidth) != constraint(forViewportWidth: newWidth)
     }
 
-    /// Captures a scroll anchor at `top` with fallback IDs enabled.
-    public func readingPlace(atViewportTop top: CGFloat) -> ReadingPlace? {
-        readingPlace(atViewportTop: top, includeFallbacks: true, replacingRange: nil)
+    public mutating func setSizes(_ updates: [(index: Int, size: CGSize)]) {
+        for update in updates {
+            replaceSizes(in: update.index..<(update.index + 1), with: [update.size])
+        }
+    }
+
+    public func index(at point: CGPoint) -> Int? {
+        indices(overlapping: CGRect(origin: point, size: CGSize(width: 1, height: 1)))
+            .first { frame(forItemAt: $0).contains(point) }
     }
 }

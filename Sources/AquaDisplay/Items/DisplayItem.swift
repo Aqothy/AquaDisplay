@@ -202,10 +202,38 @@ public protocol SelectableDisplayItem: DisplayItem {
     ///
     /// Called during Select All or Copy when an item has not yet been prepared.
     func selectableText(context: DisplayContext) -> String?
+    /// How copied text sets this item apart from the items around it. Defaults to
+    /// ``CopyBreak/line``.
+    var copyBreak: CopyBreak { get }
+    /// The text Copy takes from `range` (UTF-16 offsets) of this item's selectable `text`.
+    ///
+    /// Defaults to that slice. Override where line breaks inside the item separate paragraphs, so
+    /// they copy as blank lines the way ``copyBreak`` sets items apart.
+    func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String
 }
 
 extension SelectableDisplayItem {
     public var isSelectable: Bool { true }
+    public var copyBreak: CopyBreak { .line }
+
+    public func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
+        let utf16 = text.utf16
+        return String(
+            text[utf16.index(utf16.startIndex, offsetBy: range.lowerBound)..<utf16.index(
+                utf16.startIndex, offsetBy: range.upperBound)])
+    }
+}
+
+/// What Copy puts between two items' text, following the HTML `innerText` rules browsers copy by
+/// (https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute): a paragraph is
+/// set apart by a blank line, other blocks by a line break, and between two items the wider wins.
+public enum CopyBreak: Int, Comparable, Sendable {
+    /// A line break, as around headings, list items, code blocks, and table rows.
+    case line = 1
+    /// A blank line, as around paragraphs.
+    case paragraph = 2
+
+    public static func < (lhs: CopyBreak, rhs: CopyBreak) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 /// Opt-in capability for a lightweight placeholder item that lazily expands into one or more

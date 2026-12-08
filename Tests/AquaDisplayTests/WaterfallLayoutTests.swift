@@ -35,8 +35,7 @@ struct WaterfallLayoutTests {
         #expect(layout.columnWidth == 100)
 
         let heights: [CGFloat] = [120, 60, 90, 40, 50]
-        let ids = heights.indices.map { "c\($0)" }
-        layout.replace(ids: ids, groups: ids) { CGSize(width: 100, height: heights[$0]) }
+        layout.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: 100, height: $0) })
 
         // First row fills columns 0, 1, 2 left-to-right at y = 12.
         #expect(layout.frame(forItemAt: 0) == CGRect(x: 16, y: 12, width: 100, height: 120))
@@ -60,16 +59,14 @@ struct WaterfallLayoutTests {
             insets: DisplayEdgeInsets(all: 14))
         layout.setViewportWidth(800)
 
-        var ids: [String] = []
         var heights: [CGFloat] = []
         for i in 0..<600 {
-            ids.append("card-\(i)")
             // Mix normal cards with occasional very tall banner/pin cards to stress prefixMaxBottom.
             let h: CGFloat = i.isMultiple(of: 37) ? 1_400 : CGFloat(rng.int(in: 40..<280))
             heights.append(h)
         }
         let colW = layout.columnWidth
-        layout.replace(ids: ids, groups: ids) { CGSize(width: colW, height: heights[$0]) }
+        layout.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: colW, height: $0) })
 
         // Monotonic minY invariant required by binary search.
         for i in 1..<layout.count {
@@ -133,32 +130,25 @@ struct WaterfallLayoutTests {
             insets: DisplayEdgeInsets(all: 8))
         layout.setViewportWidth(600)
 
-        var ids = (0..<20).map { "a\($0)" }
         var heights = (0..<20).map { CGFloat(50 + ($0 % 5) * 30) }
-        layout.replace(ids: ids, groups: ids) { CGSize(width: 100, height: heights[$0]) }
+        layout.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: 100, height: $0) })
 
         // Pure append fast path.
-        let moreIDs = (20..<45).map { "a\($0)" }
         let moreHeights = (20..<45).map { CGFloat(40 + ($0 % 7) * 25) }
-        layout.replaceItems(
-            20..<20, ids: moreIDs, groups: moreIDs,
-            sizes: moreHeights.map { CGSize(width: 100, height: $0) })
-        ids.append(contentsOf: moreIDs)
+        layout.replaceSizes(in: 20..<20, with: moreHeights.map { CGSize(width: 100, height: $0) })
         heights.append(contentsOf: moreHeights)
 
         // Size update + mid-list splice.
-        layout.setSizes(["a5": CGSize(width: 100, height: 320)])
+        layout.setSizes([(5, CGSize(width: 100, height: 320))])
         heights[5] = 320
-        layout.replaceItems(
-            10..<13, ids: ["mid"], groups: ["mid"], sizes: [CGSize(width: 100, height: 180)])
-        ids.replaceSubrange(10..<13, with: ["mid"])
+        layout.replaceSizes(in: 10..<13, with: [CGSize(width: 100, height: 180)])
         heights.replaceSubrange(10..<13, with: [180])
 
         var rebuilt = WaterfallLayout(
             columns: .fixed(3), columnSpacing: 8, rowSpacing: 8,
             insets: DisplayEdgeInsets(all: 8))
         rebuilt.setViewportWidth(600)
-        rebuilt.replace(ids: ids, groups: ids) { CGSize(width: 100, height: heights[$0]) }
+        rebuilt.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: 100, height: $0) })
 
         #expect(layout.contentSize == rebuilt.contentSize)
         #expect(layout.count == rebuilt.count)
@@ -186,8 +176,8 @@ struct WaterfallLayoutTests {
         #expect(!controller.isAwaitingInitialAlignment)
 
         // Two columns at width 436: (436 - 24 - 12) / 2 = 200 each.
-        let f0 = controller.itemFrame(forItemAt: 0)
-        let f1 = controller.itemFrame(forItemAt: 1)
+        let f0 = controller.layout.frame(forItemAt: 0)
+        let f1 = controller.layout.frame(forItemAt: 1)
         #expect(f0.width == 200)
         #expect(f1.width == 200)
         #expect(f0.minX == 12)
@@ -200,8 +190,8 @@ struct WaterfallLayoutTests {
 
         // Dynamic switch to 1D ListLayout reflows into single centered column.
         controller.setLayout(ListLayout(maxWidth: 360, horizontalPadding: 16))
-        let listF0 = controller.itemFrame(forItemAt: 0)
-        let listF1 = controller.itemFrame(forItemAt: 1)
+        let listF0 = controller.layout.frame(forItemAt: 0)
+        let listF1 = controller.layout.frame(forItemAt: 1)
         #expect(listF0.width == 360)
         #expect(listF0.minX == listF1.minX)
         #expect(listF1.minY > listF0.minY)
@@ -251,12 +241,12 @@ struct WaterfallLayoutTests {
 
         // 2. setLayout with identical item constraint must keep prepared sizes instead of
         //    re-reverting to estimated sizes.
-        let preparedHeight = controller.itemFrame(forItemAt: 23).height
+        let preparedHeight = controller.layout.frame(forItemAt: 23).height
         #expect(controller.preparedEntry(forItemAt: 23)?.height == preparedHeight)
         var updatedWaterfall = adaptive
         updatedWaterfall.rowSpacing = 24
         controller.setLayout(updatedWaterfall)
-        #expect(controller.itemFrame(forItemAt: 23).height == preparedHeight)
+        #expect(controller.layout.frame(forItemAt: 23).height == preparedHeight)
         #expect(controller.hasMeasuredSizes)
 
         // 3. Multi-column columnSelectionRects across endpoints in the same column must include
@@ -300,7 +290,7 @@ struct WaterfallLayoutTests {
                 itemSizes: ["s0": CGSize(width: 368, height: 145)], groupSizes: [:]))
         seeded.setViewportWidth(16)  // itemWidth == 0
         seeded.setViewportWidth(400)  // itemWidth == 368
-        #expect(seeded.itemFrame(forItemAt: 0).height == 145)
+        #expect(seeded.layout.frame(forItemAt: 0).height == 145)
     }
 
     #if os(macOS)

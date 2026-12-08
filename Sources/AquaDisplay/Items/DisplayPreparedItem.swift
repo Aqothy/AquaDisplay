@@ -52,7 +52,7 @@ extension DisplayPreparedItem {
 
     /// Clamps `rect` to `itemSize` on integral point boundaries and aligns multi-tile bounds to
     /// origin `0` along tiled axes so band tiling stays consistent.
-    public static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize) -> CGRect {
+    static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize) -> CGRect {
         let itemRect = CGRect(
             x: 0, y: 0, width: max(0, itemSize.width), height: max(0, itemSize.height))
         guard !itemRect.isEmpty else { return .zero }

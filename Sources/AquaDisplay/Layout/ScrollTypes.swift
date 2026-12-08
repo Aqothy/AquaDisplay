@@ -47,9 +47,10 @@ public protocol DisplayViewportHost: AnyObject {
     func setNeedsFrameUpdates(_ needed: Bool)
     /// Refreshes visible selection highlights after a selection change.
     func setNeedsSelectionDisplay()
-    /// Notifies the platform text input system before selected text content mutates.
+    /// Called before an item mutation changes the selected text, to notify the platform text input
+    /// system (on iOS, `UITextInputDelegate.textWillChange(_:)`).
     func selectedTextWillChange()
-    /// Notifies the platform text input system after selected text content mutates.
+    /// Called after the selected text changed, once the selection and prepared items are current.
     func selectedTextDidChange()
     /// Whether ``DisplayController/jumpToEnd(animated:)`` may animate smoothly via frame ticks.
     var animatesJumps: Bool { get }
@@ -87,42 +88,6 @@ public struct ScrollBehavior: Equatable, Sendable {
     public static let `default` = ScrollBehavior()
     /// Bottom-anchored scrolling that follows new content until the reader scrolls up (chats, live logs).
     public static let bottomPinned = ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)
-}
-
-/// Ephemeral scroll anchor captured before a layout mutation and resolved immediately afterward.
-///
-/// Includes fallback IDs above the anchor so the viewport stays anchored even if the top item is
-/// deleted or replaced during a splice. For persisting scroll position across view teardown or app
-/// relaunches, use ``DisplaySavedPlace``.
-public struct ReadingPlace: Equatable, Sendable {
-    public let anchorID: String
-    /// Distance in points from ``anchorID``'s top edge to the viewport top.
-    public let offsetIntoItem: CGFloat
-    public let groupID: String
-    /// Distance in points from the start of ``groupID`` to the viewport top.
-    public let offsetIntoGroup: CGFloat
-    // Copied slices (or empty when the anchor cannot be removed) so holding a ReadingPlace
-    // never shares a layout's backing arrays and triggers COW during splices.
-    /// Fallback item identifiers above ``anchorID`` checked in reverse order if ``anchorID`` is removed.
-    public let idsAbove: [String]
-    /// Fallback group identifiers parallel to ``idsAbove``.
-    public let groupsAbove: [String]
-
-    public init(
-        anchorID: String,
-        offsetIntoItem: CGFloat,
-        groupID: String,
-        offsetIntoGroup: CGFloat,
-        idsAbove: [String] = [],
-        groupsAbove: [String] = []
-    ) {
-        self.anchorID = anchorID
-        self.offsetIntoItem = offsetIntoItem
-        self.groupID = groupID
-        self.offsetIntoGroup = offsetIntoGroup
-        self.idsAbove = idsAbove
-        self.groupsAbove = groupsAbove
-    }
 }
 
 /// Compact, persistable scroll position returned by ``DisplayController/savedPlace()``.
@@ -178,19 +143,19 @@ public struct DisplayMeasuredSizes: Equatable, Sendable {
 
 /// State machine tracking whether a ``ScrollBehavior/bottomPinned`` controller is following the end
 /// of the document.
-public struct FollowState: Equatable, Sendable {
-    public private(set) var isFollowing: Bool
+struct FollowState: Equatable, Sendable {
+    private(set) var isFollowing: Bool
     /// Whether scrolling or resizing until the end becomes visible automatically resumes following
     /// (`false` after an explicit upward reader scroll).
-    public private(set) var resumesWhenEndBecomesVisible: Bool
+    private(set) var resumesWhenEndBecomesVisible: Bool
 
-    public init(isFollowing: Bool = true) {
+    init(isFollowing: Bool = true) {
         self.isFollowing = isFollowing
         self.resumesWhenEndBecomesVisible = isFollowing
     }
 
     /// Updates state in response to a classified user scroll gesture.
-    public mutating func note(_ scroll: ScrollFollowPolicy.ReaderScroll) {
+    mutating func note(_ scroll: ScrollFollowPolicy.ReaderScroll) {
         switch scroll {
         case .awayFromEnd:
             isFollowing = false
@@ -202,19 +167,19 @@ public struct FollowState: Equatable, Sendable {
     }
 
     /// Re-enables following when the end becomes visible and ``resumesWhenEndBecomesVisible`` is `true`.
-    public mutating func noteEndVisible(_ isVisible: Bool) {
+    mutating func noteEndVisible(_ isVisible: Bool) {
         if isVisible, resumesWhenEndBecomesVisible { isFollowing = true }
     }
 
     /// Temporarily pauses following while content expands in place, resuming automatically once the
     /// end is visible again.
-    public mutating func noteExpansion() {
+    mutating func noteExpansion() {
         isFollowing = false
         resumesWhenEndBecomesVisible = true
     }
 
     /// Immediately resumes following after an explicit jump to the end.
-    public mutating func noteJumpToEnd() {
+    mutating func noteJumpToEnd() {
         isFollowing = true
         resumesWhenEndBecomesVisible = true
     }
@@ -222,14 +187,14 @@ public struct FollowState: Equatable, Sendable {
 
 /// Thresholds and classification rules used to distinguish intentional reader scrolling from
 /// sub-point jitter when tracking ``FollowState``.
-public enum ScrollFollowPolicy {
+enum ScrollFollowPolicy {
     /// Minimum vertical movement in points required to register as a scroll.
-    public static let minimumMovement: CGFloat = 0.5
+    static let minimumMovement: CGFloat = 0.5
     /// Distance in points from the document bottom considered "at the end".
-    public static let nearEndDistance: CGFloat = 24
+    static let nearEndDistance: CGFloat = 24
 
     /// Direction outcome of a reader-initiated scroll.
-    public enum ReaderScroll: Equatable, Sendable {
+    enum ReaderScroll: Equatable, Sendable {
         /// The reader scrolled away from the end or stopped before reaching it.
         case awayFromEnd
         /// The reader scrolled downward into the near-end zone.
@@ -238,7 +203,7 @@ public enum ScrollFollowPolicy {
 
     /// Classifies a scroll from `from` to `to` (clamped to `0...endTop`), returning `nil` if the
     /// movement does not exceed ``minimumMovement``.
-    public static func readerScroll(
+    static func readerScroll(
         from: CGFloat, to: CGFloat, endTop: CGFloat, isNearBottom: Bool
     ) -> ReaderScroll? {
         func clamped(_ top: CGFloat) -> CGFloat { min(max(top, 0), endTop) }

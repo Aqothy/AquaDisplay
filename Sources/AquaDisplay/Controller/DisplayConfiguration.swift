@@ -98,7 +98,7 @@ public struct DisplayPlacementMetrics: Sendable {
 
 /// Platform accessibility motion preference helper.
 @MainActor
-public enum DisplayMotion {
+enum DisplayMotion {
     /// Whether the user has enabled Reduce Motion in system accessibility settings.
     public static var isReduced: Bool {
         #if os(macOS)

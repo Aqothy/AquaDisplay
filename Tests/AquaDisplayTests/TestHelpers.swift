@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import Testing
 
 @testable import AquaDisplay
 @testable import AquaText
@@ -77,6 +78,8 @@ final class FakeDisplayHost: DisplayViewportHost {
     var isContentVisible = false
     var placementRequests = 0
     var selectionDisplayRequests = 0
+    var selectedTextWillChangeCount = 0
+    var selectedTextDidChangeCount = 0
     var needsFrameUpdates = false
     var animatesJumps = false
     var stopDecelerationCount = 0
@@ -113,6 +116,17 @@ final class FakeDisplayHost: DisplayViewportHost {
         selectionDisplayRequests += 1
     }
 
+    func selectedTextWillChange() {
+        // A will without its did means the controller interleaved two edits.
+        #expect(selectedTextWillChangeCount == selectedTextDidChangeCount)
+        selectedTextWillChangeCount += 1
+    }
+
+    func selectedTextDidChange() {
+        selectedTextDidChangeCount += 1
+        #expect(selectedTextWillChangeCount == selectedTextDidChangeCount)
+    }
+
     func stopDeceleration() {
         stopDecelerationCount += 1
     }
@@ -129,19 +143,22 @@ struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
     let selectionGroupID: String?
     let text: String
     let isSelectable: Bool
+    let copyBreak: CopyBreak
 
     init(
         id: String,
         text: String,
         groupID: String? = nil,
         selectionGroupID: String? = nil,
-        isSelectable: Bool = true
+        isSelectable: Bool = true,
+        copyBreak: CopyBreak = .line
     ) {
         self.id = id
         self.groupID = groupID ?? id
         self.selectionGroupID = selectionGroupID
         self.text = text
         self.isSelectable = isSelectable
+        self.copyBreak = copyBreak
     }
 
     func selectableUTF16Length(context: DisplayContext) -> Int? {
