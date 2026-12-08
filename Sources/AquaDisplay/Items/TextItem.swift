@@ -130,13 +130,17 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     public func prepare(
         for constraint: DisplaySizeConstraint,
         context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         let textWidth = max(1, constraint.width - insets.leading - insets.trailing)
-        // `previous` always has this item's content version, so only the width can differ.
-        let layout =
-            (previous as? Prepared)?.layout.resized(toWidth: textWidth)
-            ?? TextLayoutEngine.layout(content, width: textWidth, options: options)
+        let layout: TextLayout =
+            if case .resized(let prev as Prepared) = previous {
+                prev.layout.resized(toWidth: textWidth)
+            } else {
+                TextLayoutEngine.layout(
+                    Self.splitLineBreakParagraphs(content), width: textWidth, options: options,
+                    previous: (previous?.item as? Prepared)?.layout.prepared)
+            }
 
         let origin = CGPoint(x: insets.leading, y: insets.top)
         let rawHeight = max(1, ceil(insets.top + layout.size.height + insets.bottom))
@@ -160,6 +164,51 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             size: size,
             backgroundShape: shape,
             isSelectable: isSelectable)
+    }
+
+    // Splits single-paragraph text at hard newlines so `PreparedText(previous:)` reuses
+    // unchanged preceding paragraphs on streaming updates without re-measuring them.
+    private static func splitLineBreakParagraphs(_ content: StyledText) -> StyledText {
+        guard content.paragraphs.count <= 1, content.length > 0 else { return content }
+        let base = content.paragraphs.first ?? StyledParagraph(start: 0)
+        guard base.start == 0, base.firstLineIndent == 0, base.spacingBefore == 0 else {
+            return content
+        }
+        var starts: [Int] = []
+        let scanned = content.text.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            var utf16 = 0
+            for byte in buf {
+                if byte < 0x80 {
+                    utf16 += 1
+                    if byte == 0x0A, utf16 < content.length { starts.append(utf16) }
+                } else if byte >= 0xF0 {
+                    utf16 += 2
+                } else if byte >= 0xC0 {
+                    utf16 += 1
+                }
+            }
+            return true
+        }
+        if scanned != true {
+            var utf16 = 0
+            for unit in content.text.utf16 {
+                utf16 += 1
+                if unit == 0x0A, utf16 < content.length { starts.append(utf16) }
+            }
+        }
+        guard !starts.isEmpty else { return content }
+        var split = content
+        var paragraphs: [StyledParagraph] = []
+        paragraphs.reserveCapacity(starts.count + 1)
+        paragraphs.append(base)
+        for start in starts {
+            paragraphs.append(
+                StyledParagraph(
+                    start: start, firstLineIndent: base.headIndent, headIndent: base.headIndent,
+                    spacingBefore: 0, alignment: base.alignment))
+        }
+        split.paragraphs = paragraphs
+        return split
     }
 
     struct Prepared: SelectablePreparedItem {

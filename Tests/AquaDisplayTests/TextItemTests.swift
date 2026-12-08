@@ -46,7 +46,8 @@ struct TextItemTests {
             item.prepare(for: DisplaySizeConstraint(width: 480), context: ctx, previous: nil)
                 as? TextItem.Prepared)
         let narrow = try #require(
-            item.prepare(for: DisplaySizeConstraint(width: 240), context: ctx, previous: wide)
+            item.prepare(
+                for: DisplaySizeConstraint(width: 240), context: ctx, previous: .resized(wide))
                 as? TextItem.Prepared)
 
         #expect(narrow.layout.prepared === wide.layout.prepared)
@@ -65,9 +66,68 @@ struct TextItemTests {
             borderWidth: 1,
             borderColor: .tertiary)
         let grown = try #require(
-            grownItem.prepare(for: DisplaySizeConstraint(width: 480), context: ctx, previous: nil)
+            grownItem.prepare(
+                for: DisplaySizeConstraint(width: 480), context: ctx, previous: .updated(wide))
                 as? TextItem.Prepared)
+        #expect(grown.layout.string == grownItem.content.text)
         #expect(grown.unchangedHeight(from: wide) > wide.size.height - 60)
+    }
+
+    @Test func textItemStreamsMultiParagraphTextIncrementallyAcrossUpdates() async throws {
+        let ctx = DisplayContext(appearance: .testAppearance)
+        let leading = (0..<20).map { "Line \($0): 流式渲染测试 café مرحبا 🚀" }.joined(separator: "\n")
+        let initial = TextItem(id: "stream", text: leading + "\nTail start")
+        let grown = TextItem(id: "stream", text: leading + "\nTail start and more streamed text")
+
+        let first = try #require(
+            initial.prepare(for: DisplaySizeConstraint(width: 360), context: ctx, previous: nil)
+                as? TextItem.Prepared)
+        let incremental = try #require(
+            grown.prepare(
+                for: DisplaySizeConstraint(width: 360), context: ctx, previous: .updated(first))
+                as? TextItem.Prepared)
+        let fresh = try #require(
+            grown.prepare(for: DisplaySizeConstraint(width: 360), context: ctx, previous: nil)
+                as? TextItem.Prepared)
+
+        #expect(first.layout.prepared.paragraphs.count == 21)
+        #expect(incremental.layout.prepared.paragraphs.count == 21)
+        #expect(incremental.size == fresh.size)
+        #expect(incremental.layout.lines == fresh.layout.lines)
+        #expect(incremental.layout.string == grown.content.text)
+        #expect(incremental.unchangedHeight(from: first) > 0)
+        // Verify controller passes `.updated` when content changes under the same theme.
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 360, height: 600)))
+        controller.setItems([initial])
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(host.isContentVisible)
+        controller.updateItems([(0, grown)])
+        let req = controller.prepareRequest(forItemAt: 0)
+        if case .updated(let prev as TextItem.Prepared) = req.previous {
+            #expect(prev.layout.string == initial.content.text)
+        } else {
+            Issue.record("Expected .updated previous prepared item after content change")
+        }
+        controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 360, height: 600))
+        let updated = try #require(controller.preparedEntry(forItemID: "stream")?.content as? TextItem.Prepared)
+        #expect(updated.layout.string == grown.content.text)
+        #expect(updated.size == fresh.size)
+
+        // Hanging indent (`firstLineIndent == 0, headIndent > 0`) must stay indented after `\n`.
+        var hanging = StyledText("First line\nSecond line", font: .system(size: 15))
+        hanging.paragraphs = [StyledParagraph(start: 0, firstLineIndent: 0, headIndent: 24)]
+        let hangingPrepared = try #require(
+            TextItem(id: "hang", styledText: hanging)
+                .prepare(for: DisplaySizeConstraint(width: 300), context: ctx, previous: nil)
+                as? TextItem.Prepared)
+        #expect(hangingPrepared.layout.lines.count == 2)
+        #expect(hangingPrepared.layout.lines[0].x == 0)
+        #expect(hangingPrepared.layout.lines[1].x == 24)
     }
 
     @Test func textItemAdaptsToLightAndDarkAppearanceWithoutRepreparing() throws {

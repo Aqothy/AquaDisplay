@@ -7,8 +7,8 @@ import Synchronization
 /// queue, scroll anchoring, and cross-item text selection.
 ///
 /// Create one `DisplayController` per scrollable surface, populate it with
-/// ``setItems(_:measuredSizes:)`` (or incremental splices via ``replaceItems(_:with:sizes:prebuilt:)``
-/// and ``updateItems(_:sizes:prebuilt:)``, batched with ``updating(_:)``), and pass it to
+/// ``setItems(_:measuredSizes:)`` (or incremental splices via ``replaceItems(_:with:sizes:prepared:)``
+/// and ``updateItems(_:sizes:prepared:)``, batched with ``updating(_:)``), and pass it to
 /// ``DisplayView``, `DisplayDocumentView` (macOS), or `DisplayScrollView` (iOS).
 ///
 /// `DisplayController` conforms to `Observable` with ``isEndVisible`` tracked so SwiftUI views can
@@ -507,15 +507,16 @@ public final class DisplayController {
             return PendingSplice(
                 range: prefix..<(oldCount - suffix), items: Array(newItems[prefix..<(newCount - suffix)]))
         }
+        var dropped: [PreparedEntry] = []
         if matchedPrefix < items.count, !preparedCache.isEmpty || !measuredItemSizes.isEmpty {
             let newIDs = Set(ids)
-            let dropped = preparedCache.removeAll(notIn: newIDs)
+            dropped = preparedCache.removeAll(notIn: newIDs)
             // Evicted items keep a measured size without a prepared entry.
             for id in measuredItemSizes.keys where !newIDs.contains(id) {
                 measuredItemSizes.removeValue(forKey: id)
             }
-            releaseOffMain(consume dropped)
         }
+        var oldItems: [any DisplayItem] = []
         changeGeometry {
             let constraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
             let currentItemWidth = itemWidth
@@ -527,6 +528,7 @@ public final class DisplayController {
                 return rememberedSize(for: newItems[n], itemWidth: currentItemWidth)
                     ?? newItems[n].estimatedSize(for: constraint, context: context)
             }
+            oldItems = items
             items = newItems
             expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
             itemVersions = versions
@@ -536,6 +538,7 @@ public final class DisplayController {
             layout.replaceSizes(in: 0..<layout.count, with: sizes)
         }
         finishSelectionEdit()
+        releaseOffMain(consume dropped, consume oldItems)
         if selection != nil, !hasValidSelection { setSelection(nil) }
         requestWork()
     }
@@ -575,46 +578,63 @@ public final class DisplayController {
     ///   - range: Index range in ``items`` to replace (use `items.count..<items.count` to append).
     ///   - replacement: New items to insert.
     ///   - sizes: Optional known sizes keyed by item ID.
-    ///   - prebuilt: Optional pre-prepared entries keyed by item ID to store immediately.
+    ///   - prepared: Optional prepared items already built for the current width and theme, keyed
+    ///     by item ID. The controller stamps their post-splice ``LayoutKey``, caches them, and uses
+    ///     them for selection edits without falling back to un-prepared text builders.
     public func replaceItems(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize] = [:], prebuilt: [String: PreparedEntry] = [:]
+        sizes: [String: CGSize] = [:], prepared: [String: any DisplayPreparedItem] = [:]
     ) {
         let previousExpandables = expandableCount
-        splice(range, with: replacement, sizes: sizes, prebuilt: prebuilt)
+        splice(range, with: replacement, sizes: sizes, prepared: prepared)
         if expandableCount > previousExpandables { backfill = .needsRebuild }
         noteActivity()
         requestWork()
     }
 
-    /// ``replaceItems(_:with:sizes:prebuilt:)`` without scheduling preparation.
+    /// ``replaceItems(_:with:sizes:prepared:)`` without scheduling preparation.
     func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize], prebuilt: [String: PreparedEntry]
+        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem]
     ) {
-        beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prebuilt: prebuilt) }
+        beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prepared: prepared) }
         var old: [String: (item: any DisplayItem, version: Int, size: CGSize)] = [:]
+        old.reserveCapacity(range.count)
         for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.size(at: i)) }
         let defaultConstraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
+        let currentConstraint = viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
+        let themeVersion = appearance.themeVersion
         var newVersions: [Int] = []
         newVersions.reserveCapacity(replacement.count)
         var newSizes: [CGSize] = []
         newSizes.reserveCapacity(replacement.count)
+        var discardedEntries: [PreparedEntry] = []
 
         for item in replacement {
             let id = item.id
             let previous = old[id]
             let sameContent = previous.map { $0.item.isContentEqual(to: item) } ?? false
+            let version: Int
             if let previous {
-                newVersions.append(sameContent ? previous.version : previous.version + 1)
+                version = sameContent ? previous.version : previous.version + 1
                 if !sameContent { measuredItemSizes.removeValue(forKey: id) }
             } else {
-                newVersions.append(0)
+                version = 0
             }
-            let entry = prebuilt[id]
-            if let entry { recordPreparedItem(entry) }
+            newVersions.append(version)
+            let preparedContent = prepared[id]
+            if let preparedContent, let currentConstraint {
+                let entry = PreparedEntry(
+                    itemID: id,
+                    key: LayoutKey(
+                        contentVersion: version, constraint: currentConstraint,
+                        themeVersion: themeVersion),
+                    content: preparedContent)
+                if let replaced = preparedCache.insert(entry) { discardedEntries.append(replaced) }
+                measuredItemSizes[id] = entry.size
+            }
             let resolved =
-                sizes[id] ?? entry?.size ?? (sameContent ? previous?.size : nil)
+                sizes[id] ?? preparedContent?.size ?? (sameContent ? previous?.size : nil)
                 ?? rememberedSize(for: item)
             newSizes.append(
                 resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
@@ -623,7 +643,7 @@ public final class DisplayController {
         if !old.isEmpty {
             let kept = Set(replacement.lazy.map(\.id))
             for id in old.keys where !kept.contains(id) {
-                preparedCache.remove(id)
+                if let dropped = preparedCache.remove(id) { discardedEntries.append(dropped) }
                 measuredItemSizes.removeValue(forKey: id)
             }
         }
@@ -642,6 +662,7 @@ public final class DisplayController {
             layout.replaceSizes(in: range, with: newSizes)
         }
         finishSelectionEdit()
+        releaseOffMain(consume discardedEntries, consume old)
         if selection != nil, !hasValidSelection { setSelection(nil) }
     }
 
@@ -649,11 +670,13 @@ public final class DisplayController {
     /// layout index.
     ///
     /// Entries whose `index` is out of bounds or whose `item.id` does not match `items[index].id`
-    /// are ignored. Changed items given neither a size nor a prebuilt entry are scheduled for
-    /// preparation; pass sizes when you store prepared entries yourself, as when streaming.
+    /// are ignored. Changed items given neither a size nor a prepared item are scheduled for
+    /// preparation. When `prepared` holds an item's prepared output for the current width and theme,
+    /// the controller stamps its post-update ``LayoutKey``, caches it, and avoids falling back to
+    /// un-prepared text builders during selection edits.
     public func updateItems(
         _ updates: [(index: Int, item: any DisplayItem)], sizes: [String: CGSize] = [:],
-        prebuilt: [String: PreparedEntry] = [:]
+        prepared: [String: any DisplayPreparedItem] = [:]
     ) {
         beginSelectionEdit { window in
             let valid = updates.filter {
@@ -662,34 +685,53 @@ public final class DisplayController {
             guard let lower = valid.map(\.index).min(), let upper = valid.map(\.index).max() else { return nil }
             var replacement = Array(items[lower...upper])
             for update in valid { replacement[update.index - lower] = update.item }
-            return PendingSplice(range: lower..<(upper + 1), items: replacement, prebuilt: prebuilt)
+            return PendingSplice(range: lower..<(upper + 1), items: replacement, prepared: prepared)
         }
         var resolvedSizes = sizes
         var needsPreparation = false
+        let currentConstraint = viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
+        let themeVersion = appearance.themeVersion
+        var discardedEntries: [PreparedEntry] = []
+        var discardedItems: [any DisplayItem] = []
         changeGeometry(preservesIDs: true) {
             for (index, item) in updates
             where items.indices.contains(index) && items[index].id == item.id {
                 let changed = !items[index].isContentEqual(to: item)
+                let preparedContent = prepared[item.id]
                 if changed {
                     itemVersions[index] &+= 1
-                    if resolvedSizes[item.id] == nil && prebuilt[item.id] == nil {
+                    if resolvedSizes[item.id] == nil && preparedContent == nil {
                         measuredItemSizes.removeValue(forKey: item.id)
                         needsPreparation = true
                     }
+                    discardedItems.append(items[index])
                 }
                 if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
                 if item is any ExpandableDisplayItem { expandableCount += 1 }
                 items[index] = item
                 itemSelectionGroups[index] = item.selectionGroupID
-                if let entry = prebuilt[item.id] {
-                    recordPreparedItem(entry)
-                    resolvedSizes[item.id] = entry.size
+                if let preparedContent {
+                    if let currentConstraint {
+                        let entry = PreparedEntry(
+                            itemID: item.id,
+                            key: LayoutKey(
+                                contentVersion: itemVersions[index],
+                                constraint: currentConstraint,
+                                themeVersion: themeVersion),
+                            content: preparedContent)
+                        if let replaced = preparedCache.insert(entry) {
+                            discardedEntries.append(replaced)
+                        }
+                        measuredItemSizes[item.id] = entry.size
+                    }
+                    resolvedSizes[item.id] = preparedContent.size
                 }
                 if changed { itemIndex.setSelectableSpan(selectableSpan(for: item), at: index) }
             }
             layout.setSizes(indexed(resolvedSizes))
         }
         finishSelectionEdit()
+        releaseOffMain(consume discardedEntries, consume discardedItems)
         noteActivity()
         if needsPreparation { requestWork() }
     }

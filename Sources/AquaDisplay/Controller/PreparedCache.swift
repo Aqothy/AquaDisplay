@@ -25,11 +25,14 @@ struct PreparedCache: Sendable {
 
     subscript(id: String) -> PreparedEntry? { entries[id] }
 
-    mutating func insert(_ entry: PreparedEntry) {
-        if let old = entries.updateValue(entry, forKey: entry.itemID) {
+    @discardableResult
+    mutating func insert(_ entry: PreparedEntry) -> PreparedEntry? {
+        let old = entries.updateValue(entry, forKey: entry.itemID)
+        if let old {
             bytes -= old.content.retainedBytes
         }
         bytes += entry.content.retainedBytes
+        return old
     }
 
     @discardableResult

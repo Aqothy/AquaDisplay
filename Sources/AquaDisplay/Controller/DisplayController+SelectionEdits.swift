@@ -32,7 +32,7 @@ extension DisplayController {
     struct PendingSplice {
         let range: Range<Int>
         let items: [any DisplayItem]
-        var prebuilt: [String: PreparedEntry] = [:]
+        var prepared: [String: any DisplayPreparedItem] = [:]
 
         /// Whether the splice replaces any of the items in `window`, or inserts among them.
         func touches(_ window: ClosedRange<Int>) -> Bool {
@@ -505,7 +505,7 @@ extension DisplayController {
         }
         let item = splice.items[index - range.lowerBound]
         guard let selectable = item as? any SelectableDisplayItem, selectable.isSelectable else { return nil }
-        if let prepared = splice.prebuilt[item.id]?.content as? any SelectablePreparedItem {
+        if let prepared = splice.prepared[item.id] as? any SelectablePreparedItem {
             return prepared.selectableLength
         }
         return selectable.selectableUTF16Length(context: context)
@@ -515,14 +515,16 @@ extension DisplayController {
         itemIndex.isSelectable(at: index) ? selectionSource(ofItemAt: index) : nil
     }
 
-    fileprivate func source(of item: any DisplayItem, prebuilt: [String: PreparedEntry]) -> SelectionSource? {
+    fileprivate func source(
+        of item: any DisplayItem, prepared: [String: any DisplayPreparedItem]
+    ) -> SelectionSource? {
         guard let selectable = item as? any SelectableDisplayItem, selectable.isSelectable else { return nil }
         if let placeholder = item as? any ExpandableDisplayItem,
             let rendered = placeholder.renderedSelectableText(context: context)
         {
             return SelectionSource(rendered: rendered, of: item, context: context)
         }
-        if let prepared = prebuilt[item.id]?.content as? any SelectablePreparedItem {
+        if let prepared = prepared[item.id] as? any SelectablePreparedItem {
             return SelectionSource(text: prepared.selectableString)
         }
         return selectable.selectableText(context: context).map(SelectionSource.init(text:))
@@ -560,7 +562,7 @@ extension DisplayController {
             return controller.source(ofItemAt: k < 0 ? index : index - splice.items.count + splice.range.count)
         }
         if let source = newSources[k] { return source }
-        let source = controller.source(of: splice.items[k], prebuilt: splice.prebuilt)
+        let source = controller.source(of: splice.items[k], prepared: splice.prepared)
         newSources[k] = .some(source)
         return source
     }

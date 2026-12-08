@@ -26,7 +26,8 @@ private struct ParagraphsItem: SelectableDisplayItem, Equatable {
     }
 
     func prepare(
-        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         TestTextItem(id: id, text: text).prepare(for: constraint, context: context, previous: previous)
     }
@@ -58,7 +59,8 @@ private struct DocumentPlaceholder: ExpandableDisplayItem, SelectableDisplayItem
     }
 
     func prepare(
-        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         EmptyPreparedItem(width: constraint.width, height: 80)
     }

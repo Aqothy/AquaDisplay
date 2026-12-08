@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AquaDisplay
@@ -719,5 +720,83 @@ struct DisplayControllerTests {
         #expect(evictedIDs == ["item-6", "item-5", "item-4", "item-3", "item-2"])
         #expect(Set(cache.entries.keys) == ["item-0", "item-1", "item-7"])
         #expect(cache.bytes == 300)
+    }
+
+    @Test func updateAndReplacePreparedStampsPostUpdateKeyAndAvoidsTextFallback() async throws {
+        final class Counter: Sendable {
+            let calls = Mutex<Int>(0)
+        }
+        final class FlagBox: Sendable {
+            let onMain = Mutex<Bool?>(nil)
+        }
+        final class DeinitProbe: Sendable {
+            let box: FlagBox
+            init(_ box: FlagBox) { self.box = box }
+            deinit { box.onMain.withLock { $0 = Thread.isMainThread } }
+        }
+        struct TrackedItem: SelectableDisplayItem, Equatable {
+            let id: String
+            let text: String
+            let fallbackCalls: Counter
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.id == rhs.id && lhs.text == rhs.text
+            }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 24)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext,
+                previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                Prepared(text: text, width: constraint.width, probe: nil)
+            }
+            func selectableUTF16Length(context: DisplayContext) -> Int? { text.utf16.count }
+            func selectableText(context: DisplayContext) -> String? {
+                fallbackCalls.calls.withLock { $0 += 1 }
+                return text
+            }
+            struct Prepared: SelectablePreparedItem {
+                let text: String
+                let width: CGFloat
+                let probe: DeinitProbe?
+                var size: CGSize { CGSize(width: width, height: 30) }
+                var textSegments: [TextSegment] { [] }
+                var selectableString: String { text }
+                var selectableLength: Int { text.utf16.count }
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+            }
+        }
+
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(400)
+        let fallbackCalls = Counter()
+        let firstDroppedOnMain = FlagBox()
+        let firstItem = TrackedItem(id: "r0", text: "hello world", fallbackCalls: fallbackCalls)
+        controller.replaceItems(
+            0..<0, with: [firstItem],
+            prepared: ["r0": TrackedItem.Prepared(text: "hello world", width: 400, probe: DeinitProbe(firstDroppedOnMain))])
+        #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
+
+        // Select inside r0, then update with `prepared:`: must stamp post-update version,
+        // read selectableString from `prepared:` (zero fallback calls), and drop old entry off-main.
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "r0", offset: 0),
+                focus: TextPosition(itemID: "r0", offset: 5)))
+        let updatedItem = TrackedItem(id: "r0", text: "hello world!", fallbackCalls: fallbackCalls)
+        controller.updateItems(
+            [(0, updatedItem)],
+            prepared: ["r0": TrackedItem.Prepared(text: "hello world!", width: 400, probe: nil)])
+        #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
+        #expect(controller.preparedEntry(forItemID: "r0")?.key.contentVersion == 1)
+        #expect(fallbackCalls.calls.withLock { $0 } == 0)
+        #expect(controller.selectedText() == "hello")
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while firstDroppedOnMain.onMain.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(firstDroppedOnMain.onMain.withLock { $0 } == false)
     }
 }

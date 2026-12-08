@@ -183,14 +183,14 @@ struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
 
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         let available = max(1, constraint.width)
         let styled = StyledText(text, font: TestFonts.body)
         let options = TextLayoutOptions(lineSpacing: 2)
         let layout = TextLayoutEngine.layout(
             styled, width: available, options: options,
-            previous: (previous as? Prepared)?.layout.prepared)
+            previous: (previous?.item as? Prepared)?.layout.prepared)
         let origin = CGPoint(x: 0, y: 6)
         return Prepared(
             layout: layout, origin: origin,
@@ -254,7 +254,7 @@ struct LazyPlaceholderItem: ExpandableDisplayItem, SelectableDisplayItem, Equata
 
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         EmptyPreparedItem(width: constraint.width, height: estimated)
     }
@@ -286,7 +286,7 @@ struct WideCodeTestItem: SelectableDisplayItem, Equatable {
 
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         let prepared = PreparedText(
             code: code, font: TestFonts.code, lineHeight: TestFonts.code.lineHeight + 4,
@@ -348,7 +348,7 @@ struct OverlayTestItem: DisplayItem, Equatable {
 
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         Prepared(
             size: CGSize(width: constraint.width, height: height),

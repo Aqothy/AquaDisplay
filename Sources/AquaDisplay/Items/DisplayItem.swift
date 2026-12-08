@@ -136,6 +136,26 @@ public struct DisplayAccessibilityDescriptor: Equatable, Sendable {
     }
 }
 
+/// The item's prior prepared output passed to ``DisplayItem/prepare(for:context:previous:)``.
+///
+/// Distinguishing a pure constraint change (``.resized``) from a content update (``.updated``)
+/// prevents items from accidentally resizing stale content when their text or data changed.
+public enum DisplayPreviousPrepared: Sendable {
+    /// Content and theme did not change — only the layout constraint (such as width) changed, so
+    /// width-independent state can be resized directly.
+    case resized(any DisplayPreparedItem)
+    /// Content changed under the same theme — reuse unchanged prefixes (for example via
+    /// `PreparedText(_:options:previous:)`) rather than resizing directly.
+    case updated(any DisplayPreparedItem)
+
+    /// The underlying prepared item regardless of whether content changed.
+    public var item: any DisplayPreparedItem {
+        switch self {
+        case .resized(let prepared), .updated(let prepared): prepared
+        }
+    }
+}
+
 /// An immutable value describing one virtualized item displayed by a ``DisplayController``.
 ///
 /// Conform to `DisplayItem` (and optionally ``SelectableDisplayItem``, ``AccessibleDisplayItem``,
@@ -166,11 +186,14 @@ public protocol DisplayItem: Sendable {
     /// Computes exact geometry and prepares drawing state for `constraint`.
     ///
     /// Invoked off the main thread (and synchronously for visible items during live resize).
-    /// When `previous` is non-nil, its content version and theme version match this item, so you
-    /// can reuse width-independent state such as `PreparedText` via `TextLayout.resized(toWidth:)`.
+    /// When `previous` is ``DisplayPreviousPrepared/resized(_:)``, content and theme match this
+    /// item so width-independent state can be resized directly (for example via
+    /// `TextLayout.resized(toWidth:)`). When `previous` is ``DisplayPreviousPrepared/updated(_:)``,
+    /// content changed under the same theme so you can incrementally reuse unchanged prefixes
+    /// (for example via `PreparedText(_:options:previous:)`).
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem
 }
 

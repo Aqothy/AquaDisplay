@@ -7,7 +7,7 @@ actor LayoutQueue {
         let item: any DisplayItem
         let key: LayoutKey
         let context: DisplayContext
-        var previous: (any DisplayPreparedItem)?
+        var previous: DisplayPreviousPrepared?
 
         func prepare() -> PreparedEntry {
             PreparedEntry(

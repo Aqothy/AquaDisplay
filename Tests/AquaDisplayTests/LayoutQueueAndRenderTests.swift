@@ -38,7 +38,7 @@ private struct GatedItem: DisplayItem {
 
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: (any DisplayPreparedItem)?
+        previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         let count = runs.value.withLock {
             $0 += 1
@@ -386,7 +386,7 @@ struct BandPlacementTests {
         }
         func prepare(
             for constraint: DisplaySizeConstraint, context: DisplayContext,
-            previous: (any DisplayPreparedItem)?
+            previous: DisplayPreviousPrepared?
         ) -> any DisplayPreparedItem {
             let wide = WideCodeTestItem(id: id, code: code).prepare(
                 for: constraint, context: context, previous: nil)

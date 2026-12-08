@@ -11,6 +11,20 @@ func releaseOffMain(_ values: consuming some Collection & Sendable) {
     Task.detached(priority: .utility) { [values = consume values] in withExtendedLifetime(values) {} }
 }
 
+func releaseOffMain(
+    _ first: consuming some Collection & Sendable,
+    _ second: consuming some Collection & Sendable
+) {
+    guard !first.isEmpty || !second.isEmpty else { return }
+    Task.detached(priority: .utility) { [first = consume first, second = consume second] in
+        withExtendedLifetime((first, second)) {}
+    }
+}
+
+func releaseOffMain(_ value: consuming some Sendable) {
+    Task.detached(priority: .utility) { [value = consume value] in withExtendedLifetime(value) {} }
+}
+
 extension DisplayController {
     /// Returns the expected ``LayoutKey`` for the item at `index` under the current width and theme version.
     public func currentKey(forItemAt index: Int) -> LayoutKey {
@@ -35,9 +49,9 @@ extension DisplayController {
         }
     }
 
-    /// Caches `entry` and its measured size.
+    /// Caches `entry` and its measured size, releasing any replaced entry off the main thread.
     func recordPreparedItem(_ entry: PreparedEntry) {
-        preparedCache.insert(entry)
+        if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
         measuredItemSizes[entry.itemID] = entry.size
     }
 
@@ -80,14 +94,20 @@ extension DisplayController {
         releaseOffMain(consume old)
     }
 
+    private func previousPrepared(from entry: PreparedEntry?, for key: LayoutKey)
+        -> DisplayPreviousPrepared?
+    {
+        guard let entry, entry.key.themeVersion == key.themeVersion else { return nil }
+        return entry.key.contentVersion == key.contentVersion
+            ? .resized(entry.content) : .updated(entry.content)
+    }
+
     func prepareRequest(forItemAt index: Int) -> LayoutQueue.PrepareRequest {
         let item = items[index]
         let key = currentKey(forItemAt: index)
-        let prev = preparedCache[item.id].flatMap {
-            ($0.key.contentVersion == key.contentVersion && $0.key.themeVersion == key.themeVersion)
-                ? $0.content : nil
-        }
-        return LayoutQueue.PrepareRequest(item: item, key: key, context: context, previous: prev)
+        return LayoutQueue.PrepareRequest(
+            item: item, key: key, context: context,
+            previous: previousPrepared(from: preparedCache[item.id], for: key))
     }
 
     /// Returns the cached ``PreparedEntry`` for `id`, or `nil` if not currently cached.
@@ -143,10 +163,13 @@ extension DisplayController {
         guard !requests.isEmpty else { return }
         var sizes: [String: CGSize] = [:]
         sizes.reserveCapacity(requests.count)
+        var discarded: [PreparedEntry] = []
         for entry in concurrentMap(requests, { $0.prepare() }) {
-            recordPreparedItem(entry)
+            if let old = preparedCache.insert(entry) { discarded.append(old) }
+            measuredItemSizes[entry.itemID] = entry.size
             sizes[entry.itemID] = entry.size
         }
+        releaseOffMain(consume discarded)
         setSizes(sizes)
         trimPreparedItems()
     }
@@ -410,15 +433,13 @@ extension DisplayController {
                 contentVersion: version, constraint: constraint, themeVersion: themeVersion)
             let existing = preparedCache[id]
             guard existing?.key != key else { return false }
-            let prev = existing.flatMap {
-                ($0.key.contentVersion == version && $0.key.themeVersion == themeVersion)
-                    ? $0.content : nil
-            }
             jobs.append(
                 LayoutQueue.Job(
                     id: "prepare|\(id)",
                     work: .prepare(
-                        LayoutQueue.PrepareRequest(item: item, key: key, context: ctx, previous: prev)),
+                        LayoutQueue.PrepareRequest(
+                            item: item, key: key, context: ctx,
+                            previous: previousPrepared(from: existing, for: key))),
                     priority: viewportDistance(ofItemAt: i, top: top, screen: screen)))
             return jobs.count >= limit
         }
@@ -551,8 +572,8 @@ extension DisplayController {
                 heightDeltaSum += abs(entry.size.height - layout.size(at: i).height)
                 if isBackfill && preparedCache.isAtBudget && !isNearViewport(itemAt: i) {
                     discarded.append(entry)
-                } else {
-                    preparedCache.insert(entry)
+                } else if let old = preparedCache.insert(entry) {
+                    discarded.append(old)
                 }
             }
         }
@@ -610,7 +631,7 @@ extension DisplayController {
         for run in runs.reversed() {
             var replacement: [any DisplayItem] = []
             var sizes: [String: CGSize] = [:]
-            var prebuilt: [String: PreparedEntry] = [:]
+            var prepared: [String: any DisplayPreparedItem] = [:]
             var projected = preparedCache.bytes
             for i in run {
                 guard let batch = byIndex[i] else { continue }
@@ -621,14 +642,14 @@ extension DisplayController {
                     sizes[child.id] = entry.size
                     measuredItemSizes[child.id] = entry.size
                     if keep || projected < preparedCache.byteBudget {
-                        prebuilt[child.id] = entry
+                        prepared[child.id] = entry.content
                         projected += entry.content.retainedBytes
                     } else {
                         discarded.append(entry)
                     }
                 }
             }
-            splice(run, with: replacement, sizes: sizes, prebuilt: prebuilt)
+            splice(run, with: replacement, sizes: sizes, prepared: prepared)
         }
         if shouldSchedule, !runs.isEmpty { scheduleWork() }
         releaseOffMain(consume discarded)
