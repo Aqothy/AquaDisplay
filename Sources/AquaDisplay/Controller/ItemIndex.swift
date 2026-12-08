@@ -84,7 +84,7 @@ struct ItemIndex: ~Copyable, Sendable {
 
     mutating func replace(_ range: Range<Int>, ids newIDs: [String], groups newGroups: [String], spans newSpans: [Int]) {
         let start = range.lowerBound
-        let isAppend = range.isEmpty && start == ids.count
+        let isTail = range.upperBound == ids.count
         let delta = newIDs.count - range.count
 
         if delta == 0 {
@@ -107,8 +107,8 @@ struct ItemIndex: ~Copyable, Sendable {
             spans.replaceSubrange(range, with: newSpans)
             isSpanTreeCurrent = false
         }
-        // An append shifts no existing position, so it needs no log entry.
-        if !isAppend {
+        // A tail splice shifts no surviving position before `start`, so it needs no log entry.
+        if !isTail {
             if edits.count >= 128 {
                 rebuildIndex()
                 return
@@ -117,25 +117,36 @@ struct ItemIndex: ~Copyable, Sendable {
         }
         let epoch = edits.count
 
-        for oldID in removedIDs where index(for: oldID) == nil {
-            let next = hasDuplicateIDs ? ids.firstIndex(of: oldID) : nil
-            indices[oldID] = next.map { Entry(index: $0, epoch: epoch) }
-        }
-        let after = start + newGroups.count
-        if start > 0, after < groups.count, groups[start - 1] == groups[after],
-            newGroups.contains(where: { $0 != groups[after] })
-        {
-            hasScatteredGroups = true
-        }
-        var lastGroup: String?
-        for oldGroup in removedGroups where oldGroup != lastGroup {
-            lastGroup = oldGroup
-            guard groupStart(for: oldGroup) == nil else { continue }
-            let next =
-                hasScatteredGroups
-                ? groups.firstIndex(of: oldGroup)
-                : after < groups.count && groups[after] == oldGroup ? after : nil
-            groupStarts[oldGroup] = next.map { Entry(index: $0, epoch: epoch) }
+        if isTail {
+            for oldID in removedIDs {
+                if let pos = index(for: oldID), pos >= start { indices[oldID] = nil }
+            }
+            var lastGroup: String?
+            for oldGroup in removedGroups where oldGroup != lastGroup {
+                lastGroup = oldGroup
+                if let pos = groupStart(for: oldGroup), pos >= start { groupStarts[oldGroup] = nil }
+            }
+        } else {
+            for oldID in removedIDs where index(for: oldID) == nil {
+                let next = hasDuplicateIDs ? ids.firstIndex(of: oldID) : nil
+                indices[oldID] = next.map { Entry(index: $0, epoch: epoch) }
+            }
+            let after = start + newGroups.count
+            if start > 0, after < groups.count, groups[start - 1] == groups[after],
+                newGroups.contains(where: { $0 != groups[after] })
+            {
+                hasScatteredGroups = true
+            }
+            var lastGroup: String?
+            for oldGroup in removedGroups where oldGroup != lastGroup {
+                lastGroup = oldGroup
+                guard groupStart(for: oldGroup) == nil else { continue }
+                let next =
+                    hasScatteredGroups
+                    ? groups.firstIndex(of: oldGroup)
+                    : after < groups.count && groups[after] == oldGroup ? after : nil
+                groupStarts[oldGroup] = next.map { Entry(index: $0, epoch: epoch) }
+            }
         }
         for i in 0..<newIDs.count {
             let pos = start + i
@@ -149,7 +160,7 @@ struct ItemIndex: ~Copyable, Sendable {
                 indices[id] = Entry(index: pos, epoch: epoch)
             }
         }
-        lastGroup = nil
+        var lastGroup: String?
         for i in 0..<newGroups.count where newGroups[i] != lastGroup {
             let group = newGroups[i]
             lastGroup = group
