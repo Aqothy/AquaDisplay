@@ -334,10 +334,15 @@ struct TextEngineAndRendererTests {
         #expect(bridged.text == emoji)
         #expect(bridged.runs.allSatisfy { $0.style.tracking.isFinite })
 
-        // 6. Monospace FontWidthTable skips the 64 KB kerning buffer, and cache stays bounded past 128 fonts.
+        // 6. Monospace FontWidthTable skips the 64 KB kerning buffer, keeps standard fonts on fast path,
+        // detects ligatures when present, and keeps the cache bounded past 128 fonts.
         let monoTable = FontWidthTable.table(for: TextTestFonts.code)
         #expect(!monoTable.hasASCIIKerning)
         #expect(monoTable.asciiKern.isEmpty)
+        #expect(!monoTable.hasASCIILigatures)
+        #expect(!FontWidthTable.table(for: font).hasASCIILigatures)
+        let ligFont = TextFont(font: CTFontCreateWithName("HoeflerText-Regular" as CFString, 15, nil))
+        #expect(FontWidthTable.table(for: ligFont).hasASCIILigatures)
         for i in 0..<140 {
             let f = TextFont.system(size: 8 + CGFloat(i) * 0.25)
             #expect(FontWidthTable.table(for: f).asciiWidths[0x41] > 0)

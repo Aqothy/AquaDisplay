@@ -160,7 +160,8 @@ final class FontWidthTable: @unchecked Sendable {
             if abs(actual - expected) < 1e-4 {
                 self.asciiKern = []
                 self.hasASCIIKerning = false
-                self.hasASCIILigatures = false
+                self.hasASCIILigatures = Self.probesASCIILigatures(
+                    font: font, glyphTable: glyphTable)
                 return
             }
         }
@@ -219,10 +220,31 @@ final class FontWidthTable: @unchecked Sendable {
         }
         self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
-        let ligProbe = "fi fl ff ffi ffl"
-        let ligLine = CTLineCreateWithAttributedString(
-            NSAttributedString(string: ligProbe, attributes: [Self.fontKey: font]))
-        self.hasASCIILigatures = CTLineGetGlyphCount(ligLine) != ligProbe.utf16.count
+        self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+    }
+
+    // Detects both N-to-1 typographic ligatures (fi, fl) and N-to-N monospace calt ligatures
+    // (such as Fira Code / JetBrains Mono ->, ===, !==) by comparing shaped glyph IDs.
+    private static func probesASCIILigatures(font: CTFont, glyphTable: [CGGlyph]) -> Bool {
+        let probe = "fi fl ff ffi ffl -> === !== <= >="
+        let units = Array(probe.utf16)
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: probe, attributes: [Self.fontKey: font]))
+        guard CTLineGetGlyphCount(line) == units.count else { return true }
+        var offset = 0
+        for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var runGlyphs = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(), &runGlyphs)
+            for i in 0..<count {
+                if offset >= units.count || runGlyphs[i] != glyphTable[Int(units[offset])] {
+                    return true
+                }
+                offset += 1
+            }
+        }
+        return offset != units.count
     }
 
     @inline(__always)
