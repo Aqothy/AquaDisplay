@@ -72,6 +72,9 @@ extension DisplayAppearance {
 @MainActor
 final class FakeDisplayHost: DisplayViewportHost {
     var viewport: DisplayViewport?
+    var inLiveResize = false
+    var isLiveScrolling = false
+    var deliversFrameTicks = false
     var viewportTop: CGFloat = 0
     var scale: CGFloat = 2
     var documentHeight: CGFloat = 0

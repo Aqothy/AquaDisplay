@@ -90,6 +90,13 @@ enum BandRasterizer {
         BandSurfacePool.shared.recycle(bitmaps)
     }
 
+    /// Recycles `bitmaps` on a background thread, which frees those the pool turns away or evicts.
+    /// Callers hand their reference over with `consume`, as `releaseOffMain` explains.
+    static func recycleOffMain(_ bitmaps: consuming [BandBitmap]) {
+        guard !bitmaps.isEmpty else { return }
+        Task.detached(priority: .utility) { [bitmaps = consume bitmaps] in recycle(bitmaps) }
+    }
+
     static func drainSurfacePool() {
         BandSurfacePool.shared.drain()
     }
@@ -202,8 +209,7 @@ private final class BandSurfacePool: @unchecked Sendable {
             }
             return st.entries
         }
-        guard !dropped.isEmpty else { return }
-        Task.detached(priority: .utility) { withExtendedLifetime(dropped) {} }
+        releaseOffMain(consume dropped)
     }
 
     private func scheduleIdleDrain() {

@@ -52,7 +52,9 @@ actor LayoutQueue {
     private var backfillStack: [Job] = []
     // Mutated synchronously on MainActor so rapid pause/resume toggles cannot reorder across actor hops.
     private let backfillPausedBox = Mutex<Bool>(false)
+    private let backfillIdleBox = Mutex<Bool>(true)
     private var latestUrgentGeneration = 0
+    private var latestBackfillGeneration = 0
     private var running: [String: WorkKey] = [:]
     private var runningBackfillCount = 0
     private let concurrency: Int
@@ -65,6 +67,14 @@ actor LayoutQueue {
 
     nonisolated func setBackfillPaused(_ paused: Bool) {
         backfillPausedBox.withLock { $0 = paused }
+    }
+
+    nonisolated func markBackfillPending() {
+        backfillIdleBox.withLock { $0 = false }
+    }
+
+    nonisolated var isBackfillIdle: Bool {
+        backfillIdleBox.withLock { $0 }
     }
 
     private static func workKey(for work: Work) -> WorkKey {
@@ -94,19 +104,31 @@ actor LayoutQueue {
         pump()
     }
 
-    func setBackfill(_ jobs: [Job]) {
-        backfillStack = jobs.sorted { $0.priority > $1.priority }
+    func setBackfill(_ jobs: [Job], generation: Int) {
+        guard generation >= latestBackfillGeneration else { return }
+        latestBackfillGeneration = generation
+        backfillStack = jobs
+        backfillStack.sort { $0.priority > $1.priority }
         pump()
+        updateBackfillIdle()
     }
 
     func resumeBackfillIfNeeded() {
         pump()
+        updateBackfillIdle()
     }
 
     func cancelAll() {
         latestUrgentGeneration &+= 1
+        latestBackfillGeneration &+= 1
         urgent.removeAll()
         backfillStack.removeAll()
+        updateBackfillIdle()
+    }
+
+    private func updateBackfillIdle() {
+        let idle = backfillStack.isEmpty && runningBackfillCount == 0
+        backfillIdleBox.withLock { $0 = idle }
     }
 
     private func pump() {
@@ -143,12 +165,16 @@ actor LayoutQueue {
     private func finish(_ job: Job, isBackfill: Bool, _ result: Result) {
         running[job.id] = nil
         if isBackfill { runningBackfillCount = max(0, runningBackfillCount - 1) }
+        let shouldDeliver: Bool
         if isBackfill, backfillPausedBox.withLock({ $0 }) {
             backfillStack.append(job)
+            shouldDeliver = false
         } else {
-            deliver(result, isBackfill)
+            shouldDeliver = true
         }
         pump()
+        updateBackfillIdle()
+        if shouldDeliver { deliver(result, isBackfill) }
     }
 
     private nonisolated static func perform(_ work: Work) -> Result {

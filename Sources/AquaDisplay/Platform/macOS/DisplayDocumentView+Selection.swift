@@ -340,7 +340,7 @@
                 return
             }
             let item = controller.items[index]
-            guard let entry = controller.preparedItems[item.id],
+            guard let entry = controller.preparedEntry(forItemID: item.id),
                 let selectable = entry.content as? any SelectablePreparedItem
             else {
                 NSCursor.arrow.set()

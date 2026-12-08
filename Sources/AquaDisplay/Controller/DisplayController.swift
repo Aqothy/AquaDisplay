@@ -18,12 +18,11 @@ import Synchronization
 public final class DisplayController {
     // Nonisolated to avoid the Swift isolated-deinit back-deployment runtime bug (swiftlang/swift#88036).
     nonisolated deinit {
-        let retained = (
-            preparedItems, deferredBackfillResults, items, itemVersions, itemSelectionGroups,
-            layout, measuredItemSizes, rememberedSizes
-        )
+        let retained: [any Sendable] = [
+            preparedCache.takeAll(), deferredBackfillResults, items, itemVersions,
+            itemSelectionGroups, layout, measuredItemSizes, rememberedSizes,
+        ]
         let index = itemIndex.take()
-        preparedItems = [:]
         deferredBackfillResults = []
         items = []
         itemVersions = []
@@ -31,10 +30,9 @@ public final class DisplayController {
         layout = ListLayout()
         measuredItemSizes = [:]
         rememberedSizes = nil
-        Task.detached(priority: .utility) {
-            withExtendedLifetime(retained) {}
-            withExtendedLifetime(index) {}
-        }
+        releaseOffMain(consume retained)
+        // Noncopyable, so the task takes `index` by move.
+        Task.detached(priority: .utility) { withExtendedLifetime(index) {} }
     }
 
     final class LayoutInbox: Sendable {
@@ -52,6 +50,8 @@ public final class DisplayController {
     @ObservationIgnored public let configuration: DisplayConfiguration
     @ObservationIgnored public private(set) weak var host: (any DisplayViewportHost)?
     @ObservationIgnored public private(set) var items: [any DisplayItem] = []
+    /// Number of items in ``items`` that conform to ``ExpandableDisplayItem``.
+    @ObservationIgnored var expandableCount = 0
     /// Per-item content version counters parallel to ``items``.
     @ObservationIgnored private(set) var itemVersions: [Int] = []
     // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
@@ -97,24 +97,51 @@ public final class DisplayController {
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
     /// Most recent viewport width in points applied to ``layout``.
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
-    @ObservationIgnored var preparedItems: [String: PreparedEntry] = [:]
-    @ObservationIgnored var preparedBytes = 0
-    @ObservationIgnored var nextTrimBytes = 32 * 1024 * 1024
-    static let preparedByteBudget = 32 * 1024 * 1024
+    @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
+    static let fallbackViewportWidth: CGFloat = 600
+    static let fallbackScreenHeight: CGFloat = 800
+    static let scrollDirectionThreshold: CGFloat = 4
+    static let maxExpandedItemsPerFrame = 32
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
+    @ObservationIgnored var backfillGeneration = 0
     @ObservationIgnored var lastScheduledTop: CGFloat = 0
     @ObservationIgnored var isScrollingDown = true
     // Set once there is something to reveal; initial alignment reveals content unconditionally
-    // 1 second later even if slow items are still preparing.
+    // `revealTimeout` later even if slow items are still preparing.
     @ObservationIgnored var revealClockStart: ContinuousClock.Instant?
-    @ObservationIgnored var backfillResumeTask: Task<Void, Never>?
-    @ObservationIgnored var isResizing = false
-    @ObservationIgnored var resizeSettleTask: Task<Void, Never>?
-    @ObservationIgnored var isBackfillTemporarilyPaused = false
-    @ObservationIgnored var needsBackfillRebuild = false
+    /// How long the first reveal waits for the visible items before it shows what is ready, so a
+    /// slow item cannot leave the view blank.
+    static let revealTimeout: Duration = .seconds(1)
+    enum Activity: Equatable {
+        case idle
+        case active(quietFramesRemaining: Int, widthChanged: Bool)
+
+        var widthChanged: Bool {
+            if case .active(_, let changed) = self { return changed }
+            return false
+        }
+    }
+
+    enum BackfillState: Equatable {
+        case idle
+        case running(hasMore: Bool)
+        case needsRebuild
+    }
+
+    /// Display ticks without activity required before offscreen backfill resumes. On a 120 Hz
+    /// display, 60 Hz input or streaming commits arrive every second frame (tick 0 closes the
+    /// active frame, tick 1 passes the intervening 8.3 ms frame, tick 2 confirms no 60 Hz update
+    /// arrived on the following frame).
+    static let quietFramesToResume = 3
+    /// Maximum backfill jobs submitted to ``LayoutQueue`` per wave, keeping main-thread scheduling
+    /// O(batch) and avoiding pinning old-width prepared entries across thousands of queued jobs.
+    static let backfillBatchSize = 64
+    @ObservationIgnored var activity: Activity = .idle
+    @ObservationIgnored var backfill: BackfillState = .idle
+    @ObservationIgnored var hasPendingInboxDrain = false
     @ObservationIgnored var deferredBackfillResults: [LayoutQueue.Result] = []
     @ObservationIgnored lazy var queue = LayoutQueue(concurrency: configuration.concurrency) {
         [weak self, inbox = layoutInbox] result, isBackfill in
@@ -176,9 +203,10 @@ public final class DisplayController {
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
     /// Current item constraint width in points for ``viewportWidth``.
     public var itemWidth: CGFloat { layout.constraint(forViewportWidth: viewportWidth).width }
-    public var preparedCount: Int { preparedItems.count }
-    public var preparedRetainedBytes: Int { preparedBytes }
+    public var preparedCount: Int { preparedCache.count }
+    public var preparedRetainedBytes: Int { preparedCache.bytes }
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
+    var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
 
     func itemConstraint(forViewportWidth width: CGFloat) -> DisplaySizeConstraint {
         layout.constraint(forViewportWidth: width)
@@ -189,7 +217,7 @@ public final class DisplayController {
     public func setLayout(_ newLayout: any DisplayLayout) {
         var next = newLayout
         next.setViewportWidth(viewportWidth)
-        let currentWidth = viewportWidth > 0 ? viewportWidth : 600
+        let currentWidth = effectiveViewportWidth
         let constraint = next.constraint(forViewportWidth: currentWidth)
         let newConstraint = next.constraint(forViewportWidth: viewportWidth)
         var reusedSizes: [String: CGSize] = [:]
@@ -198,7 +226,7 @@ public final class DisplayController {
                 let expectedKey = LayoutKey(
                     contentVersion: itemVersions[index], constraint: newConstraint,
                     themeVersion: appearance.themeVersion)
-                if let entry = preparedItems[item.id], entry.key == expectedKey {
+                if let entry = preparedCache[item.id], entry.key == expectedKey {
                     reusedSizes[item.id] = entry.size
                 }
             }
@@ -266,14 +294,19 @@ public final class DisplayController {
     }
 
     func updateFrameUpdates() {
-        host?.setNeedsFrameUpdates(endJump != nil || externalNeedsFrameUpdates)
+        let needsActivityTicks =
+            activity != .idle || isLiveResizing || isLiveScrolling || hasPendingInboxDrain
+        host?.setNeedsFrameUpdates(endJump != nil || externalNeedsFrameUpdates || needsActivityTicks)
     }
 
-    /// Advances active animated end-jumps and invokes ``onFrameTick``. Called by the platform host
-    /// on each display link tick.
+    /// Advances active animated end-jumps, invokes ``onFrameTick``, drains any remaining batched
+    /// layout results, and tracks quiet frames so offscreen work resumes once motion and updates
+    /// stop. Called by the platform host on each display link tick.
     public func frameDidTick() {
         if endJump != nil { stepEndJump() }
         onFrameTick?()
+        if hasPendingInboxDrain { drainInbox() }
+        advanceActivityQuiescence()
     }
 
     // Guarantees the initial reveal even if slow items never finish preparing.
@@ -282,7 +315,7 @@ public final class DisplayController {
         let start = revealClockStart ?? .now
         revealClockStart = start
         revealTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(until: start + .seconds(1.05), clock: .continuous)
+            try? await Task.sleep(until: start + Self.revealTimeout, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.revealTimeoutTask = nil
             self?.alignInitialIfPossible()
@@ -317,16 +350,21 @@ public final class DisplayController {
         onDetach?(isAwaitingInitialAlignment ? nil : savedPlace())
         let stale = deferredBackfillResults
         deferredBackfillResults = []
-        releaseOffMain(stale)
-        dropFarPreparedItems(from: detachedTop, screen: host.viewport?.visibleHeight ?? 800)
-        backfillResumeTask?.cancel()
-        backfillResumeTask = nil
-        resizeSettleTask?.cancel()
-        resizeSettleTask = nil
-        isResizing = false
+        let pendingInbox = layoutInbox.state.withLock { s -> [LayoutQueue.Result] in
+            let dropped = s.items.map(\.result)
+            s.items.removeAll()
+            s.isDrainScheduled = false
+            return dropped
+        }
+        releaseOffMain(consume stale)
+        releaseOffMain(consume pendingInbox)
+        dropFarPreparedItems(
+            from: detachedTop, screen: host.viewport?.visibleHeight ?? Self.fallbackScreenHeight)
         revealTimeoutTask?.cancel()
         revealTimeoutTask = nil
-        isBackfillTemporarilyPaused = false
+        activity = .idle
+        backfill = .idle
+        hasPendingInboxDrain = false
         queue.setBackfillPaused(false)
         Task { await queue.cancelAll() }
         host.setNeedsFrameUpdates(false)
@@ -351,12 +389,12 @@ public final class DisplayController {
             let widthChanged = viewport.size.width != last.size.width
             var resizeAnchor: (itemID: String, charOffset: Int?, fraction: CGFloat)?
             if widthChanged, !isFollowingEnd, !isAwaitingInitialAlignment,
-                let anchorIdx = layout.anchorIndex(atViewportTop: baselineTop)
+                let anchorIdx = layout.anchorIndex(atViewportTop: baselineTop, height: last.visibleHeight)
             {
                 let id = items[anchorIdx].id
                 let frame = layout.frame(forItemAt: anchorIdx)
                 let localY = max(0, baselineTop - frame.minY)
-                let charOff = (preparedItems[id]?.content as? any SelectablePreparedItem)?
+                let charOff = (preparedCache[id]?.content as? any SelectablePreparedItem)?
                     .textOffset(closestTo: CGPoint(x: 0, y: localY))
                 resizeAnchor = (id, charOff, frame.height > 0 ? min(1, localY / frame.height) : 0)
             }
@@ -374,7 +412,7 @@ public final class DisplayController {
             } else if let anchor = resizeAnchor, let idx = itemIndex.index(for: anchor.itemID) {
                 let frame = layout.frame(forItemAt: idx)
                 let caretY = anchor.charOffset.flatMap {
-                    (preparedItems[anchor.itemID]?.content as? any SelectablePreparedItem)?
+                    (preparedCache[anchor.itemID]?.content as? any SelectablePreparedItem)?
                         .caretRect(for: $0)?.minY
                 }
                 move(
@@ -391,7 +429,7 @@ public final class DisplayController {
         let from = baselineTop
         guard abs(top - from) > ScrollFollowPolicy.minimumMovement else { return }
         baselineTop = top
-        if abs(top - from) > 4 { isScrollingDown = top > from }
+        if abs(top - from) > Self.scrollDirectionThreshold { isScrollingDown = top > from }
         if !isAwaitingInitialAlignment, !items.isEmpty,
             let scroll = ScrollFollowPolicy.readerScroll(
                 from: from, to: top, endTop: endTop(viewport),
@@ -469,21 +507,17 @@ public final class DisplayController {
             return PendingSplice(
                 range: prefix..<(oldCount - suffix), items: Array(newItems[prefix..<(newCount - suffix)]))
         }
-        if matchedPrefix < items.count, !preparedItems.isEmpty || !measuredItemSizes.isEmpty {
+        if matchedPrefix < items.count, !preparedCache.isEmpty || !measuredItemSizes.isEmpty {
             let newIDs = Set(ids)
-            var dropped: [PreparedEntry] = []
-            for id in preparedItems.keys where !newIDs.contains(id) {
-                if let old = removePreparedItem(for: id) { dropped.append(old) }
-            }
+            let dropped = preparedCache.removeAll(notIn: newIDs)
             // Evicted items keep a measured size without a prepared entry.
             for id in measuredItemSizes.keys where !newIDs.contains(id) {
                 measuredItemSizes.removeValue(forKey: id)
             }
-            releaseOffMain(dropped)
+            releaseOffMain(consume dropped)
         }
         changeGeometry {
-            let width = viewportWidth > 0 ? viewportWidth : 600
-            let constraint = layout.constraint(forViewportWidth: width)
+            let constraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
             let currentItemWidth = itemWidth
             // A local: reading the class property per element costs an access check each time.
             let oldLayout = layout
@@ -494,6 +528,7 @@ public final class DisplayController {
                     ?? newItems[n].estimatedSize(for: constraint, context: context)
             }
             items = newItems
+            expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
             itemVersions = versions
             itemSelectionGroups = newItems.map(\.selectionGroupID)
             itemIndex.replaceAll(
@@ -545,7 +580,10 @@ public final class DisplayController {
         _ range: Range<Int>, with replacement: [any DisplayItem],
         sizes: [String: CGSize] = [:], prebuilt: [String: PreparedEntry] = [:]
     ) {
+        let previousExpandables = expandableCount
         splice(range, with: replacement, sizes: sizes, prebuilt: prebuilt)
+        if expandableCount > previousExpandables { backfill = .needsRebuild }
+        noteActivity()
         requestWork()
     }
 
@@ -557,8 +595,7 @@ public final class DisplayController {
         beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prebuilt: prebuilt) }
         var old: [String: (item: any DisplayItem, version: Int, size: CGSize)] = [:]
         for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.size(at: i)) }
-        let width = viewportWidth > 0 ? viewportWidth : 600
-        let defaultConstraint = layout.constraint(forViewportWidth: width)
+        let defaultConstraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
         var newVersions: [Int] = []
         newVersions.reserveCapacity(replacement.count)
         var newSizes: [CGSize] = []
@@ -575,7 +612,7 @@ public final class DisplayController {
                 newVersions.append(0)
             }
             let entry = prebuilt[id]
-            if let entry { storePreparedItem(entry) }
+            if let entry { recordPreparedItem(entry) }
             let resolved =
                 sizes[id] ?? entry?.size ?? (sameContent ? previous?.size : nil)
                 ?? rememberedSize(for: item)
@@ -586,12 +623,17 @@ public final class DisplayController {
         if !old.isEmpty {
             let kept = Set(replacement.lazy.map(\.id))
             for id in old.keys where !kept.contains(id) {
-                removePreparedItem(for: id)
+                preparedCache.remove(id)
                 measuredItemSizes.removeValue(forKey: id)
             }
         }
+        var removedExpandables = 0
+        for i in range where items[i] is any ExpandableDisplayItem { removedExpandables += 1 }
+        var addedExpandables = 0
+        for item in replacement where item is any ExpandableDisplayItem { addedExpandables += 1 }
         changeGeometry(replacingRange: range) {
             items.replaceSubrange(range, with: replacement)
+            expandableCount += addedExpandables - removedExpandables
             itemVersions.replaceSubrange(range, with: newVersions)
             itemSelectionGroups.replaceSubrange(range, with: replacement.map(\.selectionGroupID))
             itemIndex.replace(
@@ -635,10 +677,12 @@ public final class DisplayController {
                         needsPreparation = true
                     }
                 }
+                if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
+                if item is any ExpandableDisplayItem { expandableCount += 1 }
                 items[index] = item
                 itemSelectionGroups[index] = item.selectionGroupID
                 if let entry = prebuilt[item.id] {
-                    storePreparedItem(entry)
+                    recordPreparedItem(entry)
                     resolvedSizes[item.id] = entry.size
                 }
                 if changed { itemIndex.setSelectableSpan(selectableSpan(for: item), at: index) }
@@ -646,6 +690,7 @@ public final class DisplayController {
             layout.setSizes(indexed(resolvedSizes))
         }
         finishSelectionEdit()
+        noteActivity()
         if needsPreparation { requestWork() }
     }
 
@@ -819,7 +864,7 @@ public final class DisplayController {
             r.themeVersion == appearance.themeVersion, !items.isEmpty
         else { return }
         var updates: [String: CGSize] = [:]
-        for item in items where preparedItems[item.id] == nil && measuredItemSizes[item.id] == nil {
+        for item in items where preparedCache[item.id] == nil && measuredItemSizes[item.id] == nil {
             if let s = r.itemSizes[item.id]
                 ?? (item is any ExpandableDisplayItem ? r.groupSizes[item.groupID] : nil)
             {
@@ -895,7 +940,7 @@ public final class DisplayController {
     }
 
     // Completes initial scroll alignment and reveals content once the viewport is non-empty and
-    // initial visible items are prepared (or the reveal clock has run for a second).
+    // initial visible items are prepared (or `revealTimeout` has passed).
     func alignInitialIfPossible() {
         guard isAwaitingInitialAlignment, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, !items.isEmpty

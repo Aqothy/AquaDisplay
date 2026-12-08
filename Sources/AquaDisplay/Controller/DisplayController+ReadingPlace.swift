@@ -7,7 +7,8 @@ import Foundation
 /// removes the anchor itself. ``DisplaySavedPlace`` is the persistable counterpart.
 struct ReadingPlace: Equatable, Sendable {
     let anchorID: String
-    /// Distance in points from ``anchorID``'s top edge to the viewport top.
+    /// Distance in points from ``anchorID``'s top edge to the viewport top: negative when the
+    /// anchor starts below the top, as across a gap between items.
     let offsetIntoItem: CGFloat
     let groupID: String
     /// Distance in points from the start of ``groupID`` to the viewport top.
@@ -21,7 +22,7 @@ struct ReadingPlace: Equatable, Sendable {
 }
 
 extension DisplayController {
-    /// Captures a scroll anchor at document y-coordinate `top`.
+    /// Captures a scroll anchor for the viewport whose top is at document y-coordinate `top`.
     ///
     /// `includeFallbacks` records the items above the anchor in case the mutation removes it;
     /// `replacingRange` narrows that capture to the splice, the only items a splice can remove.
@@ -29,19 +30,24 @@ extension DisplayController {
         atViewportTop top: CGFloat, includeFallbacks: Bool = true, replacingRange: Range<Int>? = nil
     ) -> ReadingPlace? {
         itemIndex.readingPlace(
-            atViewportTop: top, in: layout, includeFallbacks: includeFallbacks,
+            atViewportTop: top, height: anchoredHeight, in: layout, includeFallbacks: includeFallbacks,
             replacingRange: replacingRange)
     }
+
+    /// The height of the viewport an anchor must be visible in.
+    var anchoredHeight: CGFloat { (host?.viewport ?? lastViewport)?.visibleHeight ?? 0 }
 
     func offset(for place: ReadingPlace) -> CGFloat? { itemIndex.offset(for: place, in: layout) }
     func offset(for saved: DisplaySavedPlace) -> CGFloat? { itemIndex.offset(for: saved, in: layout) }
 }
 
 extension DisplayLayout {
-    /// The item nearest the top-leading corner of a viewport whose top is at `top`: the item at
-    /// the top of a list, the leading-most item crossing the top edge in a multi-column layout.
-    func anchorIndex(atViewportTop top: CGFloat) -> Int? {
-        indexClosest(to: CGPoint(x: 0, y: max(0, top)))
+    /// The item a viewport `height` points tall with its top at `top` anchors on, chosen as
+    /// browsers choose a scroll anchor: the first item in order that is at least partly visible
+    /// (https://drafts.csswg.org/css-scroll-anchoring/#anchor-node-selection). `nil` when none is.
+    func anchorIndex(atViewportTop top: CGFloat, height: CGFloat) -> Int? {
+        let viewport = CGRect(x: 0, y: top, width: max(1, contentSize.width), height: max(1, height))
+        return indices(overlapping: viewport).first
     }
 }
 
@@ -49,10 +55,10 @@ extension DisplayLayout {
 // check per access, and this runs on every streaming size update.
 extension ItemIndex {
     func readingPlace(
-        atViewportTop top: CGFloat, in layout: any DisplayLayout, includeFallbacks: Bool,
+        atViewportTop top: CGFloat, height: CGFloat, in layout: any DisplayLayout, includeFallbacks: Bool,
         replacingRange: Range<Int>?
     ) -> ReadingPlace? {
-        guard let idx = layout.anchorIndex(atViewportTop: top) else { return nil }
+        guard let idx = layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
         let group = groups[idx]
         let start = groupStart(for: group) ?? idx
         let fallbacks: Range<Int> =
@@ -68,10 +74,9 @@ extension ItemIndex {
     }
 
     func offset(for place: ReadingPlace, in layout: any DisplayLayout) -> CGFloat? {
-        if let idx = index(for: place.anchorID) {
-            let frame = layout.frame(forItemAt: idx)
-            return frame.minY + min(place.offsetIntoItem, frame.height)
-        }
+        // The anchor keeps its distance from the viewport top, as in a browser, even when it
+        // shrinks: an item split in two keeps the text under the viewport where it was.
+        if let idx = index(for: place.anchorID) { return layout.frame(forItemAt: idx).minY + place.offsetIntoItem }
         if let start = groupStart(for: place.groupID) {
             let startY = layout.frame(forItemAt: start).minY
             return startY + min(place.offsetIntoGroup, groupBottom(from: start, in: layout) - startY)

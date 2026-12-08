@@ -261,6 +261,25 @@ struct SelectionEditTests {
         #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "m#2", offset: 2)))
     }
 
+    @Test func aDragGoesOnWhenALogTrimsTheLineItBeganIn() {
+        let (controller, _) = makeController([
+            TestTextItem(id: "l0", text: "zero"), TestTextItem(id: "l1", text: "one"),
+            TestTextItem(id: "l2", text: "two"), TestTextItem(id: "l3", text: "three"),
+        ])
+        // Mouse down at l0:2, drag to l2:1, then the log drops l0.
+        let down = DisplaySelection(caret: TextPosition(itemID: "l0", offset: 2))
+        controller.dragAnchor = down
+        controller.setSelection(DisplaySelection(anchor: down.anchor, focus: TextPosition(itemID: "l2", offset: 1)))
+        controller.replaceItems(0..<1, with: [])
+        // Both collapse to where the trimmed text was, as a DOM range does.
+        #expect(controller.selection?.anchor == TextPosition(itemID: "l1", offset: 0))
+        #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "l1", offset: 0)))
+        // The drag extends from the anchor to l3:2, as the macOS host's mouse loop does.
+        let anchor = controller.dragAnchor ?? down
+        controller.setSelection(DisplaySelection(anchor: anchor.anchor, focus: TextPosition(itemID: "l3", offset: 2)))
+        #expect(controller.selectedText() == "one\ntwo\nth")
+    }
+
     @Test func emptyPartsAreSelectedTextToo() {
         let hidden = TestTextItem(id: "n", text: "", isSelectable: false)
         let shown = TestTextItem(id: "n", text: "")
@@ -270,11 +289,13 @@ struct SelectionEditTests {
             mutation()
             return host.selectedTextWillChangeCount - before
         }
-        // An empty part appearing or leaving inside the selection adds or removes a separator.
+        // An empty part appearing or leaving inside the selection adds or removes a separator in
+        // the text UIKit reads; Copy drops an empty item, as Chrome drops an empty block.
         controller.setItems([TestTextItem(id: "a", text: "One"), hidden, TestTextItem(id: "c", text: "Three")])
         select(controller, ("a", 1), ("c", 2))
         #expect(notifications { controller.updateItems([(1, shown)]) } == 1)
-        #expect(controller.selectedText() == "ne\n\nTh")
+        #expect(controller.text(from: TextPosition(itemID: "a", offset: 1), to: TextPosition(itemID: "c", offset: 2)) == "ne\n\nTh")
+        #expect(controller.selectedText() == "ne\nTh")
         #expect(notifications { controller.updateItems([(1, hidden)]) } == 1)
         #expect(controller.selectedText() == "ne\nTh")
 
@@ -319,8 +340,10 @@ struct SelectionEditTests {
             defer { nextID += 1 }
             let id = id ?? "i\(nextID)"
             if rng.chance(10) {
+                // Its parts render at least a line break, so its source is never empty: Markdown
+                // renders an empty source as nothing.
                 return LazyPlaceholderItem(
-                    id: id, groupID: group, sourceText: text(), expandedParts: [text(), text()])
+                    id: id, groupID: group, sourceText: word(), expandedParts: [text(), text()])
             }
             return TestTextItem(
                 id: id, text: text(), groupID: group, isSelectable: !rng.chance(10),

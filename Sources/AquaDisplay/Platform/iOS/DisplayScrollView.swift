@@ -121,9 +121,23 @@
         }
 
         public var scale: CGFloat { max(1, traitCollection.displayScale) }
+        public var deliversFrameTicks: Bool { window?.windowScene != nil }
+        public var isLiveScrolling: Bool { isTracking || isDecelerating }
+
+        /// Whether the user is resizing the window (iPadOS 26 and later). Read live from the
+        /// scene so the view cannot stay stuck in resize mode if a KVO notification is missed.
+        public var inLiveResize: Bool {
+            if #available(iOS 26, *) {
+                return window?.windowScene?.effectiveGeometry.isInteractivelyResizing ?? false
+            }
+            return false
+        }
+        private var lastObservedLiveResize = false
+        private var sceneGeometryObservation: NSKeyValueObservation?
 
         public override func didMoveToWindow() {
             super.didMoveToWindow()
+            observeSceneGeometry()
             guard window != nil else {
                 updateLink?.isEnabled = false
                 updateLink = nil
@@ -178,6 +192,14 @@
         public func scrollViewDidScroll(_ scrollView: UIScrollView) {
             controller.viewportDidChange()
             placeItemsIfNeeded()
+        }
+
+        public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { controller.liveScrollDidEnd() }
+        }
+
+        public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            controller.liveScrollDidEnd()
         }
 
         public override func adjustedContentInsetDidChange() {
@@ -415,10 +437,33 @@
             scroller.removeFromSuperview()
         }
 
+        // UIKit tells the scene, not its views, when a resize starts and ends; observing
+        // `effectiveGeometry` is the documented way to follow it from elsewhere (it is KVO compliant,
+        // https://developer.apple.com/documentation/uikit/uiwindowscene/effectivegeometry).
+        private func observeSceneGeometry() {
+            sceneGeometryObservation = nil
+            lastObservedLiveResize = false
+            guard #available(iOS 26, *), let scene = window?.windowScene else { return }
+            sceneGeometryObservation = scene.observe(\.effectiveGeometry, options: .initial) { [weak self] scene, _ in
+                MainActor.assumeIsolated {
+                    self?.sceneResizingDidChange(scene.effectiveGeometry.isInteractivelyResizing)
+                }
+            }
+        }
+
+        private func sceneResizingDidChange(_ resizing: Bool) {
+            guard resizing != lastObservedLiveResize else { return }
+            lastObservedLiveResize = resizing
+            if resizing {
+                controller.noteActivity(widthChanged: true)
+            } else {
+                controller.liveResizeDidEnd()
+            }
+        }
+
         private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionScroller) {
             guard let itemID = scroller.itemID else { return }
-            controller.scrollableRegionOffsets[itemID] = scroller.scrollX
-            controller.pauseBackfillBriefly(rebuildAfter: false)
+            controller.scrollableRegionDidScroll(itemID: itemID, scrollX: scroller.scrollX)
         }
 
         func showScrollableRegionSelection(

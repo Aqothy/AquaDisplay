@@ -95,7 +95,7 @@ final class DisplayItemMounter {
         let geometry = controller.layout
         let screen = max(1, visible.height)
         let downward: Bool
-        if abs(visible.minY - lastTop) > 4 {
+        if abs(visible.minY - lastTop) > DisplayController.scrollDirectionThreshold {
             downward = visible.minY > lastTop
         } else {
             downward = controller.isScrollingDown
@@ -178,7 +178,7 @@ final class DisplayItemMounter {
                             delegate?.moveOverlays(itemID: id, origin: origin)
                         }
                         if layer.hasScrollableRegion,
-                            let entry = controller.preparedItems[id],
+                            let entry = controller.preparedEntry(forItemID: id),
                             let region = (entry.content as? any ScrollableRegionPreparedItem)?
                                 .scrollableRegion
                         {

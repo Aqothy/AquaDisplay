@@ -93,9 +93,7 @@ final class RasterQueue {
             }
             band.show(item.bitmap, generation: job.generation)
         }
-        if !dropped.isEmpty {
-            Task.detached(priority: .utility) { BandRasterizer.recycle(dropped) }
-        }
+        BandRasterizer.recycleOffMain(consume dropped)
         pump()
     }
 }

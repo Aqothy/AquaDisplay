@@ -79,6 +79,7 @@
         private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
         private var needsFrames = false
+        public private(set) var isLiveScrolling = false
         private var isContentVisible = false
         var didHandleKeyCommand = false
 
@@ -127,11 +128,18 @@
         public var colorSpace: CGColorSpace {
             window?.colorSpace?.cgColorSpace ?? DisplayRasterizer.defaultColorSpace
         }
+        public var deliversFrameTicks: Bool { displayLink != nil }
+
+        public override func viewDidEndLiveResize() {
+            super.viewDidEndLiveResize()
+            controller.liveResizeDidEnd()
+        }
 
         public override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard window != nil, let clip else {
+                isLiveScrolling = false
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil
@@ -150,6 +158,14 @@
             NotificationCenter.default.addObserver(
                 self, selector: #selector(clipDidChange), name: NSView.frameDidChangeNotification,
                 object: clip)
+            if let scrollView = enclosingScrollView {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(liveScrollWillStart),
+                    name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(liveScrollDidEnd),
+                    name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            }
             updateAppearance()
             if let window {
                 for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
@@ -199,6 +215,16 @@
             updateSelectionColor()
             mounter.invalidate()
             placeItemsIfNeeded()
+        }
+
+        @objc private func liveScrollWillStart() {
+            isLiveScrolling = true
+            controller.noteActivity()
+        }
+
+        @objc private func liveScrollDidEnd() {
+            isLiveScrolling = false
+            controller.liveScrollDidEnd()
         }
 
         @objc private func clipDidChange() {
@@ -366,8 +392,7 @@
 
         private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionView) {
             guard let itemID = scroller.itemID else { return }
-            controller.scrollableRegionOffsets[itemID] = scroller.scrollX
-            controller.pauseBackfillBriefly(rebuildAfter: false)
+            controller.scrollableRegionDidScroll(itemID: itemID, scrollX: scroller.scrollX)
         }
 
         func showScrollableRegionSelection(

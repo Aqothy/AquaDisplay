@@ -145,7 +145,7 @@ struct DisplayControllerTests {
             TestTextItem(id: "b", text: "v2"),
         ])
         #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
-        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [0, 1])
 
         // Same IDs/order, every item changes content.
@@ -158,7 +158,7 @@ struct DisplayControllerTests {
             TestTextItem(id: "b", text: "v3"),
         ])
         #expect(controller.measuredItemSizes.isEmpty)
-        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [1, 2])
 
         // Appending/prepending keeps all old items (matchedPrefix == items.count) and preserves
@@ -174,7 +174,7 @@ struct DisplayControllerTests {
             TestTextItem(id: "post", text: "q"),
         ])
         #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
-        #expect(controller.preparedItems.keys.sorted() == ["a"])
+        #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
         #expect(controller.itemVersions == [0, 1, 3, 0])
 
         // Full ID replacement (e.g. switching lists) drops old prepared entries and old heights
@@ -189,14 +189,14 @@ struct DisplayControllerTests {
             TestTextItem(id: "d", text: "new2"),
         ])
         #expect(controller.measuredItemSizes == ["c": CGSize(width: 600, height: 40)])
-        #expect(controller.preparedItems.isEmpty)
-        #expect(controller.preparedBytes == 0)
+        #expect(controller.preparedCache.isEmpty)
+        #expect(controller.preparedCache.bytes == 0)
         #expect(controller.itemVersions == [0, 0])
 
         // Clearing to empty drops everything.
         controller.setItems([])
         #expect(controller.measuredItemSizes.isEmpty)
-        #expect(controller.preparedItems.isEmpty)
+        #expect(controller.preparedCache.isEmpty)
     }
 
     @Test func topAnchoredFeedStartsAtTopAndNeverPinsToEnd() {
@@ -397,5 +397,327 @@ struct DisplayControllerTests {
         #expect(host.viewportTop == 700)
         host.simulateReaderScroll(to: 900, controller: controller)
         #expect(controller.isFollowing)
+    }
+
+    private func waterfall(_ heights: [CGFloat]) -> (DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]) {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: WaterfallLayout(
+                    columns: .fixed(2), columnSpacing: 12, rowSpacing: 12, insets: DisplayEdgeInsets(all: 12)),
+                laysOutItems: false, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let items: [any DisplayItem] = heights.indices.map { TestTextItem(id: "c\($0)", text: "card \($0)") }
+        let sizes = Dictionary(
+            uniqueKeysWithValues: heights.enumerated().map { ("c\($0)", CGSize(width: 232, height: $1)) })
+        controller.setItems(items, measuredSizes: sizes)
+        controller.attach(host)
+        return (controller, host, items, sizes)
+    }
+
+    /// A browser anchors on the first item at least partly visible and keeps its distance from
+    /// the viewport top, so a change elsewhere never moves what the reader sees.
+    @Test func multiColumnViewportStaysPutThroughChangesElsewhere() {
+        // The top sits in the leading column's gap after c0 (12..<200, c2 from 212), nearer c0.
+        let (gap, gapHost, _, _) = waterfall((0..<40).map { $0.isMultiple(of: 2) ? 188 : 288 })
+        gapHost.simulateReaderScroll(to: 205, controller: gap)
+        gap.setSizes(["c39": CGSize(width: 232, height: 300)])
+        #expect(gapHost.viewportTop == 205)
+
+        // The leading column ends at 561, above the top; the trailing column's c10 runs on.
+        let (column, host, items, sizes) = waterfall([101, 100, 100, 100, 100, 100, 100, 100, 100, 100, 2_000])
+        #expect(column.layout.frame(forItemAt: 9).maxY == 561)
+        host.simulateReaderScroll(to: 800, controller: column)
+        let saved = column.savedPlace()
+        column.setSizes(["c3": CGSize(width: 232, height: 101)])
+        #expect(host.viewportTop == 800)
+
+        let (restored, restoredHost, _, _) = waterfall([])
+        restored.detach(restoredHost)
+        restored.setItems(items, measuredSizes: sizes)
+        if let saved { restored.restoreSavedPlace(saved) }
+        restored.attach(restoredHost)
+        #expect(restoredHost.viewportTop == 800)
+    }
+
+    @Test func splittingTheItemUnderTheViewportKeepsItsText() {
+        let config = DisplayConfiguration(
+            laysOutItems: false, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        var items: [any DisplayItem] = [TestTextItem(id: "a", text: "Alpha\nBeta", groupID: "m")]
+        var sizes = ["a": CGSize(width: 500, height: 200)]
+        for i in 0..<10 {
+            items.append(TestTextItem(id: "n\(i)", text: "next"))
+            sizes["n\(i)"] = CGSize(width: 500, height: 100)
+        }
+        controller.setItems(items, measuredSizes: sizes)
+        controller.attach(host)
+        host.simulateReaderScroll(to: 100, controller: controller)
+        // Streaming splits the item 100 pt into which the viewport starts, at the same total height.
+        controller.replaceItems(
+            0..<1,
+            with: [TestTextItem(id: "a", text: "Alpha", groupID: "m"), TestTextItem(id: "b", text: "Beta", groupID: "m")],
+            sizes: ["a": CGSize(width: 500, height: 60), "b": CGSize(width: 500, height: 140)])
+        #expect(host.viewportTop == 100)
+    }
+
+    /// Backfill runs whenever no visible work is waiting; storing the entries it expanded into does
+    /// not pause it.
+    @Test func offscreenPlaceholdersExpandWithoutWaiting() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
+        var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
+        for i in 0..<60 {
+            items.append(
+                LazyPlaceholderItem(
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 400))
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        // Sixty expansions take tens of milliseconds; the deadline only bounds a failure.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+    }
+
+    /// While the window is resized every width step would leave offscreen work stale, so it waits
+    /// and then runs once, at the final width.
+    @Test func offscreenWorkWaitsForALiveResizeToEnd() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
+        var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
+        for i in 0..<20 {
+            items.append(
+                LazyPlaceholderItem(
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 400))
+        }
+        func placeholders() -> Int { controller.items.count { $0 is LazyPlaceholderItem } }
+        controller.setItems(items)
+        host.inLiveResize = true
+        controller.attach(host)
+        host.viewport = DisplayViewport(size: CGSize(width: 420, height: 400))
+        controller.viewportDidChange()
+        let showDeadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < showDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Long enough for backfill to expand all of them, as the test above shows it does.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(host.isContentVisible)
+        #expect(placeholders() >= 15)
+
+        host.inLiveResize = false
+        controller.liveResizeDidEnd()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while placeholders() > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(placeholders() == 0)
+    }
+
+    @Test func selectionOffsetsAreClampedToTheText() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setItems([TestTextItem(id: "a", text: "One"), TestTextItem(id: "b", text: "Two")])
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "a", offset: -2), focus: TextPosition(itemID: "b", offset: 9)))
+        #expect(
+            controller.selection
+                == DisplaySelection(
+                    anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "b", offset: 3)))
+    }
+
+    @Test func widthChangeOnFrameTickingHostYieldsAndRebuildsOnceAfterQuietFrames() async throws {
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
+        host.deliversFrameTicks = true
+        let initial: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Row \($0)") }
+        controller.setItems(initial)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(host.isContentVisible)
+
+        let placeholders: [any DisplayItem] = (0..<20).map { i in
+            LazyPlaceholderItem(
+                id: "p\(i)", groupID: "g\(i)", sourceText: "src",
+                expandedParts: [String(repeating: "word ", count: 30)], estimated: 400)
+        }
+        controller.replaceItems(controller.items.count..<controller.items.count, with: placeholders)
+
+        // Programmatic width change (not OS live resize) marks isResizing and yields backfill.
+        host.viewport = DisplayViewport(size: CGSize(width: 480, height: 400))
+        controller.viewportDidChange()
+        #expect(controller.isResizing)
+        #expect(controller.shouldPauseBackfill)
+        #expect(host.needsFrameUpdates)
+        let genAfterFirstStep = controller.backfillGeneration
+
+        // Subsequent width steps each frame keep backfill paused without rebuilding jobs.
+        for width in [460, 440, 420] {
+            controller.frameDidTick()
+            host.viewport = DisplayViewport(size: CGSize(width: CGFloat(width), height: 400))
+            controller.viewportDidChange()
+            #expect(controller.isResizing)
+            #expect(controller.backfillGeneration == genAfterFirstStep)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(controller.items.count { $0 is LazyPlaceholderItem } >= 15)
+
+        // Quiet display frames end resize mode, stop frame updates, and rebuild backfill once.
+        let placementsBefore = host.placementRequests
+        for _ in 0..<(DisplayController.quietFramesToResume - 1) {
+            controller.frameDidTick()
+            #expect(controller.isResizing)
+        }
+        controller.frameDidTick()
+        #expect(!controller.isResizing)
+        #expect(!controller.shouldPauseBackfill)
+        #expect(!host.needsFrameUpdates)
+        #expect(controller.backfillGeneration == genAfterFirstStep + 1)
+        #expect(host.placementRequests > placementsBefore)
+
+        let resumeDeadline = ContinuousClock.now + .seconds(5)
+        while controller.items.count(where: { $0 is LazyPlaceholderItem }) > 0,
+            ContinuousClock.now < resumeDeadline
+        {
+            if controller.hasPendingInboxDrain { controller.frameDidTick() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 0)
+    }
+
+    @Test func liveScrollAndLiveResizeHoldOffscreenWorkAcrossQuietFrames() async throws {
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
+        host.deliversFrameTicks = true
+        controller.setItems((0..<10).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!controller.isAwaitingInitialAlignment)
+
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: 20, controller: controller)
+        for _ in 0..<4 { controller.frameDidTick() }
+        #expect(controller.shouldPauseBackfill)
+        #expect(host.needsFrameUpdates)
+
+        host.isLiveScrolling = false
+        for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
+        #expect(!controller.shouldPauseBackfill)
+        #expect(!host.needsFrameUpdates)
+
+        // Live resize stays held even if liveResizeDidEnd() is never called (e.g. missed KVO),
+        // and recovers as soon as host.inLiveResize reads false across quiet display frames.
+        host.inLiveResize = true
+        host.viewport = DisplayViewport(size: CGSize(width: 500, height: 400))
+        controller.viewportDidChange()
+        for _ in 0..<(DisplayController.quietFramesToResume + 2) { controller.frameDidTick() }
+        #expect(controller.isResizing)
+        #expect(controller.shouldPauseBackfill)
+
+        host.inLiveResize = false
+        for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
+        #expect(!controller.isResizing)
+        #expect(!controller.shouldPauseBackfill)
+    }
+
+    @Test func batchedBackfillExpandsBeyondSingleWave() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        let total = DisplayController.backfillBatchSize + 16
+        let items: [any DisplayItem] = (0..<total).map { i in
+            LazyPlaceholderItem(
+                id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: ["Row \(i)"], estimated: 120)
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+        #expect(controller.expandableCount == 0)
+    }
+
+    @Test func frameTickingHostDrainsBatchesPerFrameWithoutPrematureBackfillRefill() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        host.deliversFrameTicks = true
+        controller.setItems((0..<3).map { TestTextItem(id: "vis\($0)", text: "Visible \($0)") })
+        controller.attach(host)
+        let revealDeadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < revealDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Hold backfill paused while appending more than one wave of placeholders, then let one
+        // wave complete off-main while deferred results accumulate across multiple drain batches.
+        let total = DisplayController.backfillBatchSize + 8
+        let placeholders: [any DisplayItem] = (0..<total).map { i in
+            LazyPlaceholderItem(
+                id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: ["Row \(i)"], estimated: 400)
+        }
+        host.inLiveResize = true
+        controller.replaceItems(3..<3, with: placeholders)
+        host.inLiveResize = false
+        controller.liveResizeDidEnd()
+
+        let genAfterFirstWave = controller.backfillGeneration
+        let waveDeadline = ContinuousClock.now + .seconds(10)
+        var frameTicks = 0
+        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < waveDeadline {
+            if controller.hasPendingInboxDrain {
+                frameTicks += 1
+                controller.frameDidTick()
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+        #expect(controller.expandableCount == 0)
+        #expect(!controller.hasPendingInboxDrain)
+        #expect(!host.needsFrameUpdates)
+        // Only one refill wave should have been needed after the first 64-item wave (no feedback loop).
+        #expect(controller.backfillGeneration <= genAfterFirstWave + 2)
+        _ = frameTicks
+    }
+
+    @Test func preparedCacheEvictsFarthestFirstAndProtectsEndpoints() {
+        struct SizedPrepared: DisplayPreparedItem {
+            let size = CGSize(width: 400, height: 100)
+            let retainedBytes: Int
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+
+        let key = LayoutKey(contentVersion: 0, width: 400, themeVersion: 0)
+        var cache = PreparedCache(byteBudget: 400)
+        var frames: [String: CGRect] = [:]
+        for i in 0..<8 {
+            let id = "item-\(i)"
+            frames[id] = CGRect(x: 0, y: CGFloat(i) * 100, width: 400, height: 100)
+            cache.insert(PreparedEntry(itemID: id, key: key, content: SizedPrepared(retainedBytes: 100)))
+        }
+        // Keep range covers item-0 (0..100) and item-1 (100..200); protect item-7 as selection end.
+        let evicted = cache.trim(protecting: ("item-7", nil), keepRange: 0...150) { frames[$0] }
+        let evictedIDs = Set(evicted.map(\.itemID))
+        // Budget 400 -> 75% target 300 -> must evict 5 items (items 6, 5, 4, 3, 2) while keeping 0, 1, 7.
+        #expect(evictedIDs == ["item-6", "item-5", "item-4", "item-3", "item-2"])
+        #expect(Set(cache.entries.keys) == ["item-0", "item-1", "item-7"])
+        #expect(cache.bytes == 300)
     }
 }

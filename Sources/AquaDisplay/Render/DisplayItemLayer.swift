@@ -83,7 +83,7 @@ final class DisplayBandLayer: CALayer {
             guard !Self.retiredSurfaces.isEmpty else { return }
             let batch = Self.retiredSurfaces
             Self.retiredSurfaces.removeAll(keepingCapacity: true)
-            Task.detached(priority: .utility) { BandRasterizer.recycle(batch) }
+            BandRasterizer.recycleOffMain(consume batch)
         }
     }
 }

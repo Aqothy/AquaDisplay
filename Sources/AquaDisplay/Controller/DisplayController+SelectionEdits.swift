@@ -58,11 +58,9 @@ extension DisplayController {
         var edit = pendingSelectionEdit ?? SelectionEdit()
         var touched = false
         if let dragEnds, splice.touches(dragEnds.start.index...dragEnds.end.index),
-            let start = land(dragEnds.start, isEnd: dragEnds.start != dragEnds.end, texts),
-            let end = land(dragEnds.end, isEnd: true, texts)
+            let anchor = landedDragAnchor(dragEnds, texts)
         {
-            edit.dragAnchor = landedSelection(
-                from: start, to: end < start ? start : end, isForward: dragEnds.isForward, texts)
+            edit.dragAnchor = anchor
             touched = true
         }
         if let current = selection, let ends, splice.touches(ends.start.index...ends.end.index) {
@@ -119,6 +117,16 @@ extension DisplayController {
         pendingSelectionEdit = nil
         if edit.changesText { host?.selectedTextDidChange() }
         if edit.redraws { host?.setNeedsSelectionDisplay() }
+    }
+
+    /// Where a drag anchor lands: its ends move as a selection's do, and when the text on one
+    /// side is gone the anchor collapses onto the other, as a DOM range's boundaries collapse to
+    /// where a removed node was, so the drag goes on from there. `nil` only when no text is left.
+    private func landedDragAnchor(_ ends: Ends, _ texts: SpliceTexts) -> DisplaySelection? {
+        let landedStart = land(ends.start, isEnd: false, texts)
+        let landedEnd = land(ends.end, isEnd: true, texts)
+        guard let start = landedStart ?? landedEnd, let end = landedEnd ?? landedStart else { return nil }
+        return landedSelection(from: start, to: end < start ? start : end, isForward: ends.isForward, texts)
     }
 
     private func orderedEnds(of selection: DisplaySelection) -> Ends? {

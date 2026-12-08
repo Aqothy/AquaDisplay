@@ -106,11 +106,12 @@ struct LayoutQueueAndRenderTests {
         let backItem = TestTextItem(id: "b1", text: "Backfill content")
         let urgItem = TestTextItem(id: "u1", text: "Urgent content")
         let key = LayoutKey(contentVersion: 0, width: 400, themeVersion: context.themeVersion)
-        await queue.setBackfill([
-            LayoutQueue.Job(
-                id: "prepare|b1", work: .prepare(.init(item: backItem, key: key, context: context)),
-                priority: 100)
-        ])
+        await queue.setBackfill(
+            [
+                LayoutQueue.Job(
+                    id: "prepare|b1", work: .prepare(.init(item: backItem, key: key, context: context)),
+                    priority: 100)
+            ], generation: 1)
         await queue.submit(
             urgent: [
                 LayoutQueue.Job(

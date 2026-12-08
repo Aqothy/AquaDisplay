@@ -202,7 +202,7 @@ public protocol SelectableDisplayItem: DisplayItem {
     ///
     /// Called during Select All or Copy when an item has not yet been prepared.
     func selectableText(context: DisplayContext) -> String?
-    /// How copied text sets this item apart from the items around it. Defaults to
+    /// What Copy puts after this item's text when more selected text follows. Defaults to
     /// ``CopyBreak/line``.
     var copyBreak: CopyBreak { get }
     /// The text Copy takes from `range` (UTF-16 offsets) of this item's selectable `text`.
@@ -224,16 +224,15 @@ extension SelectableDisplayItem {
     }
 }
 
-/// What Copy puts between two items' text, following the HTML `innerText` rules browsers copy by
-/// (https://html.spec.whatwg.org/multipage/dom.html#the-innertext-idl-attribute): a paragraph is
-/// set apart by a blank line, other blocks by a line break, and between two items the wider wins.
-public enum CopyBreak: Int, Comparable, Sendable {
-    /// A line break, as around headings, list items, code blocks, and table rows.
-    case line = 1
-    /// A blank line, as around paragraphs.
-    case paragraph = 2
-
-    public static func < (lhs: CopyBreak, rhs: CopyBreak) -> Bool { lhs.rawValue < rhs.rawValue }
+/// What Copy puts after an item's text, as Chrome copies blocks: a line break between two items,
+/// and a blank line after a paragraph (`<p>`) once some text was copied. An item that copies no
+/// text adds nothing. (`TextIterator::ExitNode` and `ShouldEmitExtraNewlineForNode` in Chromium's
+/// third_party/blink/renderer/core/editing/iterators/text_iterator.cc.)
+public enum CopyBreak: Sendable {
+    /// A line break, as after headings, list items, code blocks, and table rows.
+    case line
+    /// A blank line, as after a paragraph.
+    case paragraph
 }
 
 /// Opt-in capability for a lightweight placeholder item that lazily expands into one or more
@@ -244,10 +243,11 @@ public enum CopyBreak: Int, Comparable, Sendable {
 public protocol ExpandableDisplayItem: DisplayItem {
     /// Expands this placeholder into concrete items off the main thread.
     func expand(context: DisplayContext) -> [any DisplayItem]
-    /// Returns the rendered plain selectable text for this placeholder without mutating the
-    /// controller's item array, or `nil` to fall back to ``SelectableDisplayItem/selectableText(context:)``.
+    /// Returns the selectable text of the items ``expand(context:)`` returns, joined by `"\n"`,
+    /// without building them, or `nil` to fall back to ``SelectableDisplayItem/selectableText(context:)``.
     ///
-    /// Called when copying across an unexpanded placeholder (for example after Select All).
+    /// Called when selecting across an unexpanded placeholder (for example after Select All). Copy
+    /// then takes the text as those items copy it, so it reads the same before and after expansion.
     func renderedSelectableText(context: DisplayContext) -> String?
 }
 

@@ -32,6 +32,38 @@ private struct ParagraphsItem: SelectableDisplayItem, Equatable {
     }
 }
 
+/// An unparsed Markdown document: a heading and paragraphs, its source longer than its text.
+private struct DocumentPlaceholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable {
+    let id: String
+    let heading: String
+    let paragraphs: [String]
+
+    private var parts: [TestTextItem] {
+        [TestTextItem(id: "\(id)#h", text: heading, groupID: id)]
+            + paragraphs.enumerated().map {
+                TestTextItem(id: "\(id)#\($0)", text: $1, groupID: id, copyBreak: .paragraph)
+            }
+    }
+    private var source: String { "# \(heading)\n\n" + paragraphs.joined(separator: "\n\n") }
+
+    func expand(context: DisplayContext) -> [any DisplayItem] { parts }
+    func renderedSelectableText(context: DisplayContext) -> String? {
+        parts.map(\.text).joined(separator: "\n")
+    }
+    func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
+    func selectableText(context: DisplayContext) -> String? { source }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 80)
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: (any DisplayPreparedItem)?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: 80)
+    }
+}
+
 @MainActor
 struct CopyTextTests {
     private func makeController(_ items: [any DisplayItem]) -> DisplayController {
@@ -40,7 +72,7 @@ struct CopyTextTests {
         return controller
     }
 
-    @Test func copyingSetsParagraphsApartWithBlankLinesLikeABrowser() {
+    @Test func copyingSetsParagraphsApartWithBlankLinesLikeChrome() {
         let controller = makeController([
             TestTextItem(id: "h", text: "Title"),
             TestTextItem(id: "p1", text: "First paragraph.", copyBreak: .paragraph),
@@ -51,11 +83,11 @@ struct CopyTextTests {
             TestTextItem(id: "p3", text: "Done.", copyBreak: .paragraph),
         ])
         controller.selectAll()
-        // A heading next to a paragraph takes the paragraph's blank line; two blocks take a line
-        // break; an item without selectable text adds nothing.
+        // A blank line follows a paragraph and a line break any other block, as Chrome copies a
+        // `<p>`, `<h1>`, `<ul>` and `<pre>`; an item without selectable text adds nothing.
         #expect(
             controller.selectedText()
-                == "Title\n\nFirst paragraph.\n\nSecond paragraph.\n\n• one\n• two\nlet x = 1\n\nDone.")
+                == "Title\nFirst paragraph.\n\nSecond paragraph.\n\n• one\n• two\nlet x = 1\nDone.")
         // UIKit's text input counts positions in the text with one break per item.
         #expect(
             controller.text(from: TextPosition(itemID: "h", offset: 0), to: TextPosition(itemID: "p3", offset: 5))
@@ -76,5 +108,62 @@ struct CopyTextTests {
             DisplaySelection(
                 anchor: TextPosition(itemID: "m", offset: 5), focus: TextPosition(itemID: "m", offset: 9)))
         #expect(controller.selectedText() == "wo\n\nT")
+    }
+
+    @Test func copyStartingAtTheEndOfAParagraphTakesOneLineBreak() {
+        // Chrome emits nothing for a block until it has copied text, then a line break entering
+        // the next block.
+        let controller = makeController([
+            TestTextItem(id: "a", text: "One", copyBreak: .paragraph), TestTextItem(id: "b", text: "Two"),
+        ])
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "a", offset: 3), focus: TextPosition(itemID: "b", offset: 2)))
+        #expect(controller.selectedText() == "\nTw")
+    }
+
+    @Test func emptyItemsCopyNothing() {
+        // As Chrome copies `<div>One</div><div></div><div>Two</div>` and the same with `<p>`.
+        for copyBreak in [CopyBreak.line, .paragraph] {
+            let controller = makeController([
+                TestTextItem(id: "a", text: "One", copyBreak: copyBreak),
+                TestTextItem(id: "e", text: "", copyBreak: copyBreak),
+                TestTextItem(id: "b", text: "Two", copyBreak: copyBreak),
+            ])
+            controller.selectAll()
+            #expect(controller.selectedText() == (copyBreak == .line ? "One\nTwo" : "One\n\nTwo"))
+        }
+    }
+
+    @Test func anUnexpandedPlaceholderCopiesAsItsItems() {
+        let document = DocumentPlaceholder(id: "d", heading: "Title", paragraphs: ["First.", "Second."])
+        let before = [TestTextItem(id: "c", text: "let x = 1")]
+        let after = [TestTextItem(id: "z", text: "Done.", copyBreak: .paragraph)]
+        let unexpanded = makeController(before + [document] + after)
+        let expanded = makeController(before + document.expand(context: unexpanded.context) + after)
+        unexpanded.selectAll()
+        expanded.selectAll()
+        #expect(unexpanded.selectedText() == "let x = 1\nTitle\nFirst.\n\nSecond.\n\nDone.")
+        #expect(unexpanded.selectedText() == expanded.selectedText())
+        // From inside the item before it to inside the item after it.
+        for controller in [unexpanded, expanded] {
+            controller.setSelection(
+                DisplaySelection(
+                    anchor: TextPosition(itemID: "c", offset: 4), focus: TextPosition(itemID: "z", offset: 2)))
+        }
+        #expect(unexpanded.selectedText() == "x = 1\nTitle\nFirst.\n\nSecond.\n\nDo")
+        #expect(unexpanded.selectedText() == expanded.selectedText())
+    }
+
+    @Test func parallelUnexpandedPlaceholdersCopyIdenticallyToExpanded() {
+        let placeholders: [DocumentPlaceholder] = (0..<6).map { i in
+            DocumentPlaceholder(id: "d\(i)", heading: "Title \(i)", paragraphs: ["First \(i).", "Second \(i)."])
+        }
+        let unexpanded = makeController(placeholders)
+        let expanded = makeController(placeholders.flatMap { $0.expand(context: unexpanded.context) })
+        unexpanded.selectAll()
+        expanded.selectAll()
+        #expect(unexpanded.selectedText() == expanded.selectedText())
+        #expect(unexpanded.selectedText().contains("First 3.\n\nSecond 3.\n\nTitle 4"))
     }
 }
