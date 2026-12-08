@@ -401,7 +401,7 @@ public final class DisplayController {
                 let selectable = preparedCache[id]?.content as? any SelectablePreparedItem
                 let charOff = selectable?.textOffset(closestTo: CGPoint(x: 0, y: localY))
                 let oldCaretY = charOff.flatMap { selectable?.caretRect(for: $0)?.minY }
-                let deltaY = oldCaretY.map { localY - $0 } ?? 0
+                let deltaY = oldCaretY.map { min(0, localY - $0) } ?? 0
                 resizeAnchor = (
                     id, charOff, deltaY, frame.height > 0 ? min(1, localY / frame.height) : 0)
             }

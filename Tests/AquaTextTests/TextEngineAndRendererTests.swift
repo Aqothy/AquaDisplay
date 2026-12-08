@@ -297,8 +297,10 @@ struct TextEngineAndRendererTests {
         TextRenderer.draw(
             codeLayout, at: .zero, clip: .infinite, colors: TextTestFonts.blackColors, in: ctx)
 
-        // 3. Multi-line BiDi aligns each paragraph naturally; truncated RTL end caret sits on left edge.
-        let bidi = TextLayoutEngine.layout(StyledText("Hello\nשלום עולם", font: font), width: 300)
+        // 3. Multi-paragraph BiDi aligns each paragraph naturally; truncated RTL end caret sits on left edge.
+        var bidiText = StyledText("Hello\nשלום עולם", font: font)
+        bidiText.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 6)]
+        let bidi = TextLayoutEngine.layout(bidiText, width: 300)
         #expect(bidi.lines.count == 2)
         #expect(bidi.lines[0].x == 0)
         #expect(bidi.lines[1].x > 100)
