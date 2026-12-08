@@ -61,8 +61,11 @@ final class FontWidthTable: @unchecked Sendable {
     private struct CacheState {
         var byPointer: [ObjectIdentifier: FontWidthTable] = [:]
         var slots: [CacheKey: [Slot]] = [:]
+        var slotCount = 0
+        var generation: UInt64 = 0
     }
 
+    private static let maxCachedFonts = 128
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let tableCache = Mutex<CacheState>(CacheState())
 
@@ -89,13 +92,20 @@ final class FontWidthTable: @unchecked Sendable {
         let size = CTFontGetSize(font)
         let traits = CTFontGetSymbolicTraits(font).rawValue
         let key = CacheKey(name: name, sizeBits: Double(size).bitPattern, traits: traits)
-        let slot = tableCache.withLock { state -> Slot in
+        let (slot, generation) = tableCache.withLock { state -> (Slot, UInt64) in
             if let existing = state.slots[key]?.first(where: { CFEqual($0.font, font) }) {
-                return existing
+                return (existing, state.generation)
+            }
+            if state.slotCount >= Self.maxCachedFonts {
+                state.byPointer.removeAll(keepingCapacity: true)
+                state.slots.removeAll(keepingCapacity: true)
+                state.slotCount = 0
+                state.generation &+= 1
             }
             let slot = Slot(font: font)
             state.slots[key, default: []].append(slot)
-            return slot
+            state.slotCount += 1
+            return (slot, state.generation)
         }
         let table = slot.table.withLock { cached in
             if let cached { return cached }
@@ -103,9 +113,13 @@ final class FontWidthTable: @unchecked Sendable {
             cached = built
             return built
         }
-        // Slot.font is retained for process lifetime, so ObjectIdentifier(slot.font) never suffers ABA reuse.
+        // `table` retains `slot.font` while cached in `byPointer`, preventing ObjectIdentifier ABA reuse.
         if slot.font === font {
-            tableCache.withLock { $0.byPointer[ptrID] = table }
+            tableCache.withLock { state in
+                if state.generation == generation {
+                    state.byPointer[ptrID] = table
+                }
+            }
         }
         return table
     }
@@ -137,9 +151,6 @@ final class FontWidthTable: @unchecked Sendable {
         self.asciiGlyphs = glyphTable
         self.uniformASCIIAdvance = uniform ? firstAdv : 0
 
-        var kern = [Float](repeating: 0, count: 128 * 128)
-        var anyKern = false
-
         if self.isMonospace {
             let probe = "AVToTaWaVeYoLT,.:\";'fi12:34"
             let line = CTLineCreateWithAttributedString(
@@ -147,12 +158,15 @@ final class FontWidthTable: @unchecked Sendable {
             let expected = probe.utf16.reduce(0.0) { $0 + Double(widths[Int($1)]) }
             let actual = CTLineGetTypographicBounds(line, nil, nil, nil)
             if abs(actual - expected) < 1e-4 {
-                self.asciiKern = kern
+                self.asciiKern = []
                 self.hasASCIIKerning = false
                 self.hasASCIILigatures = false
                 return
             }
         }
+
+        var kern = [Float](repeating: 0, count: 128 * 128)
+        var anyKern = false
 
         // Keep each batched CTLine below Core Text's 10,240-unit long-mode threshold.
         let rowsPerBatch = 6
@@ -203,7 +217,7 @@ final class FontWidthTable: @unchecked Sendable {
             }
             rowStart = rowEnd
         }
-        self.asciiKern = kern
+        self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
         let ligProbe = "fi fl ff ffi ffl"
         let ligLine = CTLineCreateWithAttributedString(
