@@ -60,9 +60,13 @@ public enum TextRenderer {
             {
                 let adv = table.uniformASCIIAdvance
                 let margin = max(64, adv * 8)
-                let firstCol = max(0, Int(floor((local.minX - line.x - margin) / adv)))
-                let lastCol = min(
-                    byteRange.count, max(0, Int(ceil((local.maxX - line.x + margin) / adv))))
+                let rawFirst = floor((local.minX - line.x - margin) / adv)
+                let rawLast = ceil((local.maxX - line.x + margin) / adv)
+                let maxCol = Double(byteRange.count)
+                let firstCol =
+                    rawFirst.isFinite ? Int(min(maxCol, max(0, rawFirst))) : (rawFirst < 0 ? 0 : byteRange.count)
+                let lastCol =
+                    rawLast.isFinite ? Int(min(maxCol, max(0, rawLast))) : (rawLast > 0 ? byteRange.count : 0)
                 guard firstCol < lastCol else { continue }
                 let sliceRange =
                     (line.range.lowerBound + firstCol)..<(line.range.lowerBound + lastCol)
@@ -186,6 +190,7 @@ public enum TextRenderer {
             for i in s..<e {
                 let u = units[i]
                 if u < 0x20 || u >= 0x7F { return false }
+                if u > 0x20, tbl.asciiGlyphs[Int(u)] == 0 { return false }
                 // SF Pro raises ':' vertically between digits via GPOS calt (e.g. "12:34").
                 if u == 0x3A, i > s, i + 1 < e,
                     units[i - 1] >= 0x30 && units[i - 1] <= 0x39,

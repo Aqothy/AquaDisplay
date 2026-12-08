@@ -126,8 +126,7 @@ extension PreparedText {
         let baselineShift =
             (lineHeight - CGFloat(metrics.ascent) - CGFloat(metrics.descent)) / 2
             + CGFloat(metrics.ascent)
-        let usesFastBytes =
-            runs.count == 1 && runs[0].style.color == .primary && table.uniformASCIIAdvance > 0
+        let usesFastBytes = table.uniformASCIIAdvance > 0
         var lines: [TextLine] = []
         lines.reserveCapacity(codeLines.count)
         var maxWidth: CGFloat = 0
@@ -177,6 +176,7 @@ extension PreparedText {
         var pos = 0
         var bidiIsRTL =
             hasBiDi && TextLayoutEngine.bidiParagraphIsRTL(nsString, startingAt: pStart)
+        var runCursor = runSlice.lowerBound
         while pos < length {
             var hardEnd = pos
             while hardEnd < length && !TextLayoutEngine.endsLine(units[hardEnd]) { hardEnd += 1 }
@@ -192,7 +192,7 @@ extension PreparedText {
             if !hasBiDi,
                 let ascii = tabbedASCIIWidth(
                     units: units, range: pos..<hardEnd, pStart: pStart, runs: runs,
-                    runSlice: runSlice, tables: tables)
+                    runSlice: runSlice, runCursor: &runCursor, tables: tables)
             {
                 (width, metrics) = ascii
             } else if !wraps || hardEnd - pos <= 256 {
@@ -226,19 +226,29 @@ extension PreparedText {
     // it needs shaping: other characters, ligatures, or a tab past Core Text's default stops (12, every 28 pt).
     private static func tabbedASCIIWidth(
         units: [UInt16], range: Range<Int>, pStart: Int, runs: [StyledRun], runSlice: Range<Int>,
-        tables: [FontWidthTable]
+        runCursor: inout Int, tables: [FontWidthTable]
     ) -> (Float, LineFontMetrics)? {
         var end = range.upperBound
         while end > range.lowerBound,
             units[end - 1] == 0x20 || units[end - 1] == 0x09
                 || TextLayoutEngine.endsLine(units[end - 1])
         { end -= 1 }
-        let interval = runs[runSlice.lowerBound].tabInterval
+        while runCursor < runSlice.upperBound, runs[runCursor].range.upperBound - pStart <= range.lowerBound {
+            runCursor += 1
+        }
+        guard runCursor < runSlice.upperBound else { return (0, .zero) }
+        let interval = runs[runCursor].tabInterval
         var metrics = LineFontMetrics.zero
         var x = 0.0
-        for (run, table) in zip(runs[runSlice], tables) {
-            let piece = range.clamped(
-                to: (run.range.lowerBound - pStart)..<(run.range.upperBound - pStart))
+        var idx = runCursor
+        while idx < runSlice.upperBound {
+            let run = runs[idx]
+            let runLo = run.range.lowerBound - pStart
+            if runLo >= range.upperBound { break }
+            let runHi = run.range.upperBound - pStart
+            let table = tables[idx - runSlice.lowerBound]
+            idx += 1
+            let piece = range.clamped(to: runLo..<runHi)
             if piece.isEmpty { continue }
             if table.hasASCIILigatures || run.tabInterval != interval || run.style.tracking != 0
                 || run.style.baselineOffset != 0

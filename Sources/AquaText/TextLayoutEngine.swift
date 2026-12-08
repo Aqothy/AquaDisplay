@@ -377,15 +377,18 @@ public enum TextLayoutEngine {
     /// Returns an array with `range.count + 1` elements aligned to `indent`. Offsets inside a
     /// grapheme cluster repeat the cluster's leading caret position.
     static func caretOffsets(
-        of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat
+        of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,
+        isRTL: Bool = false
     ) -> [CGFloat] {
-        enumeratedCaretOffsets(of: line, range: range, string: string, indent: indent, width: width)
+        enumeratedCaretOffsets(
+            of: line, range: range, string: string, indent: indent, width: width, isRTL: isRTL)
     }
 
     /// Enumerates Core Text caret offsets for `line` over `range`, optionally snapping non-cluster
     /// interior offsets when `string` is supplied.
     static func enumeratedCaretOffsets(
-        of line: CTLine, range: Range<Int>, string: NSString? = nil, indent: CGFloat, width: CGFloat
+        of line: CTLine, range: Range<Int>, string: NSString? = nil, indent: CGFloat, width: CGFloat,
+        isRTL: Bool = false
     ) -> [CGFloat] {
         var offsets = [CGFloat](repeating: .nan, count: range.count + 1)
         let start = range.lowerBound
@@ -405,10 +408,13 @@ public enum TextLayoutEngine {
                 offsets[position] = indent + CGFloat(offset)
             }
         }
-        var last = indent
+        var last = isRTL ? indent + width : indent
         for i in offsets.indices {
             if offsets[i].isNaN {
-                offsets[i] = i == offsets.count - 1 ? max(last, indent + width) : last
+                offsets[i] =
+                    i == offsets.count - 1
+                    ? (isRTL ? min(last, indent) : max(last, indent + width))
+                    : last
             }
             last = offsets[i]
         }

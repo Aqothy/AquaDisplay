@@ -261,4 +261,75 @@ struct TextEngineAndRendererTests {
             colors: TextTestFonts.blackColors)
         #expect(!TextTestRender.pixels(ctx).contains { $0 != 0 })
     }
+
+    @Test func edgeCasesRunSliceReuseColoredWideCodeBiDiCaretAndBridge() throws {
+        let font = TextTestFonts.body
+        let bold = font.with(bold: true, italic: false)
+
+        // 1. Stale Paragraph.runSlice when an earlier paragraph's run count shrinks.
+        var s1 = StyledText()
+        s1.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 10)]
+        s1.append("aaa", font: font)
+        s1.append("bbb", font: bold)
+        s1.append("ccc\n", font: font)
+        s1.append("Supercalifragilisticexpialidocious", font: font)
+        let p1 = PreparedText(s1)
+        var s2 = StyledText()
+        s2.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 10)]
+        s2.append("aaabbbccc\n", font: font)
+        s2.append("Supercalifragilisticexpialidocious", font: font)
+        let p2 = PreparedText(s2, previous: p1)
+        #expect(p2.fit(width: 20).lines.count > 1)
+        #expect(PreparedText(s2, previous: p2).paragraphs.count == 2)
+
+        // 2. Colored wide ASCII code keeps fastASCIIByteRange and survives infinite clip / NaN hit.
+        let code = String(repeating: "x", count: 600)
+        let codeLayout = PreparedText(
+            code: code, font: TextTestFonts.code,
+            colorSpans: [TextColorSpan(range: 0..<10, color: .secondary)]
+        ).fit(width: .infinity)
+        #expect(codeLayout.lines.first?.fastASCIIByteRange != nil)
+        #expect(codeLayout.offset(closestTo: CGPoint(x: CGFloat.nan, y: 0)) == 0)
+        #expect(codeLayout.offset(closestTo: CGPoint(x: CGFloat.infinity, y: 0)) == code.utf16.count)
+        let ctx = try TextTestRender.drawTopDown(
+            codeLayout, origin: .zero, width: 100, height: 30, scale: 1,
+            colors: TextTestFonts.blackColors)
+        TextRenderer.draw(
+            codeLayout, at: .zero, clip: .infinite, colors: TextTestFonts.blackColors, in: ctx)
+
+        // 3. Multi-line BiDi aligns each paragraph naturally; truncated RTL end caret sits on left edge.
+        let bidi = TextLayoutEngine.layout(StyledText("Hello\nשלום עולם", font: font), width: 300)
+        #expect(bidi.lines.count == 2)
+        #expect(bidi.lines[0].x == 0)
+        #expect(bidi.lines[1].x > 100)
+        let rtlTrunc = TextLayoutEngine.layout(
+            StyledText("שלום עולם זה משפט ארוך מאוד", font: font), width: 55,
+            options: TextLayoutOptions(maximumNumberOfLines: 1))
+        let startX = try #require(rtlTrunc.caretRect(for: 0)).minX
+        let endX = try #require(rtlTrunc.caretRect(for: rtlTrunc.length)).minX
+        #expect(endX < startX)
+
+        // 4. fixedLineHeight ignores lineSpacing as documented.
+        let lines = StyledText("A\nB\nC", font: font)
+        let h0 = TextLayoutEngine.layout(
+            lines, width: 200, options: TextLayoutOptions(lineSpacing: 0, fixedLineHeight: 20)
+        ).size.height
+        let h10 = TextLayoutEngine.layout(
+            lines, width: 200, options: TextLayoutOptions(lineSpacing: 10, fixedLineHeight: 20)
+        ).size.height
+        #expect(h0 == h10)
+
+        // 5. NSAttributedString bridge keeps surrogate pairs intact and rejects NaN tracking.
+        let emoji = "Hello 🚀 world"
+        let ns = NSMutableAttributedString(string: emoji)
+        ns.addAttribute(
+            NSAttributedString.Key(kCTTrackingAttributeName as String),
+            value: NSNumber(value: Double.nan), range: NSRange(location: 0, length: 7))
+        ns.addAttribute(
+            NSAttributedString.Key(kCTTrackingAttributeName as String),
+            value: NSNumber(value: 0.5), range: NSRange(location: 7, length: ns.length - 7))
+        let bridged = StyledText(attributedString: ns, defaultFont: font)
+        #expect(bridged.text == emoji)
+        #expect(bridged.runs.allSatisfy { $0.style.tracking.isFinite })
+    }
 }

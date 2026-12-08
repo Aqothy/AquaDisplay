@@ -64,10 +64,22 @@ extension StyledText {
         guard totalLength > 0 else { return }
 
         let nsString = attributedString.string as NSString
+        var runCursor = 0
         attributedString.enumerateAttributes(
             in: NSRange(location: 0, length: totalLength), options: []
         ) { attrs, range, _ in
-            guard range.length > 0 else { return }
+            let lo = max(range.location, runCursor)
+            var hi = NSMaxRange(range)
+            // Keep UTF-16 surrogate pairs in one run so substring bridging never splits a scalar.
+            if hi < totalLength, hi > lo,
+                (0xD800...0xDBFF).contains(nsString.character(at: hi - 1)),
+                (0xDC00...0xDFFF).contains(nsString.character(at: hi))
+            {
+                hi += 1
+            }
+            guard hi > lo else { return }
+            runCursor = hi
+            let adjusted = NSRange(location: lo, length: hi - lo)
             var font = Self.extractFont(attrs[Self.ctFontKey], fallback: defaultFont)
             var isStruck = Self.nonZeroInt(attrs[Self.strikethroughStyleKey])
             if let rawIntent = (attrs[Self.inlinePresentationIntentKey] as? NSNumber)?.uintValue {
@@ -116,7 +128,7 @@ extension StyledText {
                 baselineOffset: baselineOffset
             )
             append(
-                nsString.substring(with: range), font: font, style: style, tabInterval: tabInterval)
+                nsString.substring(with: adjusted), font: font, style: style, tabInterval: tabInterval)
         }
 
         var parsedParagraphs: [StyledParagraph] = []
@@ -184,7 +196,7 @@ extension StyledText {
     private static func nonZeroCGFloat(_ value: Any?) -> CGFloat? {
         guard let number = value as? NSNumber else { return nil }
         let v = CGFloat(number.doubleValue)
-        return v != 0 ? v : nil
+        return v.isFinite && v != 0 ? v : nil
     }
 
     private static func extractURL(_ value: Any?) -> URL? {

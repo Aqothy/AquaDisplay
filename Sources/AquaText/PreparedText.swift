@@ -134,6 +134,14 @@ public final class PreparedText: Sendable {
             case let index: extraMetrics[index - 2]
             }
         }
+
+        func withRunSlice(_ newRunSlice: Range<Int>) -> Paragraph {
+            Paragraph(
+                styled: styled, range: range, runSlice: newRunSlice, isRTL: isRTL,
+                defaultMetrics: defaultMetrics, extraMetrics: extraMetrics, content: content,
+                isPureASCII: isPureASCII, hasInlineDecorations: hasInlineDecorations,
+                hasBiDiUnits: hasBiDiUnits)
+        }
     }
 
     let cacheID = PreparedText.nextCacheID.wrappingAdd(1, ordering: .relaxed).oldValue
@@ -238,7 +246,8 @@ public final class PreparedText: Sendable {
                         Self.sameRuns(
                             oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
                     {
-                        builtParagraphs.append(old)
+                        builtParagraphs.append(
+                            old.runSlice == runSlice ? old : old.withRunSlice(runSlice))
                         if old.hasBiDiUnits { anyBiDi = true }
                         bytes += Self.paragraphBytes(old)
                         continue

@@ -264,16 +264,23 @@ struct ParagraphMeasurer {
     }
 
     // A cluster start Core Text gave no glyph takes its run's font metrics so lines of only such units keep height.
+    // Advances across each composed cluster in one step so giant ZWJ/combining-mark clusters stay O(N).
     private mutating func fillClusterMetrics(_ range: Range<Int>) {
         var runIndex = runSlice.lowerBound
-        for unit in range
-        where metrics[unit].isZero && units[unit] != 0x2060
-            && TextLayoutEngine.startsCluster(text, at: start + unit)
-        {
-            while runIndex + 1 < runSlice.upperBound,
-                start + unit >= runs[runIndex].range.upperBound
-            { runIndex += 1 }
-            metrics[unit] = tables[runIndex - runSlice.lowerBound].baseMetrics
+        var unit = range.lowerBound
+        while unit < range.upperBound {
+            guard metrics[unit].isZero && units[unit] != 0x2060 else {
+                unit += 1
+                continue
+            }
+            let cluster = TextLayoutEngine.clusterRange(in: text, at: start + unit)
+            if cluster.location == start + unit {
+                while runIndex + 1 < runSlice.upperBound,
+                    start + unit >= runs[runIndex].range.upperBound
+                { runIndex += 1 }
+                metrics[unit] = tables[runIndex - runSlice.lowerBound].baseMetrics
+            }
+            unit = max(unit + 1, min(range.upperBound, NSMaxRange(cluster) - start))
         }
     }
 

@@ -43,7 +43,7 @@ struct LineFitter {
         ns = prepared.text as NSString
         let options = prepared.options
         wraps = options.wraps
-        lineSpacing = options.lineSpacing
+        lineSpacing = options.fixedLineHeight != nil ? 0 : options.lineSpacing
         fixedLineHeight = options.fixedLineHeight
         alignsRTLToWidth = options.alignsRTLToWidth
         finiteWidth = TextLayoutEngine.hasFiniteWidth(width)
@@ -61,15 +61,16 @@ struct LineFitter {
         spacingBefore = para.styled.spacingBefore
         alignment = para.styled.alignment
         defaultMetrics = para.defaultMetrics
-        alignsRight = wraps && alignsRTLToWidth && width.isFinite && para.isRTL
-        let simpleIndentOnly = alignment == .leading || (alignment == .natural && !alignsRight)
-        hasSpecialEmit = maxLines > 0 || !simpleIndentOnly
-        justifiesWrapped = alignment == .justified && finiteWidth
         hasInlineDecorations = para.hasInlineDecorations
         hasBiDiUnits = para.hasBiDiUnits
         isFirstLine = true
         units = nil
         bidiIsRTL = hasBiDiUnits && TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base)
+        alignsRight = wraps && alignsRTLToWidth && finiteWidth && (hasBiDiUnits ? bidiIsRTL : para.isRTL)
+        let simpleIndentOnly =
+            alignment == .leading || (alignment == .natural && !alignsRight && !hasBiDiUnits)
+        hasSpecialEmit = maxLines > 0 || !simpleIndentOnly
+        justifiesWrapped = alignment == .justified && finiteWidth
         switch para.content {
         case .segments(let segments): fitSegments(segments, of: para)
         case .coreTextHardLines(let hardLines): fit(hardLines)
@@ -188,6 +189,7 @@ struct LineFitter {
             TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
         {
             bidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base + end)
+            alignsRight = wraps && alignsRTLToWidth && finiteWidth && bidiIsRTL
         }
     }
 
@@ -223,6 +225,7 @@ struct LineFitter {
         for hard in hardLines {
             let (start, hardEnd) = (Int(hard.start), Int(hard.end))
             bidiIsRTL = hard.bidiIsRTL
+            alignsRight = wraps && alignsRTLToWidth && finiteWidth && bidiIsRTL
             if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth)
             {
                 emit(

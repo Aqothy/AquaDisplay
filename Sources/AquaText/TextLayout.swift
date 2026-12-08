@@ -155,7 +155,7 @@ public struct TextLayout: Sendable {
         let lineComplexBiDi = ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
         let carets = TextLayoutEngine.caretOffsets(
             of: ctLine, range: 0..<line.range.count, string: lineString,
-            indent: line.x, width: line.width)
+            indent: line.x, width: line.width, isRTL: line.bidiIsRTL)
         var runInfos: [ShapedLineInfo.Run] = []
         runInfos.reserveCapacity(ctRuns.count)
         let lineLen = line.range.count
@@ -261,7 +261,12 @@ extension TextLayout {
             let dx = point.x - line.x
             let localOffset: Int
             if !line.hasTabs {
-                localOffset = dx <= 0 ? 0 : min(contentLen, Int((dx / adv).rounded()))
+                let raw = (dx / adv).rounded()
+                if !raw.isFinite || raw <= 0 {
+                    localOffset = raw.isInfinite && raw > 0 ? contentLen : 0
+                } else {
+                    localOffset = Int(min(Double(contentLen), raw))
+                }
             } else {
                 let tab = prepared.codeTabInterval
                 localOffset =
