@@ -99,6 +99,8 @@ final class DisplayBandLayer: CALayer {
 final class DisplayItemLayer: CALayer {
     static let bandWidth: CGFloat = 768
     static let bandHeight: CGFloat = 512
+    // Keep CAShapeLayer backing textures under Metal's 16,384 px limit even at 3x scale.
+    static let maxSelectionLayerDimension: CGFloat = 4096
 
     static func bandFrames(in bounds: CGRect) -> [CGRect] {
         guard !bounds.isNull, !bounds.isInfinite,
@@ -140,6 +142,8 @@ final class DisplayItemLayer: CALayer {
     private var selectionLayer: CAShapeLayer?
     private var selectedRange: Range<Int>?
     private var selectionColor: CGColor?
+    private var selectionWindow: CGRect = .null
+    private var drawnSelectionRect: CGRect = .null
     private var appearance: DisplayAppearance?
     private var bandColorSpace: CGColorSpace?
     var placementStamp = 0
@@ -190,6 +194,30 @@ final class DisplayItemLayer: CALayer {
         drawSelection()
     }
 
+    private var exceedsSelectionLayerCap: Bool {
+        bounds.width > Self.maxSelectionLayerDimension
+            || bounds.height > Self.maxSelectionLayerDimension
+    }
+
+    private func clampedSelectionWindow(for rect: CGRect, visible: CGRect) -> CGRect {
+        let base = rect.intersection(bounds)
+        guard !base.isNull, !base.isEmpty else { return .null }
+        let limit = Self.maxSelectionLayerDimension
+        let w = min(base.width, limit)
+        let h = min(base.height, limit)
+        let centerX = visible.isNull ? base.midX : visible.midX
+        let centerY = visible.isNull ? base.midY : visible.midY
+        let x =
+            base.width <= limit
+            ? base.minX
+            : min(max(bounds.minX, centerX - w / 2), bounds.maxX - w)
+        let y =
+            base.height <= limit
+            ? base.minY
+            : min(max(bounds.minY, centerY - h / 2), bounds.maxY - h)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
     private func drawSelection() {
         let hasRegion = (content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
         guard let range = selectedRange, let color = selectionColor,
@@ -198,19 +226,51 @@ final class DisplayItemLayer: CALayer {
         else {
             selectionLayer?.isHidden = true
             selectionLayer?.path = nil
+            drawnSelectionRect = .null
             return
         }
+        let oversized = exceedsSelectionLayerCap
+        let frame: CGRect
+        if !oversized {
+            frame = bounds
+        } else if !selectionWindow.isNull {
+            frame = selectionWindow
+        } else {
+            frame = CGRect(
+                x: bounds.minX, y: bounds.minY,
+                width: min(bounds.width, Self.maxSelectionLayerDimension),
+                height: min(bounds.height, Self.maxSelectionLayerDimension))
+        }
         let path = CGMutablePath()
-        for rect in selectable.selectionRects(for: range) { path.addRect(rect) }
+        if oversized {
+            for rect in selectable.selectionRects(for: range) {
+                let clipped = rect.intersection(frame)
+                guard !clipped.isNull, !clipped.isEmpty else { continue }
+                path.addRect(clipped.offsetBy(dx: -frame.minX, dy: -frame.minY))
+            }
+        } else {
+            for rect in selectable.selectionRects(for: range) { path.addRect(rect) }
+        }
         let layer = selectionLayer ?? makeSelectionLayer()
-        layer.frame = bounds
+        layer.frame = frame
         layer.fillColor = color
         layer.path = path
         layer.isHidden = false
+        drawnSelectionRect = frame
     }
 
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
+        if exceedsSelectionLayerCap {
+            selectionWindow = clampedSelectionWindow(for: rect, visible: visible)
+            if selectedRange != nil {
+                let required =
+                    visible.isNull ? selectionWindow : visible.intersection(selectionWindow)
+                if !required.isNull, !required.isEmpty, !drawnSelectionRect.contains(required) {
+                    drawSelection()
+                }
+            }
+        }
         guard let appearance, colCount > 0, rowCount > 0, !rect.isNull, !rect.isEmpty else {
             return
         }
@@ -278,6 +338,8 @@ final class DisplayItemLayer: CALayer {
         overlaysVisualRevision = 0
         overlaysOrigin = nil
         selectedRange = nil
+        selectionWindow = .null
+        drawnSelectionRect = .null
         selectionLayer?.isHidden = true
         selectionLayer?.path = nil
         paintedRect = .zero
