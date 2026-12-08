@@ -55,14 +55,15 @@ public struct ListLayout: DisplayLayout, Sendable {
         if range.count == clamped.count, range.count < heights.count {
             for i in 0..<clamped.count { setHeight(clamped[i], at: range.lowerBound + i) }
         } else if range.isEmpty, range.lowerBound == heights.count {
-            append(clamped)
-        } else {
-            if range.count == heights.count {
-                heights = clamped
-            } else {
-                heights.replaceSubrange(range, with: clamped)
-            }
+            let start = heights.count
+            heights.append(contentsOf: clamped)
+            rebuildTree(from: start, knownPrefixSum: height)
+        } else if range.count == heights.count {
+            heights = clamped
             rebuildTree()
+        } else {
+            heights.replaceSubrange(range, with: clamped)
+            rebuildTree(from: range.lowerBound)
         }
     }
 
@@ -151,19 +152,29 @@ public struct ListLayout: DisplayLayout, Sendable {
         height = sum
     }
 
-    private mutating func append(_ newHeights: [CGFloat]) {
-        heights.append(contentsOf: newHeights)
-        tree.reserveCapacity(tree.count + newHeights.count)
-        for newHeight in newHeights {
-            var sum = newHeight
-            height += newHeight
-            let node = tree.count
+    private mutating func rebuildTree(from start: Int, knownPrefixSum: CGFloat? = nil) {
+        if start == 0 {
+            rebuildTree()
+            return
+        }
+        // Fenwick nodes 1...start depend only on heights[0..<start] and stay valid across splices
+        // at or after `start`.
+        let keepTreeCount = min(tree.count, start + 1)
+        if keepTreeCount < tree.count { tree.removeSubrange(keepTreeCount..<tree.count) }
+        tree.reserveCapacity(heights.count + 1)
+        var sum = knownPrefixSum ?? prefix(start)
+        for index in start..<heights.count {
+            let newHeight = heights[index]
+            sum += newHeight
+            var nodeSum = newHeight
+            let node = index + 1
             var bit = 1
             while (node & bit) == 0 {
-                sum += tree[node - bit]
+                nodeSum += tree[node - bit]
                 bit <<= 1
             }
-            tree.append(sum)
+            tree.append(nodeSum)
         }
+        height = sum
     }
 }

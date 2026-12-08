@@ -91,19 +91,19 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
         }
         if clamped.count == range.count, sizes[range].elementsEqual(clamped) { return }
         sizes.replaceSubrange(range, with: clamped)
-        rebuildFrames()
+        rebuildFrames(from: range.lowerBound)
     }
 
     public mutating func setSizes(_ updates: [(index: Int, size: CGSize)]) {
-        var changed = false
+        var firstChanged = sizes.count
         for update in updates {
             let clamped = Self.clamped(update.size)
             if sizes[update.index] != clamped {
                 sizes[update.index] = clamped
-                changed = true
+                if update.index < firstChanged { firstChanged = update.index }
             }
         }
-        if changed { rebuildFrames() }
+        if firstChanged < sizes.count { rebuildFrames(from: firstChanged) }
     }
 
     public func indices(overlapping rect: CGRect) -> [Int] {
@@ -192,6 +192,39 @@ public struct WaterfallLayout: DisplayLayout, Sendable {
             }
         }
         return lo
+    }
+
+    private mutating func rebuildFrames(from start: Int) {
+        let colCount = max(1, columnCount)
+        let stride = columnWidth + columnSpacing
+        guard start > 0, start <= frames.count, !sizes.isEmpty,
+            columnBottoms.count == colCount,
+            colCount == 1 || stride > 0
+        else {
+            rebuildFrames()
+            return
+        }
+        // Cards before `start` keep their frames; recover each column's bottom from the last card
+        // placed in that column prior to `start`.
+        columnBottoms = [CGFloat](repeating: insets.top, count: colCount)
+        var seen = [Bool](repeating: false, count: colCount)
+        var remaining = colCount
+        var i = start - 1
+        while i >= 0, remaining > 0 {
+            let col =
+                colCount == 1
+                ? 0
+                : min(colCount - 1, max(0, Int(((frames[i].minX - insets.leading) / stride).rounded())))
+            if !seen[col] {
+                seen[col] = true
+                remaining -= 1
+                columnBottoms[col] = frames[i].maxY + rowSpacing
+            }
+            i -= 1
+        }
+        frames.removeSubrange(start..<frames.count)
+        prefixMaxBottom.removeSubrange(start..<prefixMaxBottom.count)
+        appendFrames(from: start)
     }
 
     private mutating func rebuildFrames() {
