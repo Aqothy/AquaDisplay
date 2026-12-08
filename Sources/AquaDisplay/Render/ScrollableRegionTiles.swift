@@ -56,8 +56,8 @@ final class ScrollableRegionTiles {
     }
 
     private func draw(columns: ClosedRange<CGFloat>, frameDraws: FrameBandDraws?) {
-        let minX = max(0, columns.lowerBound - DisplayItemLayer.bandWidth)
-        let maxX = min(contentWidth, columns.upperBound + DisplayItemLayer.bandWidth)
+        let maxX = max(0, min(contentWidth, columns.upperBound + DisplayItemLayer.bandWidth))
+        let minX = min(maxX, max(0, columns.lowerBound - DisplayItemLayer.bandWidth))
         drawnX = columns.lowerBound
         drawnSpan = minX...maxX
         let rect = CGRect(

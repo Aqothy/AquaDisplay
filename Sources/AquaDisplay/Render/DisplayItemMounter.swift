@@ -28,6 +28,7 @@ final class DisplayItemMounter {
     private var placedWidth: CGFloat = 0
     private var readySpan: ClosedRange<CGFloat>?
     private var preparedRect: CGRect = .null
+    private var placedDuringResize = false
     var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
     var drawsSelection = true
     var tracksPlacementMetrics = false
@@ -67,6 +68,7 @@ final class DisplayItemMounter {
             }
         }
         pool.removeAll()
+        preparedRect = .null
         isStale = true
     }
 
@@ -76,10 +78,13 @@ final class DisplayItemMounter {
         else { return true }
         let step = max(1, visible.height) / 8
         if abs(visible.minY - placedTop) > step { return true }
-        if !preparedRect.isNull {
-            let coveredMinY = placedDrawn.minY - step
-            let coveredMaxY = placedDrawn.maxY + step
-            if preparedRect.minY < coveredMinY || preparedRect.maxY > coveredMaxY { return true }
+        if !placedDuringResize, !preparedRect.isNull {
+            let nearVisible = visible.insetBy(dx: 0, dy: -2 * max(1, visible.height))
+            if preparedRect.intersects(nearVisible) {
+                let coveredMinY = placedDrawn.minY - step
+                let coveredMaxY = placedDrawn.maxY + step
+                if preparedRect.minY < coveredMinY || preparedRect.maxY > coveredMaxY { return true }
+            }
         }
         return false
     }
@@ -105,10 +110,17 @@ final class DisplayItemMounter {
         var drawn = CGRect(
             x: 0, y: visible.minY - (downward ? 0.5 : 1.5) * screen, width: documentWidth,
             height: visible.height + 2 * screen)
+        placedDuringResize = controller.isResizing
         if controller.isResizing {
             drawn = CGRect(x: 0, y: visible.minY, width: documentWidth, height: visible.height)
         } else if !preparedRect.isNull, preparedRect.height > 0 {
-            drawn = drawn.union(preparedRect)
+            let limit = visible.insetBy(dx: 0, dy: -3 * screen)
+            let clamped = preparedRect.intersection(limit)
+            if !clamped.isNull, clamped.height > 0 {
+                drawn = drawn.union(clamped)
+            } else {
+                preparedRect = .null
+            }
         }
         placedDrawn = drawn
         placedWidth = visible.width

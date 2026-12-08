@@ -513,4 +513,71 @@ struct BandPlacementTests {
             scale: 2, showsContent: true)
         #expect(recorder.showOverlayCalls == 2)
     }
+
+    @Test func rasterizerGuardsBadInputsPoolsUnnamedColorSpaceAndClampsPreparedRectAndTiles() {
+        let prepared = EmptyPreparedItem(width: 200, height: 60)
+        #expect(DisplayRasterizer.rasterize(prepared, rect: .null, scale: 2) == nil)
+        #expect(DisplayRasterizer.rasterize(prepared, rect: .infinite, scale: 2) == nil)
+        #expect(
+            DisplayRasterizer.rasterize(
+                prepared, rect: CGRect(x: 0, y: 0, width: 100, height: 40), scale: .nan) == nil)
+        #expect(
+            DisplayRasterizer.rasterize(
+                prepared, rect: CGRect(x: 0, y: 0, width: 100, height: 40), scale: -2) == nil)
+
+        // Unnamed ICC/calibrated color space (like macOS display profiles) still recycles surfaces in the pool.
+        let unnamedCS =
+            CGColorSpace(
+                calibratedRGBWhitePoint: [0.9505, 1.0, 1.0890], blackPoint: nil,
+                gamma: [2.2, 2.2, 2.2], matrix: nil) ?? CGColorSpaceCreateDeviceRGB()
+        #expect(unnamedCS.name == nil)
+        let raster = BandRaster(
+            content: prepared, appearance: .testAppearance,
+            rect: CGRect(x: 0, y: 0, width: 100, height: 40), scale: 2, colorSpace: unnamedCS)
+        if let first = BandRasterizer.bitmap(raster) {
+            let firstID = IOSurfaceGetID(first.surface)
+            BandRasterizer.recycle([first])
+            if let second = BandRasterizer.bitmap(raster) {
+                #expect(IOSurfaceGetID(second.surface) == firstID)
+                BandRasterizer.recycle([second])
+            }
+        }
+        BandRasterizer.drainSurfacePool()
+
+        // ScrollableRegionTiles survives columns scrolled far past a shrunk contentWidth.
+        let tiles = ScrollableRegionTiles()
+        let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: 0)
+        let region = DisplayScrollableRegion(
+            content: prepared, frame: CGRect(x: 0, y: 0, width: 300, height: 60), contentWidth: 500)
+        tiles.show(
+            itemID: "s0", region: region, key: key, appearance: .testAppearance, scale: 2,
+            colorSpace: DisplayRasterizer.defaultColorSpace,
+            drawn: CGRect(x: 0, y: 0, width: 300, height: 60),
+            visible: CGRect(x: 0, y: 0, width: 300, height: 60),
+            columns: 5_000...5_300, frameDraws: nil)
+        tiles.reset()
+
+        // Stale preparedRect far from visible is discarded rather than mounting the whole document.
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                laysOutItems: false,
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 200)))
+        controller.attach(host)
+        let items: [any DisplayItem] = (0..<500).map { TestTextItem(id: "i\($0)", text: "Row \($0)") }
+        controller.setItems(items)
+        for i in items.indices {
+            controller.storePreparedItem(
+                PreparedEntry(
+                    itemID: items[i].id, key: controller.currentKey(forItemAt: i),
+                    content: EmptyPreparedItem(width: 300, height: 40)))
+        }
+        let container = CALayer()
+        let mounter = DisplayItemMounter(container: container)
+        mounter.prepare(CGRect(x: 0, y: 0, width: 300, height: 600))
+        mounter.place(
+            controller, visible: CGRect(x: 0, y: 19_000, width: 300, height: 200),
+            documentWidth: 300, appearance: .testAppearance, scale: 2, showsContent: true)
+        #expect((container.sublayers?.count ?? 0) < 30)
+    }
 }

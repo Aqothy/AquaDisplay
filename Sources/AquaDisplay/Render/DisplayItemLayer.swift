@@ -6,7 +6,7 @@ final class DisplayBandLayer: CALayer {
     private(set) var shownGeneration: Int?
     var pendingGeneration: Int?
     private var oldestWanted = 0
-    private var shownColorSpaceName: String?
+    private var shownColorSpaceKey: ColorSpaceKey?
 
     var isCurrent: Bool { shownGeneration == generation }
     var isPending: Bool { pendingGeneration == generation }
@@ -64,12 +64,20 @@ final class DisplayBandLayer: CALayer {
     @MainActor private static var isSurfaceDrainScheduled = false
 
     @MainActor
+    static func discardRetiredSurfaces() {
+        guard !retiredSurfaces.isEmpty else { return }
+        let batch = retiredSurfaces
+        retiredSurfaces.removeAll(keepingCapacity: true)
+        releaseOffMain(consume batch)
+    }
+
+    @MainActor
     private func replaceContents(with bitmap: BandBitmap?) {
-        let previousColorSpace = shownColorSpaceName
-        shownColorSpaceName = bitmap?.colorSpaceName
+        let previousColorSpace = shownColorSpaceKey
+        shownColorSpaceKey = bitmap?.colorSpaceKey
         let old: BandBitmap? = autoreleasepool {
-            let previous = (contents as? IOSurface).map {
-                BandBitmap(surface: $0, colorSpaceName: previousColorSpace)
+            let previous = (contents as? IOSurface).flatMap { surface in
+                previousColorSpace.map { BandBitmap(surface: surface, colorSpaceKey: $0) }
             }
             contents = bitmap?.surface
             return previous
@@ -93,7 +101,10 @@ final class DisplayItemLayer: CALayer {
     static let bandHeight: CGFloat = 512
 
     static func bandFrames(in bounds: CGRect) -> [CGRect] {
-        guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return [] }
+        guard !bounds.isNull, !bounds.isInfinite,
+            bounds.width.isFinite, bounds.height.isFinite,
+            bounds.width > 0, bounds.height > 0
+        else { return [] }
         let rows = Int(ceil(bounds.height / bandHeight))
         let cols = Int(ceil(bounds.width / bandWidth))
         var frames: [CGRect] = []
@@ -307,7 +318,10 @@ final class DisplayItemLayer: CALayer {
 
     @MainActor
     private func configureBands(bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat) {
-        let hasPaint = !bounds.isNull && bounds.width > 0 && bounds.height > 0
+        let hasPaint =
+            !bounds.isNull && !bounds.isInfinite
+            && bounds.width.isFinite && bounds.height.isFinite
+            && bounds.width > 0 && bounds.height > 0
         paintedRect = hasPaint ? bounds : .zero
         rowCount = hasPaint ? Int(ceil(bounds.height / Self.bandHeight)) : 0
         colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0

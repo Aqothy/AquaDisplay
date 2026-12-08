@@ -75,7 +75,9 @@
             let height = region.frame.height
             let targetSize = CGSize(width: max(bounds.width, region.contentWidth), height: height)
             if contentSize != targetSize {
+                isSettingOffset = true
                 contentSize = targetSize
+                isSettingOffset = false
                 body.frame = CGRect(origin: .zero, size: targetSize)
             }
             if isNewItem { scroll(toX: offset) }
@@ -109,8 +111,10 @@
             itemID = nil
             onReaderScroll = nil
             onHorizontalScroll = nil
-            setContentOffset(.zero, animated: false)
             tiles.reset()
+            isSettingOffset = true
+            setContentOffset(.zero, animated: false)
+            isSettingOffset = false
         }
     }
 #endif

@@ -35,10 +35,23 @@ public enum DisplayRasterizer {
     }
 }
 
+// Hashable Sendable key for any CGColorSpace (including unnamed macOS ColorSync ICC profiles).
+struct ColorSpaceKey: Hashable, @unchecked Sendable {
+    let colorSpace: CGColorSpace
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.colorSpace === rhs.colorSpace || CFEqual(lhs.colorSpace, rhs.colorSpace)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(CFHash(colorSpace))
+    }
+}
+
 // Immutable once drawn; Core Animation composites IOSurface directly without a commit-time copy.
 struct BandBitmap: @unchecked Sendable {
     let surface: IOSurface
-    let colorSpaceName: String?
+    let colorSpaceKey: ColorSpaceKey
 }
 
 struct BandRaster: Sendable {
@@ -53,9 +66,21 @@ enum BandRasterizer {
     fileprivate static let pixelFormat: UInt32 = 0x4247_5241  // 'BGRA'
 
     static func bitmap(_ raster: BandRaster) -> BandBitmap? {
-        let width = Int((raster.rect.width * raster.scale).rounded(.up))
-        let height = Int((raster.rect.height * raster.scale).rounded(.up))
-        guard width > 0, height > 0,
+        guard raster.scale.isFinite, raster.scale > 0,
+            !raster.rect.isNull, !raster.rect.isInfinite,
+            raster.rect.width.isFinite, raster.rect.height.isFinite,
+            raster.rect.width > 0, raster.rect.height > 0
+        else { return nil }
+        let rawWidth = (raster.rect.width * raster.scale).rounded(.up)
+        let rawHeight = (raster.rect.height * raster.scale).rounded(.up)
+        let maxWidth = Double(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth))
+        let maxHeight = Double(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight))
+        guard rawWidth.isFinite, rawHeight.isFinite,
+            rawWidth >= 1, rawHeight >= 1, rawWidth <= maxWidth, rawHeight <= maxHeight
+        else { return nil }
+        let width = Int(rawWidth)
+        let height = Int(rawHeight)
+        guard
             let acquired = BandSurfacePool.shared.acquire(
                 width: width, height: height, colorSpace: raster.colorSpace)
         else { return nil }
@@ -83,7 +108,7 @@ enum BandRasterizer {
             in: context, clip: raster.rect,
             displayContext: DisplayContext(appearance: raster.appearance))
         context.flush()
-        return BandBitmap(surface: surface, colorSpaceName: acquired.colorSpaceName)
+        return BandBitmap(surface: surface, colorSpaceKey: acquired.colorSpaceKey)
     }
 
     static func recycle(_ bitmaps: [BandBitmap]) {
@@ -113,7 +138,7 @@ private final class BandSurfacePool: @unchecked Sendable {
 
     private struct Entry {
         let surface: IOSurface
-        let colorSpaceName: String
+        let colorSpaceKey: ColorSpaceKey
         let bytes: Int
     }
 
@@ -122,37 +147,37 @@ private final class BandSurfacePool: @unchecked Sendable {
         var totalBytes = 0
         var traffic: UInt64 = 0
         var isIdleDrainScheduled = false
-        var colorSpacePlists: [String: CFPropertyList] = [:]
+        var colorSpacePlists: [ColorSpaceKey: CFPropertyList] = [:]
     }
 
     private static let maxBytes = 64 * 1024 * 1024
     private static let bucket = 128
     private let state = Mutex<State>(State())
 
-    private static func bucketed(_ pixels: Int) -> Int { (pixels + bucket - 1) / bucket * bucket }
+    private static func bucketed(_ pixels: Int, max maxPixels: Int) -> Int {
+        min(maxPixels, (pixels + bucket - 1) / bucket * bucket)
+    }
 
     func acquire(
         width: Int, height: Int, colorSpace: CGColorSpace
-    ) -> (surface: IOSurface, recycled: Bool, colorSpaceName: String?)? {
-        let name = colorSpace.name as String?
-        let width = Self.bucketed(width)
-        let height = Self.bucketed(height)
-        if let name {
-            let hit: IOSurface? = state.withLock { st in
-                guard
-                    let index = st.entries.lastIndex(where: {
-                        $0.surface.width == width && $0.surface.height == height
-                            && $0.colorSpaceName == name
-                            && !$0.surface.isInUse
-                    })
-                else { return nil }
-                let entry = st.entries.remove(at: index)
-                st.totalBytes -= entry.bytes
-                st.traffic &+= 1
-                return entry.surface
-            }
-            if let hit { return (hit, true, name) }
+    ) -> (surface: IOSurface, recycled: Bool, colorSpaceKey: ColorSpaceKey)? {
+        let key = ColorSpaceKey(colorSpace: colorSpace)
+        let width = Self.bucketed(width, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth)))
+        let height = Self.bucketed(height, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight)))
+        let hit: IOSurface? = state.withLock { st in
+            guard
+                let index = st.entries.lastIndex(where: {
+                    $0.surface.width == width && $0.surface.height == height
+                        && $0.colorSpaceKey == key
+                        && !$0.surface.isInUse
+                })
+            else { return nil }
+            let entry = st.entries.remove(at: index)
+            st.totalBytes -= entry.bytes
+            st.traffic &+= 1
+            return entry.surface
         }
+        if let hit { return (hit, true, key) }
         guard
             let surface = IOSurface(properties: [
                 .width: width, .height: height, .bytesPerElement: 4,
@@ -161,10 +186,10 @@ private final class BandSurfacePool: @unchecked Sendable {
             ])
         else { return nil }
         // Tagging lets the GPU color-match at composite time instead of Core Animation converting on Main.
-        if let plist = colorSpacePropertyList(colorSpace, name: name) {
+        if let plist = colorSpacePropertyList(key) {
             IOSurfaceSetValue(surface, kIOSurfaceColorSpace, plist)
         }
-        return (surface, false, name)
+        return (surface, false, key)
     }
 
     func recycle(_ bitmaps: [BandBitmap]) {
@@ -173,15 +198,14 @@ private final class BandSurfacePool: @unchecked Sendable {
         let schedulesDrain = state.withLock { st -> Bool in
             for bitmap in bitmaps {
                 let bytes = bitmap.surface.allocationSize
-                guard let name = bitmap.colorSpaceName,
-                    bitmap.surface.pixelFormat == BandRasterizer.pixelFormat,
+                guard bitmap.surface.pixelFormat == BandRasterizer.pixelFormat,
                     bytes > 0, bytes <= Self.maxBytes / 2
                 else {
                     evicted.append(bitmap.surface)
                     continue
                 }
                 st.entries.append(
-                    Entry(surface: bitmap.surface, colorSpaceName: name, bytes: bytes))
+                    Entry(surface: bitmap.surface, colorSpaceKey: bitmap.colorSpaceKey, bytes: bytes))
                 st.totalBytes += bytes
             }
             var dropCount = 0
@@ -235,14 +259,11 @@ private final class BandSurfacePool: @unchecked Sendable {
         }
     }
 
-    private func colorSpacePropertyList(_ colorSpace: CGColorSpace, name: String?)
-        -> CFPropertyList?
-    {
-        guard let name else { return colorSpace.copyPropertyList() }
-        return state.withLock { st in
-            if let cached = st.colorSpacePlists[name] { return cached }
-            let plist = colorSpace.copyPropertyList()
-            st.colorSpacePlists[name] = plist
+    private func colorSpacePropertyList(_ key: ColorSpaceKey) -> CFPropertyList? {
+        state.withLock { st in
+            if let cached = st.colorSpacePlists[key] { return cached }
+            let plist = key.colorSpace.copyPropertyList()
+            st.colorSpacePlists[key] = plist
             return plist
         }
     }
@@ -261,9 +282,15 @@ final class FrameBandDraws {
     func draw() {
         guard !rasters.isEmpty else { return }
         let bitmaps = concurrentMap(rasters, BandRasterizer.bitmap)
-        for (index, entry) in bands.enumerated() where entry.band.generation == entry.generation {
-            entry.band.show(bitmaps[index], generation: entry.generation)
+        var skipped: [BandBitmap] = []
+        for (index, entry) in bands.enumerated() {
+            if entry.band.generation == entry.generation {
+                entry.band.show(bitmaps[index], generation: entry.generation)
+            } else if let bitmap = bitmaps[index] {
+                skipped.append(bitmap)
+            }
         }
+        BandRasterizer.recycleOffMain(consume skipped)
         bands.removeAll(keepingCapacity: true)
         rasters.removeAll(keepingCapacity: true)
     }

@@ -166,6 +166,8 @@
             for scroller in scrollableRegionPool { discard(scroller) }
             scrollableRegionPool.removeAll()
             overlayHost.drainPool()
+            contentView.invalidateAccessibilityElements()
+            DisplayBandLayer.discardRetiredSurfaces()
             BandRasterizer.drainSurfacePool()
         }
 
@@ -389,6 +391,7 @@
                     scale: scale,
                     colorSpace: colorSpace, showsContent: isContentVisible)
             }
+            contentView.invalidateAccessibilityElements()
             notifySelectionGeometryIfChanged()
         }
 

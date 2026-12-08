@@ -81,6 +81,7 @@
         private var needsFrames = false
         public private(set) var isLiveScrolling = false
         private var isContentVisible = false
+        private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
         var didHandleKeyCommand = false
 
         private static let registerServicesSendTypes: Void = {
@@ -124,7 +125,7 @@
         public override func updateLayer() {}
 
         private var clip: NSClipView? { enclosingScrollView?.contentView }
-        public var scale: CGFloat { window?.backingScaleFactor ?? 2 }
+        public var scale: CGFloat { max(1, window?.backingScaleFactor ?? 2) }
         public var colorSpace: CGColorSpace {
             window?.colorSpace?.cgColorSpace ?? DisplayRasterizer.defaultColorSpace
         }
@@ -147,6 +148,8 @@
                 for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
                 scrollableRegionPool.removeAll()
                 overlayHost.drainPool()
+                accessibilityElementsByID.removeAll()
+                DisplayBandLayer.discardRetiredSurfaces()
                 BandRasterizer.drainSurfacePool()
                 return
             }
@@ -451,8 +454,10 @@
                 in: CGRect(
                     x: 0, y: visible.minY - visible.height,
                     width: bounds.width, height: visible.height * 3))
+            var kept: [String: DisplayAccessibilityElement] = [:]
+            kept.reserveCapacity(items.count)
             var children: [Any] = items.map { item in
-                let element = DisplayAccessibilityElement()
+                let element = accessibilityElementsByID[item.id] ?? DisplayAccessibilityElement()
                 element.setAccessibilityParent(self)
                 element.setAccessibilityFrame(window.convertToScreen(convert(item.frame, to: nil)))
                 switch item.role {
@@ -464,9 +469,12 @@
                 case .staticText:
                     element.setAccessibilityRole(.staticText)
                     element.setAccessibilityValue(item.label)
+                    element.onPress = nil
                 }
+                kept[item.id] = element
                 return element
             }
+            accessibilityElementsByID = kept
             children += super.accessibilityChildren() ?? []
             return children
         }

@@ -60,6 +60,11 @@
 
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
+        private var cachedAccessibilityElements: [Any]?
+
+        func invalidateAccessibilityElements() {
+            cachedAccessibilityElements = nil
+        }
 
         weak var inputDelegate: (any UITextInputDelegate)?
         private lazy var baseTokenizer = UITextInputStringTokenizer(textInput: self)
@@ -419,7 +424,12 @@
 
     extension DisplayTextInputView {
         override var accessibilityElements: [Any]? {
-            get { accessibleItemElements() }
+            get {
+                if let cachedAccessibilityElements { return cachedAccessibilityElements }
+                let built = accessibleItemElements()
+                cachedAccessibilityElements = built
+                return built
+            }
             set {}
         }
 

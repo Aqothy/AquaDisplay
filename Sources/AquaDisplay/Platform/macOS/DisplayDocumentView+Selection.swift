@@ -349,7 +349,7 @@
             let frame = geometry.frame(forItemAt: index)
             var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
             if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
-                local.y >= region.frame.minY
+                local.y >= region.frame.minY, local.y <= region.frame.maxY
             {
                 guard local.x >= region.frame.minX, local.x <= region.frame.maxX else {
                     NSCursor.arrow.set()
