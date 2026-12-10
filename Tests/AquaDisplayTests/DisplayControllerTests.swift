@@ -1038,8 +1038,7 @@ struct DisplayControllerTests {
         #expect(firstDroppedOnMain.onMain.withLock { $0 } == false)
     }
 
-    @Test func detachReattachBackfillBudgetTrimZeroByteEvictionResizeTopAndBoundaries() async throws {
-        // 1. Repeated detach/reattach before initial reveal must not wedge backfill generations.
+    @Test func repeatedDetachAndAttachBeforeTheFirstRevealKeepsBackfillRunning() async throws {
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
         let placeholders: [any DisplayItem] = (0..<5).map { TestTextItem(id: "v\($0)", text: "v\($0)") }
@@ -1061,8 +1060,9 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+    }
 
-        // 2. Detach evicts offscreen entries even when retainedBytes == 0.
+    @Test func detachReleasesOffscreenEntriesThatReportNoBytes() {
         let zeroCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         let zeroHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 200)))
         zeroCtrl.attach(zeroHost)
@@ -1073,8 +1073,9 @@ struct DisplayControllerTests {
         #expect(zeroCtrl.preparedCount == 200)
         zeroCtrl.detach(zeroHost)
         #expect(zeroCtrl.preparedCount < 40)
+    }
 
-        // 3. Resize while scrolled to y = 0 keeps top padding visible (no jump by insets.top).
+    @Test func resizingAtTheTopKeepsTheTopPaddingVisible() {
         let topCtrl = DisplayController(
             configuration: DisplayConfiguration(
                 laysOutItems: false,
@@ -1092,12 +1093,18 @@ struct DisplayControllerTests {
         topHost.viewport = DisplayViewport(size: CGSize(width: 360, height: 400))
         topCtrl.viewportDidChange()
         #expect(topHost.viewportTop == 0)
+    }
 
-        // 4. Negative offsets in wordRange/paragraphRange & infinite widths on TextItem/WaterfallLayout.
-        #expect(topCtrl.wordRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
-        #expect(topCtrl.paragraphRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
+    @Test func wordAndParagraphRangesClampNegativeOffsets() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setItems([TextItem(id: "pad0", text: "Padded item 0 wrapping text.")])
+        #expect(controller.wordRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
+        #expect(controller.paragraphRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
+    }
+
+    @Test func infiniteWidthsEstimateAndLayOutOneColumn() {
         let est = TextItem(id: "inf", text: "hello").estimatedSize(
-            for: DisplaySizeConstraint(width: .infinity), context: topCtrl.context)
+            for: DisplaySizeConstraint(width: .infinity), context: DisplayController().context)
         #expect(est.height > 0)
         var wf = WaterfallLayout(
             columns: .adaptive(minimumWidth: 150), rowSpacing: 12,
@@ -1107,8 +1114,9 @@ struct DisplayControllerTests {
         wf.setViewportWidth(400)
         wf.replaceSizes(in: 0..<0, with: [])
         #expect(wf.contentSize.height == 20)
+    }
 
-        // 5. selectionContext skips empty/non-selectable items and respects partial endpoint offsets.
+    @Test func selectionContextListsOnlyItemsWithSelectedText() throws {
         let selCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         selCtrl.setItems([
             TestTextItem(id: "s0", text: "alpha", groupID: "g0"),

@@ -164,19 +164,16 @@ struct WaterfallLayoutTests {
         #expect(listF1.minY > listF0.minY)
     }
 
+    /// A bottom-pinned adaptive waterfall of 24 cards, 420 pt wide (two columns), after its first
+    /// reveal.
     @MainActor
-    @Test func reviewRegressionsResizeFollowSameConstraintSetLayoutAnd2DSelection() async throws {
-        // 1. Bottom-pinned shrink on resize (2 -> 3 adaptive columns at same itemWidth 192) must
-        //    keep following end, not emit .awayFromEnd, and preserve measured sizes.
+    private func settledBottomPinnedWaterfall() async throws -> (DisplayController, FakeDisplayHost, WaterfallLayout) {
         let adaptive = WaterfallLayout(
             columns: .adaptive(minimumWidth: 180), columnSpacing: 12, rowSpacing: 12,
             insets: DisplayEdgeInsets(all: 12))
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: adaptive, laysOutItems: true, scrollBehavior: .bottomPinned))
-        var readerScrollCount = 0
-        controller.onReaderScroll = { (_: ScrollFollowPolicy.ReaderScroll) in readerScrollCount += 1 }
-
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 420, height: 300)))
         host.onDocumentHeightChange = { [weak host, weak controller] height in
             guard let host, let viewport = host.viewport else { return }
@@ -196,18 +193,33 @@ struct WaterfallLayoutTests {
         }
         #expect(controller.isFollowing)
         #expect(controller.hasMeasuredSizes)
-        let prevHeight = host.documentHeight
+        return (controller, host, adaptive)
+    }
 
-        // Widen 420 (2 cols of 192) -> 624 (3 cols of 192): same itemWidth, shorter total height.
+    /// 420 pt holds two columns of 192 pt and 624 pt three: the item width stays, the document
+    /// gets shorter.
+    @MainActor
+    private func widenToThreeColumns(_ controller: DisplayController, _ host: FakeDisplayHost) {
         host.viewport = DisplayViewport(size: CGSize(width: 624, height: 300))
         controller.viewportDidChange()
+    }
+
+    @MainActor
+    @Test func wideningToMoreColumnsOfTheSameWidthKeepsFollowingAndSizes() async throws {
+        let (controller, host, _) = try await settledBottomPinnedWaterfall()
+        var readerScrollCount = 0
+        controller.onReaderScroll = { (_: ScrollFollowPolicy.ReaderScroll) in readerScrollCount += 1 }
+        let previousHeight = host.documentHeight
+        widenToThreeColumns(controller, host)
         #expect(controller.isFollowing)
         #expect(readerScrollCount == 0)
-        #expect(host.documentHeight < prevHeight)
+        #expect(host.documentHeight < previousHeight)
         #expect(controller.hasMeasuredSizes)
+    }
 
-        // 2. setLayout with identical item constraint must keep prepared sizes instead of
-        //    re-reverting to estimated sizes.
+    @MainActor
+    @Test func setLayoutWithTheSameItemConstraintKeepsPreparedSizes() async throws {
+        let (controller, _, adaptive) = try await settledBottomPinnedWaterfall()
         let preparedHeight = controller.layout.frame(forItemAt: 23).height
         #expect(controller.preparedEntry(forItemAt: 23)?.height == preparedHeight)
         var updatedWaterfall = adaptive
@@ -215,15 +227,20 @@ struct WaterfallLayoutTests {
         controller.setLayout(updatedWaterfall)
         #expect(controller.layout.frame(forItemAt: 23).height == preparedHeight)
         #expect(controller.hasMeasuredSizes)
+    }
 
-        // 3. Multi-column columnSelectionRects across endpoints in the same column must include
-        //    intermediate columns, and offscreen endpoints must not tag middle cards as handles.
-        let rectsBottom = controller.columnSelectionRects(
+    @MainActor
+    @Test func columnSelectionRectsCoverTheColumnsBetweenEndsInOneColumn() async throws {
+        let (controller, host, _) = try await settledBottomPinnedWaterfall()
+        widenToThreeColumns(controller, host)
+        let rects = controller.columnSelectionRects(
             from: TextPosition(itemID: "c20", offset: 0),
             to: TextPosition(itemID: "c23", offset: 4))
-        let distinctXs = Set(rectsBottom.map { Int($0.rect.minX.rounded()) })
-        #expect(distinctXs.count == 3)
+        #expect(Set(rects.map { Int($0.rect.minX.rounded()) }).count == 3)
+    }
 
+    @MainActor
+    @Test func unpreparedSelectionEndsAreNotHandles() {
         let partial = DisplayController(
             configuration: DisplayConfiguration(
                 layout: WaterfallLayout(columns: .fixed(2)), laysOutItems: false))
@@ -244,8 +261,10 @@ struct WaterfallLayoutTests {
             to: TextPosition(itemID: "p3", offset: 4))
         #expect(!partialRects.isEmpty)
         #expect(partialRects.allSatisfy { !$0.isStart && !$0.isEnd })
+    }
 
-        // 4. Transient zero-item-width viewport before real width still applies rememberedSizes.
+    @MainActor
+    @Test func rememberedSizesApplyAfterATransientZeroItemWidth() {
         let seeded = DisplayController(
             configuration: DisplayConfiguration(
                 layout: ListLayout(maxWidth: 760, horizontalPadding: 16), laysOutItems: false))
