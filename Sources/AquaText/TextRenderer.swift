@@ -225,7 +225,7 @@ public enum TextRenderer {
                 }
                 var adv = CGFloat(tbl.asciiWidths[b])
                 if tbl.hasASCIIKerning, i + 1 < dr.end {
-                    adv += CGFloat(tbl.asciiKern[b &* 128 &+ Int(units[i + 1])])
+                    adv += CGFloat(tbl.asciiKern[FontWidthTable.kernIndex(b, Int(units[i + 1]))])
                 }
                 x += adv
             }

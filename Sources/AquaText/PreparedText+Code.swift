@@ -267,7 +267,7 @@ extension PreparedText {
                     if table.hasASCIIKerning, i + 1 < piece.upperBound,
                         (0x20..<0x7F).contains(units[i + 1])
                     {
-                        x += Double(table.asciiKern[c * 128 + Int(units[i + 1])])
+                        x += Double(table.asciiKern[FontWidthTable.kernIndex(c, Int(units[i + 1]))])
                     }
                 } else {
                     return nil

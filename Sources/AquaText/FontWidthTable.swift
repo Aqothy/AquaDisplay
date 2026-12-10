@@ -88,6 +88,14 @@ final class FontWidthTable: @unchecked Sendable {
         }
     }
 
+    /// The character codes the ASCII width, glyph and kerning tables cover.
+    static let asciiCount = 128
+
+    /// Index of the pair `first`, `second` (each below ``asciiCount``) in ``asciiKern``.
+    @inline(__always) static func kernIndex(_ first: Int, _ second: Int) -> Int {
+        first &* asciiCount &+ second
+    }
+
     let font: CTFont
     let baseMetrics: LineFontMetrics
     let isMonospace: Bool
@@ -151,8 +159,8 @@ final class FontWidthTable: @unchecked Sendable {
 
         let ascii: [UInt16] = Array(0x20..<0x7F)
         let count = ascii.count
-        var widths = [Float](repeating: 0, count: 128)
-        var glyphTable = [CGGlyph](repeating: 0, count: 128)
+        var widths = [Float](repeating: 0, count: Self.asciiCount)
+        var glyphTable = [CGGlyph](repeating: 0, count: Self.asciiCount)
         var glyphs = [CGGlyph](repeating: 0, count: count)
         var advs = [CGSize](repeating: .zero, count: count)
         let allMapped = CTFontGetGlyphsForCharacters(font, ascii, &glyphs, count)
@@ -201,7 +209,7 @@ final class FontWidthTable: @unchecked Sendable {
         // non-kerning so unmapped U+FFFC does not split the batch into 18,050 fallback CTRuns.
         let separator = Self.pairSeparator(for: font, widths: widths)
 
-        var kern = [Float](repeating: 0, count: 128 * 128)
+        var kern = [Float](repeating: 0, count: Self.asciiCount * Self.asciiCount)
         var anyKern = false
         let fontAttrs = [kCTFontAttributeName: font] as CFDictionary
 
@@ -251,7 +259,7 @@ final class FontWidthTable: @unchecked Sendable {
                     let k = Float(
                         (unitAdv[off] + unitAdv[off + 1]) - Double(widths[a]) - Double(widths[bi]))
                     if abs(k) > 1e-5 {
-                        kern[a * 128 + bi] = k
+                        kern[Self.kernIndex(a, bi)] = k
                         anyKern = true
                     }
                     off += 3

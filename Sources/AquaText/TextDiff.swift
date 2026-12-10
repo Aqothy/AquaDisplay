@@ -73,7 +73,7 @@ public enum TextDiff {
         var a = a
         let scalarStart = a.withUTF8 { bytes in
             var start = byte
-            while start > 0, start < bytes.count, bytes[start] & 0xC0 == 0x80 { start -= 1 }
+            while start > 0, start < bytes.count, UTF8.isContinuation(bytes[start]) { start -= 1 }
             return start
         }
         return a.utf16.distance(

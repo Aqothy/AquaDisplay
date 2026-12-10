@@ -241,9 +241,9 @@ struct ParagraphMeasurer {
                 let code = Int(units[j])
                 var w = table.asciiWidths[code]
                 if table.hasASCIIKerning, start + j + 1 < runUpper, j + 1 < units.count,
-                    units[j + 1] < 128
+                    units[j + 1] < FontWidthTable.asciiCount
                 {
-                    w += table.asciiKern[code &* 128 &+ Int(units[j + 1])]
+                    w += table.asciiKern[FontWidthTable.kernIndex(code, Int(units[j + 1]))]
                 }
                 widths[j] = w
             }
