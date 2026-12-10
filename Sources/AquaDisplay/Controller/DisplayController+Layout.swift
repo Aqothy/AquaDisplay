@@ -345,8 +345,9 @@ extension DisplayController {
         noteActivity()
     }
 
+    /// Any selection, a caret included: the pause is resynced only when a selection comes or goes.
     var shouldPauseBackfill: Bool {
-        hasValidSelection || isLiveResizing || isLiveScrolling || activity != .idle
+        selection != nil || isLiveResizing || isLiveScrolling || activity != .idle
     }
 
     /// A gesture can end without telling the controller: a touch that never drags sets
@@ -521,7 +522,7 @@ extension DisplayController {
         let hadPendingDrain = hasPendingInboxDrain
         hasPendingInboxDrain = false
         let maxExpandedItems = isAwaitingInitialAlignment ? Int.max : Self.maxExpandedItemsPerFrame
-        let deferBackfill = selection != nil || shouldPauseBackfill
+        let deferBackfill = shouldPauseBackfill
         let resumed = deferBackfill ? [] : deferredBackfillResults.map { ($0, true) }
         if !deferBackfill { deferredBackfillResults = [] }
         var newlyDeferred: [LayoutQueue.Result] = []

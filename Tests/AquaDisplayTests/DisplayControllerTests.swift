@@ -749,6 +749,25 @@ struct DisplayControllerTests {
         #expect(controller.measuredItemSizes["next"] != nil)
     }
 
+    /// Results are held through any selection, a caret included, so the queue pauses for the same.
+    @Test func offscreenWorkPausesForAnySelection() async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        try await runFrames(controller, host) { !host.needsFrameUpdates }
+        let caret = DisplaySelection(caret: TextPosition(itemID: "r0", offset: 1))
+        let range = DisplaySelection(
+            anchor: TextPosition(itemID: "r0", offset: 0),
+            focus: TextPosition(itemID: "r1", offset: 2))
+
+        controller.setSelection(caret)
+        controller.setSelection(range)
+        #expect(controller.queue.isBackfillPaused)
+        controller.setSelection(nil)
+        #expect(!controller.queue.isBackfillPaused)
+        controller.setSelection(range)
+        controller.setSelection(caret)
+        #expect(controller.queue.isBackfillPaused == controller.shouldPauseBackfill)
+    }
+
     /// Backfill expands multi-part offscreen placeholders across multiple waves without stalling.
     @Test func batchedBackfillExpandsBeyondSingleWave() async throws {
         let controller = DisplayController(
