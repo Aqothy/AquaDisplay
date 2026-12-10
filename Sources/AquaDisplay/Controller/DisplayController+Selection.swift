@@ -1,6 +1,6 @@
 import AquaText
-import CoreGraphics
-import Foundation
+public import CoreGraphics
+public import Foundation
 
 extension DisplayController {
     /// Updates ``selection``, pauses offscreen backfill while a selection is active, and notifies

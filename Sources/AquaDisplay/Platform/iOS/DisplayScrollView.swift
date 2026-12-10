@@ -1,5 +1,5 @@
 #if os(iOS)
-    import UIKit
+    public import UIKit
 
     /// Native UIKit scroll host for a ``DisplayController``.
     ///

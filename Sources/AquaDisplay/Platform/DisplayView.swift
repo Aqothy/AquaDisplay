@@ -1,4 +1,4 @@
-import SwiftUI
+public import SwiftUI
 
 /// SwiftUI view that hosts a ``DisplayController`` using native platform scrolling and selection.
 ///

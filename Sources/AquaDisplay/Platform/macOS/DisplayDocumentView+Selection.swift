@@ -1,5 +1,5 @@
 #if os(macOS)
-    import AppKit
+    public import AppKit
 
     @MainActor
     final class MenuActionTarget: NSObject {

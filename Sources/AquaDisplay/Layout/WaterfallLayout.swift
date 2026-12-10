@@ -1,4 +1,4 @@
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 // Multi-column shortest-column masonry layout. Because each item is placed into the current

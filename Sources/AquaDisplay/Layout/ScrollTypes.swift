@@ -1,4 +1,4 @@
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 /// Visible scroll-view geometry reported by a ``DisplayViewportHost``.

@@ -1,6 +1,6 @@
-import CoreGraphics
+public import CoreGraphics
 import CoreText
-import Foundation
+public import Foundation
 import Synchronization
 
 /// On-demand Core Text shaping results for a single ``TextLine``, cached in an LRU table.

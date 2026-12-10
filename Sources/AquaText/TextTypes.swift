@@ -1,5 +1,5 @@
-import CoreGraphics
-import CoreText
+public import CoreGraphics
+public import CoreText
 import Foundation
 
 /// A `Sendable` wrapper around a Core Text font with metric accessors.

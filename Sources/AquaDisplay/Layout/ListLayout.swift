@@ -1,4 +1,4 @@
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 // A Fenwick tree over item heights gives O(log n) offset and hit queries with O(log n) point

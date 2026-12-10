@@ -1,6 +1,6 @@
-import CoreGraphics
+public import CoreGraphics
 import CoreText
-import Foundation
+package import Foundation
 
 /// Configuration controlling wrapping, line height, direction alignment, and truncation in
 /// ``PreparedText`` and ``TextLayoutEngine``.

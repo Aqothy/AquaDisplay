@@ -1,7 +1,7 @@
-import CoreGraphics
+public import CoreGraphics
 import Dispatch
 import Foundation
-import IOSurface
+public import IOSurface
 import Synchronization
 
 /// Direct access to `AquaDisplay`'s `IOSurface` tiling geometry and offscreen rasterizer.

@@ -1,11 +1,11 @@
 public import AquaText
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 #if os(macOS)
-    import AppKit
+    public import AppKit
 #else
-    import UIKit
+    public import UIKit
 #endif
 
 // Reference type so placed layers and band jobs share one retain instead of copying colors.

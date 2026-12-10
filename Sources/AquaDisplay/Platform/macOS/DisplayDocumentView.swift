@@ -1,5 +1,5 @@
 #if os(macOS)
-    import AppKit
+    public import AppKit
     import QuartzCore
 
     // Layer-hosting NSView (layer set before wantsLayer) so AppKit doesn't synchronize sublayers with subviews.

@@ -1,5 +1,5 @@
-import CoreGraphics
-import Foundation
+public import CoreGraphics
+public import Foundation
 
 /// Cache key identifying the inputs used to produce a ``PreparedEntry``.
 ///

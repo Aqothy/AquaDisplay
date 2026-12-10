@@ -1,5 +1,5 @@
 public import AquaText
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 /// A ready-to-use text item for ``DisplayController`` supporting plain or styled text, padding,

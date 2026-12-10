@@ -1,6 +1,6 @@
-import CoreGraphics
+public import CoreGraphics
 import Foundation
-import Observation
+public import Observation
 import Synchronization
 
 /// Main-actor coordinator that owns the item list, virtualized ``DisplayLayout``, off-main layout

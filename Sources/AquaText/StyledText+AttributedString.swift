@@ -1,6 +1,6 @@
 import CoreGraphics
 import CoreText
-import Foundation
+public import Foundation
 
 #if canImport(AppKit)
     import AppKit

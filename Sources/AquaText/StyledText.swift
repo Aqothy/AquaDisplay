@@ -1,6 +1,6 @@
-import CoreGraphics
-import CoreText
-import Foundation
+public import CoreGraphics
+public import CoreText
+public import Foundation
 
 /// A contiguous UTF-16 range inside a ``StyledText`` sharing one font, style, and tab interval.
 public struct StyledRun: Equatable, Sendable {

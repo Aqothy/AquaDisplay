@@ -1,6 +1,12 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+let swiftSettings: [SwiftSetting] = [
+    .enableUpcomingFeature("ExistentialAny"),
+    .enableUpcomingFeature("InternalImportsByDefault"),
+    .enableUpcomingFeature("MemberImportVisibility"),
+]
+
 let package = Package(
     name: "AquaDisplay",
     platforms: [.iOS(.v18), .macOS(.v15)],
@@ -10,19 +16,23 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "AquaText"
+            name: "AquaText",
+            swiftSettings: swiftSettings
         ),
         .target(
             name: "AquaDisplay",
-            dependencies: ["AquaText"]
+            dependencies: ["AquaText"],
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "AquaTextTests",
-            dependencies: ["AquaText"]
+            dependencies: ["AquaText"],
+            swiftSettings: swiftSettings
         ),
         .testTarget(
             name: "AquaDisplayTests",
-            dependencies: ["AquaDisplay", "AquaText"]
+            dependencies: ["AquaDisplay", "AquaText"],
+            swiftSettings: swiftSettings
         ),
     ]
 )

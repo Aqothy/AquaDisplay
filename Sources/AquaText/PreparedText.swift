@@ -1,6 +1,6 @@
-import CoreGraphics
+public import CoreGraphics
 import CoreText
-import Foundation
+public import Foundation
 import Synchronization
 
 /// A foreground color override for a UTF-16 range inside monospaced code text.

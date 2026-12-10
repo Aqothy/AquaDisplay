@@ -1,6 +1,6 @@
 public import AquaText
-import CoreGraphics
-import Foundation
+public import CoreGraphics
+public import Foundation
 
 /// An immutable prepared snapshot of a ``DisplayItem``, ready for off-main tiled rasterization.
 ///

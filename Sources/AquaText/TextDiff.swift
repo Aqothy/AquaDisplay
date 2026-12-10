@@ -1,4 +1,4 @@
-import CoreGraphics
+public import CoreGraphics
 import Foundation
 
 /// Incremental diff utilities used to skip redrawing unchanged prefixes of streaming text.

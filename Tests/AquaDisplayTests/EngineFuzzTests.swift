@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import QuartzCore
 import Testing
 
 @testable import AquaDisplay
