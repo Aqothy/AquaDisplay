@@ -229,3 +229,10 @@ enum ScrollFollowPolicy {
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
     }
 }
+
+extension DisplayMeasuredSizes {
+    /// The size remembered for `item`: its own, or a placeholder's group total.
+    func size(for item: any DisplayItem) -> CGSize? {
+        itemSizes[item.id] ?? (item is any ExpandableDisplayItem ? groupSizes[item.groupID] : nil)
+    }
+}

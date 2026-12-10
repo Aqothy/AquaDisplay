@@ -105,10 +105,21 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
+    /// Width items are estimated at before a host reports its viewport.
     static let fallbackViewportWidth: CGFloat = 600
+    /// Screen height that sizes the prepared-item window before a host reports its viewport.
     static let fallbackScreenHeight: CGFloat = 800
+    /// Movement in points that sets the scroll direction work is prefetched in; smaller moves keep
+    /// the last direction, so jitter does not flip it.
     static let scrollDirectionThreshold: CGFloat = 4
+    /// Placeholders expanded per frame once content is showing, so a burst of expansions is spread
+    /// over frames rather than stalling one.
     static let maxExpandedItemsPerFrame = 32
+    /// How long an animated ``jumpToEnd(animated:)`` takes.
+    static let endJumpDuration: Duration = .milliseconds(300)
+    /// ``onNearLeadingEdge`` fires within one screen of the top, or this many points on a shorter
+    /// screen.
+    static let leadingEdgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
@@ -272,11 +283,20 @@ public final class DisplayController {
     /// Batches multiple item or geometry mutations: preparation is scheduled once and items are
     /// placed once, when the outermost `updating` call exits, so prepared entries stored inside the
     /// batch are not prepared again. The host hears about a change to the selected text once.
-    public func updating(_ body: () -> Void) {
+    ///
+    /// Returns what `body` returns. If `body` throws, the mutations it made before throwing are
+    /// finished as if it had returned.
+    @discardableResult
+    public func updating<Result>(_ body: () throws -> Result) rethrows -> Result {
         updateDepth += 1
-        body()
-        updateDepth -= 1
-        guard updateDepth == 0 else { return }
+        defer {
+            updateDepth -= 1
+            if updateDepth == 0 { finishUpdate() }
+        }
+        return try body()
+    }
+
+    private func finishUpdate() {
         finishSelectionEdit()
         if needsWorkAfterUpdate {
             needsWorkAfterUpdate = false
@@ -398,20 +418,9 @@ public final class DisplayController {
         if viewport != last {
             lastViewport = viewport
             let widthChanged = viewport.size.width != last.size.width
-            var resizeAnchor: (itemID: String, charOffset: Int?, deltaY: CGFloat, fraction: CGFloat)?
-            if widthChanged, !isFollowingEnd, !isAwaitingInitialAlignment,
-                let anchorIdx = layout.anchorIndex(atViewportTop: baselineTop, height: last.visibleHeight)
-            {
-                let id = items[anchorIdx].id
-                let frame = layout.frame(forItemAt: anchorIdx)
-                let localY = max(0, baselineTop - frame.minY)
-                let selectable = preparedCache[id]?.content as? any SelectablePreparedItem
-                let charOff = selectable?.textOffset(closestTo: CGPoint(x: 0, y: localY))
-                let oldCaretY = charOff.flatMap { selectable?.caretRect(for: $0)?.minY }
-                let deltaY = oldCaretY.map { min(0, localY - $0) } ?? 0
-                resizeAnchor = (
-                    id, charOff, deltaY, frame.height > 0 ? min(1, localY / frame.height) : 0)
-            }
+            let resizeAnchor =
+                widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
+                ? ResizeAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
             if widthChanged { setViewportWidth(viewport.size.width) }
             if endJump != nil {
                 stepEndJump()
@@ -423,16 +432,8 @@ public final class DisplayController {
                     && isNearEnd(top: baselineTop, last))
             {
                 move(to: endTop(viewport))
-            } else if let anchor = resizeAnchor, let idx = itemIndex.index(for: anchor.itemID) {
-                let frame = layout.frame(forItemAt: idx)
-                let caretY = anchor.charOffset.flatMap {
-                    (preparedCache[anchor.itemID]?.content as? any SelectablePreparedItem)?
-                        .caretRect(for: $0)?.minY
-                }
-                move(
-                    to: frame.minY
-                        + (caretY.map { min(frame.height, max(0, $0 + anchor.deltaY)) }
-                            ?? anchor.fraction * frame.height))
+            } else if let restoredTop = resizeAnchor?.viewportTop(in: self) {
+                move(to: restoredTop)
             } else {
                 move(to: baselineTop)
             }
@@ -844,8 +845,8 @@ public final class DisplayController {
             endJump = nil
             return
         }
-        let c = jump.start.duration(to: .now).components
-        let progress = min(1, (Double(c.seconds) + Double(c.attoseconds) / 1e18) / 0.3)
+        let progress = min(1, jump.start.duration(to: .now) / Self.endJumpDuration)
+        // Cubic ease-out: starts at full speed and settles gently onto the end.
         move(to: endTop(viewport) - jump.distance * pow(1 - progress, 3))
         if progress >= 1 {
             endJump = nil
@@ -884,7 +885,7 @@ public final class DisplayController {
 
     func notifyEdgeProximityIfNeeded() {
         guard !isAwaitingInitialAlignment, let viewport = lastViewport else { return }
-        if viewportTop < max(240, viewport.visibleHeight) {
+        if viewportTop < max(Self.leadingEdgeMinimumDistance, viewport.visibleHeight) {
             if !didNotifyLeadingEdge {
                 didNotifyLeadingEdge = true
                 onNearLeadingEdge?()
@@ -934,28 +935,24 @@ public final class DisplayController {
 
     func rememberedSize(for item: any DisplayItem, itemWidth: CGFloat? = nil) -> CGSize? {
         if let s = measuredItemSizes[item.id] { return s }
-        let width = itemWidth ?? self.itemWidth
-        guard let r = rememberedSizes, width > 0, r.width == width,
-            r.themeVersion == appearance.themeVersion
-        else { return nil }
-        return r.itemSizes[item.id]
-            ?? (item is any ExpandableDisplayItem ? r.groupSizes[item.groupID] : nil)
+        return rememberedSizes(matching: itemWidth ?? self.itemWidth)?.size(for: item)
     }
 
     func applyRememberedSizesIfMatching() {
-        let width = itemWidth
-        guard let r = rememberedSizes, width > 0, r.width == width,
-            r.themeVersion == appearance.themeVersion, !items.isEmpty
-        else { return }
+        guard !items.isEmpty, let remembered = rememberedSizes(matching: itemWidth) else { return }
         var updates: [String: CGSize] = [:]
         for item in items where preparedCache[item.id] == nil && measuredItemSizes[item.id] == nil {
-            if let s = r.itemSizes[item.id]
-                ?? (item is any ExpandableDisplayItem ? r.groupSizes[item.groupID] : nil)
-            {
-                updates[item.id] = s
-            }
+            if let size = remembered.size(for: item) { updates[item.id] = size }
         }
         if !updates.isEmpty { setSizes(updates) }
+    }
+
+    /// ``rememberedSizes`` when they were measured at `width` under the current theme.
+    private func rememberedSizes(matching width: CGFloat) -> DisplayMeasuredSizes? {
+        guard let remembered = rememberedSizes, width > 0, remembered.width == width,
+            remembered.themeVersion == appearance.themeVersion
+        else { return nil }
+        return remembered
     }
 
     /// Captures state on the main actor and returns a `Sendable` closure that builds a
@@ -1044,5 +1041,40 @@ public final class DisplayController {
         host.setContentVisible(true)
         host.setNeedsItemPlacement()
         displayDidShow()
+    }
+}
+
+/// Where the reader is in the item at the viewport top before a width change, so the viewport can
+/// return there once the item rewraps.
+private struct ResizeAnchor {
+    let itemID: String
+    /// The character at the viewport top, when the item has text.
+    let characterOffset: Int?
+    /// How far above that character's line the viewport top is (zero or negative).
+    let lineDeltaY: CGFloat
+    /// The viewport top's position within the item as a fraction of its height, for items without text.
+    let fraction: CGFloat
+
+    @MainActor init?(atViewportTop top: CGFloat, height: CGFloat, in controller: DisplayController) {
+        guard let index = controller.layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
+        itemID = controller.items[index].id
+        let frame = controller.layout.frame(forItemAt: index)
+        let localY = max(0, top - frame.minY)
+        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
+        characterOffset = text?.textOffset(closestTo: CGPoint(x: 0, y: localY))
+        let lineY = characterOffset.flatMap { text?.caretRect(for: $0)?.minY }
+        lineDeltaY = lineY.map { min(0, localY - $0) } ?? 0
+        fraction = frame.height > 0 ? min(1, localY / frame.height) : 0
+    }
+
+    /// The viewport top that puts the reader back in place, or `nil` when the item is gone.
+    @MainActor func viewportTop(in controller: DisplayController) -> CGFloat? {
+        guard let index = controller.itemIndex.index(for: itemID) else { return nil }
+        let frame = controller.layout.frame(forItemAt: index)
+        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
+        if let lineY = characterOffset.flatMap({ text?.caretRect(for: $0)?.minY }) {
+            return frame.minY + min(frame.height, max(0, lineY + lineDeltaY))
+        }
+        return frame.minY + fraction * frame.height
     }
 }
