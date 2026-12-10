@@ -27,7 +27,7 @@ final class RasterQueue {
     private var waiting: [Int: Job] = [:]
     private var running: [Int: Job] = [:]
     private var nextToken = 0
-    private let concurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    private let concurrency = DisplayConfiguration.defaultConcurrency
     private let inbox = Inbox()
 
     func submit(_ band: DisplayBandLayer, raster: BandRaster, priority: CGFloat) {

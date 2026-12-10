@@ -1,5 +1,5 @@
 public import CoreGraphics
-public import Foundation
+import Foundation
 
 /// Cache key identifying the inputs used to produce a ``PreparedEntry``.
 ///
@@ -60,14 +60,16 @@ public struct DisplayConfiguration: Sendable {
     ///
     /// Set to `false` only in geometry-only harnesses that push pre-measured sizes directly.
     public var laysOutItems: Bool
-    /// Maximum concurrent background layout workers (defaults to `max(2, min(4, cores - 2))`).
+    /// Maximum concurrent background layout workers (defaults to ``defaultConcurrency``).
     public var concurrency: Int
+    /// All but two cores, which stay free for the main thread and the render server, from 2 to 4.
+    public static let defaultConcurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
     public var scrollBehavior: ScrollBehavior
 
     public init(
         layout: any DisplayLayout = ListLayout(),
         laysOutItems: Bool = true,
-        concurrency: Int = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2)),
+        concurrency: Int = defaultConcurrency,
         scrollBehavior: ScrollBehavior = .default
     ) {
         self.layout = layout

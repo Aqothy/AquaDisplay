@@ -30,7 +30,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
     public init(
         id: String,
         text: String,
-        font: TextFont = .system(size: 15),
+        font: TextFont = .system(),
         color: TextColor = .primary,
         alignment: TextAlignment = .natural,
         options: TextLayoutOptions = TextLayoutOptions(),
@@ -115,7 +115,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         let textWidth =
             constraint.width.isFinite
             ? max(1, constraint.width - insets.leading - insets.trailing) : .infinity
-        let font = content.runs.first?.font ?? .system(size: 15)
+        let font = content.runs.first?.font ?? .system()
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
         var estimatedLines: Int
         if textWidth.isFinite {

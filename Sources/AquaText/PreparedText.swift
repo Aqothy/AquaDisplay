@@ -556,13 +556,15 @@ public final class PreparedText: Sendable {
 
     // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
     private final class TokenizerPool: Sendable {
+        /// Idle tokenizers kept, about one per concurrent preparer.
+        private static let capacity = 8
         private struct Idle: @unchecked Sendable { let tokenizer: CFStringTokenizer }
         private let idle = Mutex<[Idle]>([])
         func checkOut() -> CFStringTokenizer? { idle.withLock { $0.popLast() }?.tokenizer }
         func checkIn(_ tokenizer: CFStringTokenizer) {
             CFStringTokenizerSetString(tokenizer, "" as CFString, CFRange(location: 0, length: 0))
             let entry = Idle(tokenizer: tokenizer)
-            idle.withLock { if $0.count < 8 { $0.append(entry) } }
+            idle.withLock { if $0.count < Self.capacity { $0.append(entry) } }
         }
     }
     private static let tokenizers = TokenizerPool()

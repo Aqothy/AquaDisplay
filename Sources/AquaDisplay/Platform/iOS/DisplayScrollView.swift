@@ -484,7 +484,7 @@
             guard let scroller = scrollableRegions.removeValue(forKey: itemID) else { return }
             scroller.resetForReuse()
             scroller.isHidden = true
-            if scrollableRegionPool.count < 8 {
+            if scrollableRegionPool.count < ScrollableRegionTiles.maxPooledScrollers {
                 scrollableRegionPool.append(scroller)
             } else {
                 discard(scroller)

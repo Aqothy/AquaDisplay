@@ -4,6 +4,11 @@ import QuartzCore
 // the visible columns and redrawn only after a quarter band of horizontal scrolling.
 @MainActor
 final class ScrollableRegionTiles {
+    /// Horizontal scrolling within the drawn span that redraws the bands.
+    private static let redrawStep = DisplayItemLayer.bandWidth / 4
+    /// Hidden scroller views a host keeps for reuse.
+    static let maxPooledScrollers = 8
+
     let layer = DisplayItemLayer()
     private var drawnY: CGRect = .null
     private var visibleY: CGRect = .null
@@ -33,7 +38,7 @@ final class ScrollableRegionTiles {
         guard contentWidth > 0, !drawnY.isNull else { return }
         if let span = drawnSpan, columns.lowerBound >= span.lowerBound,
             columns.upperBound <= span.upperBound,
-            abs(columns.lowerBound - drawnX) <= DisplayItemLayer.bandWidth / 4
+            abs(columns.lowerBound - drawnX) <= Self.redrawStep
         {
             return
         }
@@ -70,7 +75,7 @@ final class ScrollableRegionTiles {
                 width: columns.upperBound - columns.lowerBound,
                 height: visibleY.height)
         layer.drawBands(in: rect, visible: visible, frameDraws: frameDraws)
-        let marginY = visibleY.isNull ? 512 : max(512, visibleY.height)
+        let marginY = visibleY.isNull ? DisplayItemLayer.bandHeight : max(DisplayItemLayer.bandHeight, visibleY.height)
         layer.releaseBands(outside: rect.insetBy(dx: -DisplayItemLayer.bandWidth, dy: -marginY))
     }
 }

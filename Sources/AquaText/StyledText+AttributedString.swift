@@ -72,8 +72,8 @@ extension StyledText {
             var hi = NSMaxRange(range)
             // Keep UTF-16 surrogate pairs in one run so substring bridging never splits a scalar.
             if hi < totalLength, hi > lo,
-                (0xD800...0xDBFF).contains(nsString.character(at: hi - 1)),
-                (0xDC00...0xDFFF).contains(nsString.character(at: hi))
+                UTF16.isLeadSurrogate(nsString.character(at: hi - 1)),
+                UTF16.isTrailSurrogate(nsString.character(at: hi))
             {
                 hi += 1
             }
@@ -95,15 +95,6 @@ extension StyledText {
                 ?? Self.extractColor(attrs[Self.nsForegroundColorKey])
                 ?? defaultColor
 
-            var background: TextColor?
-            var backgroundCornerRadius: CGFloat = 4
-            var backgroundInsets = TextEdgeInsets(horizontal: 3, vertical: 1)
-            if let bg = Self.extractColor(attrs[Self.nsBackgroundColorKey]), bg != .clear {
-                background = bg
-                backgroundCornerRadius = 0
-                backgroundInsets = .zero
-            }
-
             let isUnderlined = Self.nonZeroInt(attrs[Self.underlineStyleKey])
             let linkIndex = Self.extractURL(attrs[Self.linkKey]).map { self.link($0) }
             let tracking =
@@ -116,17 +107,15 @@ extension StyledText {
                 ?? 0
             let tabInterval = Self.extractParagraphInfo(attrs[Self.paragraphStyleKey]).tabInterval
 
-            let style = TextRunStyle(
-                color: foreground,
-                backgroundColor: background,
-                backgroundCornerRadius: backgroundCornerRadius,
-                backgroundInsets: backgroundInsets,
-                isUnderlined: isUnderlined,
-                isStruck: isStruck,
-                linkIndex: linkIndex,
-                tracking: tracking,
-                baselineOffset: baselineOffset
-            )
+            var style = TextRunStyle(
+                color: foreground, isUnderlined: isUnderlined, isStruck: isStruck, linkIndex: linkIndex,
+                tracking: tracking, baselineOffset: baselineOffset)
+            // An attributed background fills its run exactly, as text views draw it.
+            if let background = Self.extractColor(attrs[Self.nsBackgroundColorKey]), background != .clear {
+                style.backgroundColor = background
+                style.backgroundCornerRadius = 0
+                style.backgroundInsets = .zero
+            }
             append(
                 nsString.substring(with: adjusted), font: font, style: style, tabInterval: tabInterval)
         }

@@ -135,6 +135,8 @@ final class DisplayItemLayer: CALayer {
     // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
     private var tiles: [TileKey: DisplayBandLayer] = [:]
     private var tilePool: [DisplayBandLayer] = []
+    /// Released bands kept for reuse.
+    private static let maxPooledBands = 16
     private var paintedRect: CGRect = .zero
     private var colCount = 0
     private var rowCount = 0
@@ -376,7 +378,7 @@ final class DisplayItemLayer: CALayer {
         tiles[key] = nil
         band.release()
         band.removeFromSuperlayer()
-        if tilePool.count < 16 { tilePool.append(band) }
+        if tilePool.count < Self.maxPooledBands { tilePool.append(band) }
     }
 
     @MainActor

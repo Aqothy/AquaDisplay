@@ -111,14 +111,15 @@ final class DisplayOverlayHost {
         mounted.removeAll()
     }
 
+    /// Hidden overlay views kept for reuse per reuse identifier.
+    private static let maxPooledViewsPerIdentifier = 16
+
     // Keep pooled controls attached and hidden so scroll recycling does not trigger SwiftUI host re-layout.
     private func recycle(_ view: DisplayPlatformView, reuseIdentifier: String) {
         provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
         view.isHidden = true
-        var bucket = pool[reuseIdentifier] ?? []
-        if bucket.count < 16 {
-            bucket.append(view)
-            pool[reuseIdentifier] = bucket
+        if pool[reuseIdentifier, default: []].count < Self.maxPooledViewsPerIdentifier {
+            pool[reuseIdentifier, default: []].append(view)
         } else {
             view.removeFromSuperview()
         }
