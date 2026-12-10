@@ -52,9 +52,6 @@
             let options: UIView.AnimationOptions
         }
 
-        /// Underlying `UITextInput` content view backing native iOS text selection and edit menus.
-        var textInputView: UIView & UITextInput { contentView }
-
         /// Enables recording diagnostic counters into ``placementMetrics`` on each placement pass.
         public var tracksPlacementMetrics: Bool {
             get { mounter.tracksPlacementMetrics }

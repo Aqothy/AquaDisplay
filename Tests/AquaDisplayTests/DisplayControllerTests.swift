@@ -250,7 +250,10 @@ struct DisplayControllerTests {
             uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 608, height: 50)) })
         first.setItems(items, measuredSizes: sizes)
         first.attach(host1)
-        first.recordMeasuredSizes(sizes)
+        first.seedMeasuredSizes(
+            DisplayMeasuredSizes(
+                width: first.itemWidth, themeVersion: first.appearance.themeVersion, itemSizes: sizes,
+                groupSizes: [:]))
         host1.simulateReaderScroll(to: 275, controller: first)
 
         let saved = try #require(first.savedPlace())
@@ -848,7 +851,10 @@ struct DisplayControllerTests {
             DisplayMeasuredSizes(
                 width: controller.itemWidth, themeVersion: controller.appearance.themeVersion,
                 itemSizes: ["a": size, "b": size], groupSizes: ["a": size, "b": size]))
-        controller.recordMeasuredSizes(["a": size])
+        controller.storePreparedItem(
+            PreparedEntry(
+                itemID: "a", key: controller.currentKey(forItemAt: 0),
+                content: EmptyPreparedItem(size: size)))
 
         let changed = TestTextItem(id: "a", text: "A, longer")
         switch entryPoint {

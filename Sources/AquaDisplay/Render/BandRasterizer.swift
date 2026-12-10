@@ -13,11 +13,6 @@ public enum DisplayRasterizer {
     public static let defaultColorSpace =
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-    /// Subdivides `bounds` into the band or 2D tile rectangles used by `AquaDisplay`'s layer tree.
-    static func tileFrames(in bounds: CGRect) -> [CGRect] {
-        DisplayItemLayer.bandFrames(in: bounds)
-    }
-
     /// Rasterizes `rect` (in `item`'s top-down coordinates) into a color-space-tagged `IOSurface`.
     ///
     /// Returns `nil` if `rect` has non-positive pixel dimensions or the surface cannot be created.

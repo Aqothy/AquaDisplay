@@ -214,10 +214,6 @@ public final class DisplayController {
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
     var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
 
-    func itemConstraint(forViewportWidth width: CGFloat) -> DisplaySizeConstraint {
-        layout.constraint(forViewportWidth: width)
-    }
-
     /// Swaps the active ``DisplayLayout`` at runtime (for example switching between ``ListLayout``
     /// and ``WaterfallLayout``) while preserving cached prepared items whose constraint still matches.
     public func setLayout(_ newLayout: any DisplayLayout) {
@@ -588,14 +584,6 @@ public final class DisplayController {
             if let index = itemIndex.index(for: id) { updates.append((index, size)) }
         }
         return updates
-    }
-
-    /// Records externally measured item sizes in the controller's measured-size cache and applies
-    /// them to ``layout``.
-    func recordMeasuredSizes(_ sizes: [String: CGSize]) {
-        guard !sizes.isEmpty else { return }
-        for (id, size) in sizes { measuredItemSizes[id] = size }
-        setSizes(sizes)
     }
 
     /// Splices `replacement` into `range` of ``items`` while anchoring scroll position and keeping

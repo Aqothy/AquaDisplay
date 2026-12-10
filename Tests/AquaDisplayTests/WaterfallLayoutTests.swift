@@ -230,7 +230,7 @@ struct WaterfallLayoutTests {
         partial.setViewportWidth(436)
         let partialItems = (0..<4).map { TestTextItem(id: "p\($0)", text: "Card \($0)") }
         partial.setItems(partialItems)
-        let partialConstraint = partial.itemConstraint(forViewportWidth: 436)
+        let partialConstraint = partial.layout.constraint(forViewportWidth: 436)
         for i in 1...2 {
             let prepared = partialItems[i].prepare(
                 for: partialConstraint, context: partial.context, previous: nil)
