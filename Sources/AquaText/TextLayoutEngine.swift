@@ -282,13 +282,21 @@ public enum TextLayoutEngine {
 
         let finiteLimit = hasFiniteWidth(availableWidth)
         if finiteLimit, LineFitter.visibleWidth(of: baseLine) > Double(availableWidth) {
-            let cut = CTLineGetStringIndexForPosition(
-                baseLine, CGPoint(x: max(0, availableWidth), y: 0))
-            let localSample =
-                cut > 0 && cut != kCFNotFound
-                ? min(cut - 1, max(0, range.count - 1))
-                : 0
-            let tokenLine = makeToken(samplingAt: range.lowerBound + localSample)?.1
+            let sampleOffset: Int
+            if let first = run(at: range.lowerBound, in: runs),
+                first.range.upperBound >= range.upperBound
+            {
+                sampleOffset = range.lowerBound
+            } else {
+                let cut = CTLineGetStringIndexForPosition(
+                    baseLine, CGPoint(x: max(0, availableWidth), y: 0))
+                let localSample =
+                    cut > 0 && cut != kCFNotFound
+                    ? min(cut - 1, max(0, range.count - 1))
+                    : 0
+                sampleOffset = range.lowerBound + localSample
+            }
+            let tokenLine = makeToken(samplingAt: sampleOffset)?.1
             return CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
                 ?? tokenLine ?? baseLine
         }
@@ -392,21 +400,14 @@ public enum TextLayoutEngine {
     ) -> [CGFloat] {
         var offsets = [CGFloat](repeating: .nan, count: range.count + 1)
         let start = range.lowerBound
+        let strLen = string?.length ?? 0
         CTLineEnumerateCaretOffsets(line) { offset, index, leadingEdge, _ in
-            let position: Int
-            if leadingEdge {
-                position = index - start
-                guard offsets.indices.contains(position) else { return }
-                if let string, index < string.length, !startsCluster(string, at: index) { return }
-            } else {
-                let next = index + 1
-                position = next - start
-                guard offsets.indices.contains(position) else { return }
-                if let string, next < string.length, !startsCluster(string, at: next) { return }
-            }
-            if leadingEdge || offsets[position].isNaN {
-                offsets[position] = indent + CGFloat(offset)
-            }
+            let targetIndex = leadingEdge ? index : index + 1
+            let position = targetIndex - start
+            guard offsets.indices.contains(position) else { return }
+            guard leadingEdge || offsets[position].isNaN else { return }
+            if let string, targetIndex < strLen, !startsCluster(string, at: targetIndex) { return }
+            offsets[position] = indent + CGFloat(offset)
         }
         var last = isRTL ? indent + width : indent
         for i in offsets.indices {

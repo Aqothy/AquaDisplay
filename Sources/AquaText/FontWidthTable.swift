@@ -69,6 +69,25 @@ final class FontWidthTable: @unchecked Sendable {
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let tableCache = Mutex<CacheState>(CacheState())
 
+    struct SparseWordEntry: Sendable {
+        let widths: [Float]
+        let metrics: [LineFontMetrics]
+    }
+
+    private static let maxSparseWords = 512
+    private let sparseWords = Mutex<[[UInt16]: SparseWordEntry]>([:])
+
+    func cachedSparseWord(for key: [UInt16]) -> SparseWordEntry? {
+        sparseWords.withLock { $0[key] }
+    }
+
+    func storeSparseWord(_ entry: SparseWordEntry, for key: [UInt16]) {
+        sparseWords.withLock { cache in
+            guard cache.count < Self.maxSparseWords, cache[key] == nil else { return }
+            cache[key] = entry
+        }
+    }
+
     let font: CTFont
     let baseMetrics: LineFontMetrics
     let isMonospace: Bool
@@ -151,6 +170,18 @@ final class FontWidthTable: @unchecked Sendable {
         self.asciiGlyphs = glyphTable
         self.uniformASCIIAdvance = uniform ? firstAdv : 0
 
+        let hasPositioningTables =
+            CTFontCopyTable(font, CTFontTableTag(kCTFontTableGPOS), []) != nil
+            || CTFontCopyTable(font, CTFontTableTag(kCTFontTableKern), []) != nil
+            || CTFontCopyTable(font, CTFontTableTag(kCTFontTableKerx), []) != nil
+            || CTFontCopyTable(font, CTFontTableTag(kCTFontTableMorx), []) != nil
+        if !hasPositioningTables {
+            self.asciiKern = []
+            self.hasASCIIKerning = false
+            self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+            return
+        }
+
         if self.isMonospace {
             let probe = "AVToTaWaVeYoLT,.:\";'fi12:34"
             let line = CTLineCreateWithAttributedString(
@@ -166,27 +197,37 @@ final class FontWidthTable: @unchecked Sendable {
             }
         }
 
+        // Prefer U+FFFC when mapped in this font; otherwise use CR (0x0D) when mapped and
+        // non-kerning so unmapped U+FFFC does not split the batch into 18,050 fallback CTRuns.
+        let separator = Self.pairSeparator(for: font, widths: widths)
+
         var kern = [Float](repeating: 0, count: 128 * 128)
         var anyKern = false
+        let fontAttrs = [kCTFontAttributeName: font] as CFDictionary
 
         // Keep each batched CTLine below Core Text's 10,240-unit long-mode threshold.
         let rowsPerBatch = 6
         var rowStart = 0
+        var units: [UInt16] = []
+        units.reserveCapacity(rowsPerBatch * count * 3)
         while rowStart < count {
             let rowEnd = min(count, rowStart + rowsPerBatch)
-            var units: [UInt16] = []
-            units.reserveCapacity((rowEnd - rowStart) * count * 3)
+            units.removeAll(keepingCapacity: true)
             for ri in rowStart..<rowEnd {
                 let a = ascii[ri]
                 for b in ascii {
                     units.append(a)
                     units.append(b)
-                    units.append(0xFFFC)
+                    units.append(separator)
                 }
             }
-            let str = String(utf16CodeUnits: units, count: units.count)
-            let line = CTLineCreateWithAttributedString(
-                NSAttributedString(string: str, attributes: [Self.fontKey: font]))
+            guard let cfStr = CFStringCreateWithCharacters(nil, units, units.count),
+                let cfAttr = CFAttributedStringCreate(nil, cfStr, fontAttrs)
+            else {
+                rowStart = rowEnd
+                continue
+            }
+            let line = CTLineCreateWithAttributedString(cfAttr)
             var unitAdv = [Double](repeating: 0, count: units.count)
             for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
                 let gc = CTRunGetGlyphCount(run)
@@ -221,6 +262,24 @@ final class FontWidthTable: @unchecked Sendable {
         self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
         self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+    }
+
+    private static func pairSeparator(for font: CTFont, widths: [Float]) -> UInt16 {
+        var chars: [UInt16] = [0xFFFC, 0x0D]
+        var glyphs: [CGGlyph] = [0, 0]
+        _ = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, 2)
+        if glyphs[0] != 0 { return 0xFFFC }
+        guard glyphs[1] != 0 else { return 0xFFFC }
+        // Verify CR (0x0D) contributes zero width and zero kerning in Core Text for this font.
+        let probe = "\rA\rV\rT\ro\rW\ra\r.\r,\r\"\r"
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: probe, attributes: [Self.fontKey: font]))
+        var expected = 0.0
+        for u in probe.utf16 where u != 0x0D {
+            expected += Double(widths[Int(u)])
+        }
+        let actual = CTLineGetTypographicBounds(line, nil, nil, nil)
+        return abs(actual - expected) < 1e-4 ? 0x0D : 0xFFFC
     }
 
     // Detects both N-to-1 typographic ligatures (fi, fl) and N-to-N monospace calt ligatures

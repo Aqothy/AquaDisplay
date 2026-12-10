@@ -83,7 +83,7 @@ public enum TextRenderer {
                 continue
             }
 
-            if let paraModel, !paraModel.hasBiDiUnits, !line.hasInlineDecorations, !line.bidiIsRTL,
+            if let paraModel, !paraModel.hasBiDiUnits, !line.bidiIsRTL,
                 !line.hasTabs, !line.isTruncated, !line.isJustified,
                 !line.range.isEmpty, line.range.count <= 1_024,
                 drawFastASCIIProseLine(
@@ -184,7 +184,8 @@ public enum TextRenderer {
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
             let tbl = tableFor(run.font.font)
-            guard !tbl.hasASCIILigatures, run.style.tracking == 0, run.style.baselineOffset == 0
+            guard !tbl.hasASCIILigatures, run.style.tracking == 0, run.style.baselineOffset == 0,
+                run.style.backgroundColor == nil, !run.style.isUnderlined, !run.style.isStruck
             else { return false }
             let color = colors.resolve(run.style.color)
             for i in s..<e {

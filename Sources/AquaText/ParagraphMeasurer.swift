@@ -8,19 +8,6 @@ struct ParagraphMeasurer {
     private static let window = 2_048
     private static let context = 64
 
-    // Ephemeral per-PreparedText cache deduplicating repeated single-run non-ASCII tokens (smart quotes, dashes, emoji).
-    struct SparseWordCache {
-        struct Key: Hashable {
-            let fontID: ObjectIdentifier
-            let units: [UInt16]
-        }
-        struct Entry {
-            let widths: [Float]
-            let metrics: [LineFontMetrics]
-        }
-        var entries: [Key: Entry] = [:]
-    }
-
     let units: [UInt16]
     private(set) var widths: [Float]
     private(set) var metrics: [LineFontMetrics]
@@ -49,11 +36,11 @@ struct ParagraphMeasurer {
         (u >= 0x20 && u < 0x7F) || u == 0x0A
     }
 
-    mutating func measure(hasBiDi: Bool, nonASCIICount: Int, cache: inout SparseWordCache) {
+    mutating func measure(hasBiDi: Bool, nonASCIICount: Int) {
         if !hasBiDi && nonASCIICount * 2 < units.count
             && !tables.contains(where: \.hasASCIILigatures)
         {
-            measureSparse(cache: &cache)
+            measureSparse()
             return
         }
         let count = units.count
@@ -100,9 +87,9 @@ struct ParagraphMeasurer {
     }
 
     // Pure-ASCII words come straight from FontWidthTable; unique non-ASCII tokens batch into U+FFFC-separated CTLines.
-    private mutating func measureSparse(cache: inout SparseWordCache) {
+    private mutating func measureSparse() {
         let count = units.count
-        var batch: [(span: Range<Int>, cacheKey: SparseWordCache.Key?)] = []
+        var batch: [(span: Range<Int>, tableIndex: Int, cacheKey: [UInt16]?)] = []
         var batchLen = 0
         var pos = 0
         var runCursor = runSlice.lowerBound
@@ -147,12 +134,11 @@ struct ParagraphMeasurer {
             while runCursor + 1 < runSlice.upperBound,
                 runs[runCursor].range.upperBound <= start + tokStart
             { runCursor += 1 }
-            var cacheKey: SparseWordCache.Key?
+            let tblIdx = runCursor - runSlice.lowerBound
+            var cacheKey: [UInt16]?
             if tokLen <= 64, runs[runCursor].range.upperBound >= start + tokEnd {
-                let key = SparseWordCache.Key(
-                    fontID: ObjectIdentifier(runs[runCursor].font.font),
-                    units: Array(units[tokStart..<tokEnd]))
-                if let cached = cache.entries[key] {
+                let key = Array(units[tokStart..<tokEnd])
+                if let cached = tables[tblIdx].cachedSparseWord(for: key) {
                     for k in 0..<tokLen {
                         widths[tokStart + k] = cached.widths[k]
                         metrics[tokStart + k] = cached.metrics[k]
@@ -177,18 +163,18 @@ struct ParagraphMeasurer {
                 continue
             }
             if batchLen + tokLen + (batch.isEmpty ? 0 : 1) > Self.window {
-                flushSparseBatch(&batch, &batchLen, cache: &cache)
+                flushSparseBatch(&batch, &batchLen)
             }
             if !batch.isEmpty { batchLen += 1 }
-            batch.append((tokStart..<tokEnd, cacheKey))
+            batch.append((tokStart..<tokEnd, tblIdx, cacheKey))
             batchLen += tokLen
         }
-        flushSparseBatch(&batch, &batchLen, cache: &cache)
+        flushSparseBatch(&batch, &batchLen)
     }
 
     private mutating func flushSparseBatch(
-        _ batch: inout [(span: Range<Int>, cacheKey: SparseWordCache.Key?)], _ batchLen: inout Int,
-        cache: inout SparseWordCache
+        _ batch: inout [(span: Range<Int>, tableIndex: Int, cacheKey: [UInt16]?)],
+        _ batchLen: inout Int
     ) {
         guard !batch.isEmpty,
             let attributed = CFAttributedStringCreateMutable(nil, batchLen)
@@ -199,7 +185,8 @@ struct ParagraphMeasurer {
         var runIdx = runSlice.lowerBound
 
         CFAttributedStringBeginEditing(attributed)
-        for (span, _) in batch {
+        for item in batch {
+            let span = item.span
             if !map.isEmpty {
                 CFAttributedStringReplaceString(
                     attributed, CFRange(location: map.count, length: 0), "\u{FFFC}" as CFString)
@@ -230,9 +217,10 @@ struct ParagraphMeasurer {
         accumulate(CTLineCreateWithAttributedString(attributed), valid: 0..<units.count) { map[$0] }
         for item in batch {
             fillClusterMetrics(item.span)
-            if let key = item.cacheKey, cache.entries.count < 512, cache.entries[key] == nil {
-                cache.entries[key] = .init(
-                    widths: Array(widths[item.span]), metrics: Array(metrics[item.span]))
+            if let key = item.cacheKey {
+                tables[item.tableIndex].storeSparseWord(
+                    .init(widths: Array(widths[item.span]), metrics: Array(metrics[item.span])),
+                    for: key)
             }
         }
         batch.removeAll(keepingCapacity: true)

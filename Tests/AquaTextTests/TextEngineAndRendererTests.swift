@@ -348,4 +348,20 @@ struct TextEngineAndRendererTests {
             #expect(FontWidthTable.table(for: f).asciiWidths[0x41] > 0)
         }
     }
+
+    @Test func nonSFFontWidthTableKerningMatchesCoreText() {
+        for name in ["Helvetica", "Georgia", "Avenir-Book", "TimesNewRomanPSMT"] {
+            let ct = CTFontCreateWithName(name as CFString, 15, nil)
+            let table = FontWidthTable.table(for: ct)
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(
+                    string: "AV",
+                    attributes: [NSAttributedString.Key(kCTFontAttributeName as String): ct]))
+            let expected = CTLineGetTypographicBounds(line, nil, nil, nil)
+            let actual =
+                Double(table.asciiWidths[0x41]) + Double(table.asciiWidths[0x56])
+                + (table.hasASCIIKerning ? Double(table.asciiKern[0x41 * 128 + 0x56]) : 0)
+            #expect(abs(actual - expected) < 0.01, "Kerning mismatch for \(name)")
+        }
+    }
 }

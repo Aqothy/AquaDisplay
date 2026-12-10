@@ -279,13 +279,11 @@ public final class PreparedText: Sendable {
         } else {
             let ns = styled.text as NSString
             var reusableTokenizer: CFStringTokenizer?
-            var sparseCache = ParagraphMeasurer.SparseWordCache()
             buildAll { sp, pRange, runSlice in
                 Self.prepareParagraph(
                     styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                     nsString: ns, options: options,
-                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
-                    sparseCache: &sparseCache)
+                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
             }
             if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
         }
@@ -429,8 +427,7 @@ public final class PreparedText: Sendable {
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
         nsString: NSString, options: TextLayoutOptions,
         reusableTokenizer: inout CFStringTokenizer?,
-        fontTableCache: inout [(font: CTFont, table: FontWidthTable)],
-        sparseCache: inout ParagraphMeasurer.SparseWordCache
+        fontTableCache: inout [(font: CTFont, table: FontWidthTable)]
     ) -> Paragraph {
         let (pStart, pLen) = (range.lowerBound, range.count)
         let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
@@ -480,7 +477,7 @@ public final class PreparedText: Sendable {
         var measurer = ParagraphMeasurer(
             units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
             tables: fonts.tables)
-        measurer.measure(hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount, cache: &sparseCache)
+        measurer.measure(hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount)
         let (unitW, unitMetrics) = (measurer.widths, measurer.metrics)
 
         var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)

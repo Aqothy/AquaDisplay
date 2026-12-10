@@ -195,20 +195,69 @@ struct LineFitter {
     private func truncatedLineGeometry(from start: Int, availableWidth: CGFloat) -> (
         range: Range<Int>, width: CGFloat, metrics: LineFontMetrics
     ) {
-        let maxChars =
-            TextLayoutEngine.hasFiniteWidth(availableWidth)
-            ? max(128, Int(ceil(availableWidth))) : 4_096
+        let isFiniteLimit = TextLayoutEngine.hasFiniteWidth(availableWidth)
+        var maxChars = isFiniteLimit ? max(128, Int(ceil(availableWidth))) : 4_096
+        var trimmedBySegments = false
+        // Bound the Core Text input slice using pre-measured segment widths so long lines do not
+        // shape hundreds of hidden tail characters only to truncate them away.
+        if isFiniteLimit, !hasBiDiUnits,
+            case .segments(let segments) = prepared.paragraphs[paragraphIndex].content,
+            !segments.isEmpty
+        {
+            var lo = 0
+            var hi = segments.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if Int(segments[mid].end) <= start { lo = mid + 1 } else { hi = mid }
+            }
+            var cumW = 0.0
+            let limitW = Double(availableWidth) + 32.0
+            var idx = lo
+            if idx < segments.count {
+                let firstStart = idx == 0 ? 0 : Int(segments[idx - 1].end)
+                if firstStart < start { idx += 1 }
+            }
+            while idx < segments.count {
+                let seg = segments[idx]
+                if seg.isHardBreak {
+                    maxChars = min(maxChars, max(1, Int(seg.end) - start))
+                    break
+                }
+                let visW = seg.visibleWidth > 0 ? cumW + Double(seg.visibleWidth) : cumW
+                if visW > limitW {
+                    let bound = max(1, Int(seg.end) - start)
+                    if bound < maxChars {
+                        maxChars = bound
+                        trimmedBySegments = true
+                    }
+                    break
+                }
+                cumW += Double(seg.totalWidth)
+                idx += 1
+            }
+        }
         let remaining = max(0, paragraphLength - start)
         let scanLen = min(remaining, maxChars)
         var scanEnd = start
         if scanLen > 0 {
-            var buf = [UInt16](repeating: 0, count: scanLen)
-            ns.getCharacters(&buf, range: NSRange(location: base + start, length: scanLen))
-            var offset = 0
-            while offset < scanLen && !TextLayoutEngine.endsLine(buf[offset]) { offset += 1 }
-            scanEnd = start + offset
-            if scanEnd < paragraphLength, offset > 0, (0xD800...0xDBFF).contains(buf[offset - 1]) {
-                scanEnd += 1
+            withUnsafeTemporaryAllocation(of: UInt16.self, capacity: scanLen) { buf in
+                guard let basePtr = buf.baseAddress else { return }
+                ns.getCharacters(basePtr, range: NSRange(location: base + start, length: scanLen))
+                var offset = 0
+                while offset < scanLen && !TextLayoutEngine.endsLine(basePtr[offset]) { offset += 1 }
+                // CTLineCreateTruncatedLine adds baseLine's trailing whitespace to its width budget,
+                // so strip trailing spaces when we artificially capped the slice mid-line.
+                if trimmedBySegments, offset == scanLen, start + offset < paragraphLength {
+                    while offset > 0, FontWidthTable.isTrailingWhitespace(basePtr[offset - 1]) {
+                        offset -= 1
+                    }
+                }
+                scanEnd = start + offset
+                if scanEnd < paragraphLength, offset > 0,
+                    (0xD800...0xDBFF).contains(basePtr[offset - 1])
+                {
+                    scanEnd += 1
+                }
             }
         }
         let sourceRange = (base + start)..<(base + scanEnd)
