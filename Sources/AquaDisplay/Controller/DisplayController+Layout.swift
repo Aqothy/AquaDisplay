@@ -365,7 +365,9 @@ extension DisplayController {
         let paused = shouldPauseBackfill
         setBackfillPaused(paused)
         guard !paused else { return }
-        if !deferredBackfillResults.isEmpty, !hasPendingInboxDrain { drainInbox() }
+        // Callers are often mid-mutation (a selection edit landing inside a splice, or an
+        // `updating` batch), so held results are applied on the next frame, not under them.
+        if !deferredBackfillResults.isEmpty { scheduleInboxDrain() }
         switch backfill {
         case .needsRebuild:
             scheduleBackfill()
@@ -501,6 +503,18 @@ extension DisplayController {
         return .init(
             id: "prepare|\(item.id)", work: .prepare(prepareRequest(forItemAt: index)),
             priority: priority)
+    }
+
+    /// Drains the inbox and held results on the next display frame, or the next main-actor turn
+    /// for a host without frame ticks.
+    func scheduleInboxDrain() {
+        if host?.deliversFrameTicks == true {
+            guard !hasPendingInboxDrain else { return }
+            hasPendingInboxDrain = true
+            updateFrameUpdates()
+        } else {
+            Task { @MainActor [weak self] in self?.drainInbox() }
+        }
     }
 
     /// Results held back while paused skip ``updating(_:)``, which would make the host place items.

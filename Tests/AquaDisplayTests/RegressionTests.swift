@@ -89,6 +89,109 @@ final class RegressionTests {
         #expect(await eventually { controller.preparedEntry(forItemID: "x")?.size.height == 80 })
         #expect(controller.layout.size(at: 0).height == 80)
     }
+
+    // MARK: - Held background results
+
+    /// Removing the selected text unpauses backfill. Results held during the pause used to be
+    /// applied right there, inside the edit, whose nested batch announced the change a second time.
+    @Test(arguments: ["updateItems", "replaceItems", "setItems"])
+    func removingSelectedTextAnnouncesTheChangeOnce(path: String) async {
+        let controller = makeController()
+        controller.setItems([TestTextItem(id: "a", text: "hello world"), TestTextItem(id: "z", text: "far")])
+        select(controller, "a", 0..<5)
+        await settle(controller)
+        let held = PreparedEntry(
+            itemID: "z", key: controller.currentKey(forItemAt: 1),
+            content: EmptyPreparedItem(width: 400, height: 30))
+        controller.deferredBackfillResults = [.prepared(held)]
+        let (willChange, didChange) = (host.selectedTextWillChangeCount, host.selectedTextDidChangeCount)
+
+        switch path {
+        case "updateItems": controller.updateItems([(0, TestTextItem(id: "a", text: "other"))])
+        case "replaceItems": controller.replaceItems(0..<1, with: [])
+        default: controller.setItems([TestTextItem(id: "z", text: "far")])
+        }
+
+        #expect(controller.selection == nil)
+        #expect(host.selectedTextWillChangeCount - willChange == 1)
+        #expect(host.selectedTextDidChangeCount - didChange == 1)
+        // The held result still lands, just not inside the edit.
+        #expect(await eventually { controller.deferredBackfillResults.isEmpty })
+        #expect(controller.layout.size(at: controller.index(forItemID: "z") ?? 0).height == 30)
+    }
+
+    /// Expansions land as splices from the last run up. One that cleared the selection used to apply
+    /// held results on the spot, and a held expansion above shifted the runs still to be spliced:
+    /// the next splice replaced items the app never removed.
+    @Test func expansionClearingTheSelectionSplicesTheRightItems() async {
+        // The queue's own expansions wait here, so only the results placed below land.
+        let controller = makeController()
+        let gate = Gate()
+        defer { gate.open() }
+        let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"], gate: gate)
+        let mid = HeldPlaceholder(id: "mid", source: "mid", rendered: ["d", "e"], gate: gate)
+        // The expansion keeps none of the source text selected below.
+        let high = HeldPlaceholder(id: "high", source: "hello world", rendered: ["world"], gate: gate)
+        let top = TestTextItem(id: "top", text: String(repeating: "first screen ", count: 200))
+        let fillers = (0..<4).map { TestTextItem(id: "f\($0)", text: "filler") }
+        let gap = (0..<2).map { TestTextItem(id: "g\($0)", text: "gap") }
+        controller.setItems([top, low] + fillers + [mid] + gap + [high])
+        await settle(controller)
+        select(controller, "high", 0..<5)
+        await settle(controller)
+
+        func expansion(_ source: HeldPlaceholder) -> LayoutQueue.Result {
+            let index = controller.index(forItemID: source.id) ?? 0
+            return .expanded(
+                source: source, sourceVersion: controller.itemVersions[index], items: source.children,
+                entries: [])
+        }
+        controller.deferredBackfillResults = [expansion(low)]
+        controller.layoutInbox.state.withLock { $0.items = [(expansion(mid), false), (expansion(high), false)] }
+        controller.drainInbox()
+        #expect(await eventually { controller.deferredBackfillResults.isEmpty })
+
+        let expected =
+            ["top", "low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id)
+            + ["high#0"]
+        #expect(controller.items.map(\.id) == expected)
+    }
+}
+
+/// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
+/// so expanding it clears a selection inside it. Expanding waits for `gate`.
+private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
+    let id: String
+    let source: String
+    let rendered: [String]
+    let gate: Gate
+
+    var children: [any DisplayItem] {
+        rendered.enumerated().map { TestTextItem(id: "\(id)#\($0.offset)", text: $0.element, groupID: id) }
+    }
+
+    func isContentEqual(to other: any DisplayItem) -> Bool {
+        guard let other = other as? Self else { return false }
+        return other.id == id && other.source == source && other.rendered == rendered && other.gate === gate
+    }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 40)
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: 40)
+    }
+
+    func expand(context: DisplayContext) -> [any DisplayItem] {
+        gate.pass()
+        return children
+    }
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
+    func selectableText(context: DisplayContext) -> String? { source }
 }
 
 @MainActor
