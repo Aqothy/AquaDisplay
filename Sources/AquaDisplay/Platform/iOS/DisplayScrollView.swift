@@ -175,7 +175,6 @@
             let base = DisplayAppearance.system(for: traitCollection)
             let resolved = controller.resolveAppearance(base)
             hasResolvedAppearance = true
-            mounter.selectionColor = resolved.selectionColor
             controller.setAppearance(resolved)
             mounter.invalidate()
             setNeedsLayout()
@@ -408,14 +407,10 @@
             if scrollableRegions[itemID] == nil {
                 scrollableRegions[itemID] = scroller
                 scroller.isHidden = false
-                scroller.onHorizontalScroll = { [weak self] in
-                    self?.notifySelectionGeometryIfChanged()
-                }
                 scroller.onReaderScroll = { [weak self] in self?.scrollableRegionDidScroll($0) }
             }
             let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
             if scroller.frame != frame { scroller.frame = frame }
-            guard hasResolvedAppearance else { return }
             let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
             let localVisible =
                 visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
@@ -465,14 +460,9 @@
         }
 
         private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionScroller) {
+            notifySelectionGeometryIfChanged()
             guard let itemID = scroller.itemID else { return }
             controller.scrollableRegionDidScroll(itemID: itemID, scrollX: scroller.scrollX)
-        }
-
-        func showScrollableRegionSelection(
-            itemID: String, range: Range<Int>?, color: CGColor
-        ) {
-            scrollableRegions[itemID]?.showSelection(range, color: color)
         }
 
         func removeScrollableRegion(itemID: String) {

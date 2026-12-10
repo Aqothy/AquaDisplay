@@ -13,6 +13,10 @@ protocol DisplayItemMounterDelegate: AnyObject {
     func removeOverlays(itemID: String)
 }
 
+extension DisplayItemMounterDelegate {
+    func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {}
+}
+
 @MainActor
 final class DisplayItemMounter {
     let container: CALayer
@@ -247,8 +251,11 @@ final class DisplayItemMounter {
         layer.show(
             itemID: item.id, entry: entry, appearance: appearance,
             scale: scale, colorSpace: colorSpace)
-        layer.showSelection(
-            hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
+        if drawsSelection {
+            layer.showSelection(
+                hasSelection ? controller.selectedRange(inItemAt: index) : nil,
+                color: selectionColor)
+        }
         let local = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
         let localVisible = showsContent ? visible.offsetBy(dx: -frame.minX, dy: -frame.minY) : .null
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
@@ -280,10 +287,12 @@ final class DisplayItemMounter {
             delegate?.showScrollableRegion(
                 itemID: item.id, region: region, key: entry.key, origin: origin, drawn: drawn,
                 visible: showsContent ? visible : .null)
-            delegate?.showScrollableRegionSelection(
-                itemID: item.id,
-                range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
-                color: selectionColor)
+            if drawsSelection {
+                delegate?.showScrollableRegionSelection(
+                    itemID: item.id,
+                    range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
+                    color: selectionColor)
+            }
         } else if layer.hasScrollableRegion {
             layer.hasScrollableRegion = false
             delegate?.removeScrollableRegion(itemID: item.id)

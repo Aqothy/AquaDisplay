@@ -462,30 +462,6 @@ struct DisplayControllerTests {
         #expect(host.viewportTop == 100)
     }
 
-    /// Backfill runs whenever no visible work is waiting; storing the entries it expanded into does
-    /// not pause it.
-    @Test func offscreenPlaceholdersExpandWithoutWaiting() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
-        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
-        var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
-        for i in 0..<60 {
-            items.append(
-                LazyPlaceholderItem(
-                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 400))
-        }
-        controller.setItems(items)
-        controller.attach(host)
-        // Sixty expansions take tens of milliseconds; the deadline only bounds a failure.
-        let deadline = ContinuousClock.now + .seconds(10)
-        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
-    }
-
     /// While the window is resized every width step would leave offscreen work stale, so it waits
     /// and then runs once, at the final width.
     @Test func offscreenWorkWaitsForALiveResizeToEnd() async throws {
@@ -634,15 +610,18 @@ struct DisplayControllerTests {
         #expect(!controller.shouldPauseBackfill)
     }
 
+    /// Backfill expands multi-part offscreen placeholders across multiple waves without stalling.
     @Test func batchedBackfillExpandsBeyondSingleWave() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
             appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        let total = DisplayController.backfillBatchSize + 16
-        let items: [any DisplayItem] = (0..<total).map { i in
-            LazyPlaceholderItem(
-                id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: ["Row \(i)"], estimated: 120)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
+        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
+        var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
+        for i in 0..<(DisplayController.backfillBatchSize + 16) {
+            items.append(
+                LazyPlaceholderItem(
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: [long, long], estimated: 400))
         }
         controller.setItems(items)
         controller.attach(host)
@@ -681,10 +660,8 @@ struct DisplayControllerTests {
 
         let genAfterFirstWave = controller.backfillGeneration
         let waveDeadline = ContinuousClock.now + .seconds(10)
-        var frameTicks = 0
         while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < waveDeadline {
             if controller.hasPendingInboxDrain {
-                frameTicks += 1
                 controller.frameDidTick()
             }
             try await Task.sleep(for: .milliseconds(5))
@@ -695,7 +672,6 @@ struct DisplayControllerTests {
         #expect(!host.needsFrameUpdates)
         // Only one refill wave should have been needed after the first 64-item wave (no feedback loop).
         #expect(controller.backfillGeneration <= genAfterFirstWave + 2)
-        _ = frameTicks
     }
 
     @Test func preparedCacheEvictsFarthestFirstAndProtectsEndpoints() {

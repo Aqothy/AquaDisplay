@@ -366,7 +366,6 @@ struct BandPlacementTests {
             drawn: CGRect, visible: CGRect
         ) { regionOrigins[itemID] = origin }
         func removeScrollableRegion(itemID: String) { regionOrigins[itemID] = nil }
-        func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor) {}
         func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
             showOverlayCalls += 1
             overlayOrigins[itemID] = origin

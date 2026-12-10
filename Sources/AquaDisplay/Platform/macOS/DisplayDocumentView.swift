@@ -382,7 +382,6 @@
             }
             let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
             if scroller.frame != frame { scroller.frame = frame }
-            guard hasResolvedAppearance else { return }
             let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
             let localVisible =
                 visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)

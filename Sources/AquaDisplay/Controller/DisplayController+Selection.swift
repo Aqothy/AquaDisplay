@@ -195,14 +195,9 @@ extension DisplayController {
     /// ``SelectableDisplayItem/copyBreak``, as Chrome copies blocks. An unexpanded placeholder
     /// copies as the items it expands into.
     public func selectedText() -> String {
-        guard let sel = selection, !sel.isEmpty, let anchorFirst = isBefore(sel.anchor, sel.focus)
-        else {
-            return ""
-        }
-        let (start, end) = anchorFirst ? (sel.anchor, sel.focus) : (sel.focus, sel.anchor)
-        guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
-            first <= last
-        else { return "" }
+        guard let ends = orderedSelection(), ends.start != ends.end else { return "" }
+        let (first, last) = (ends.start.index, ends.end.index)
+        let (startOffset, endOffset) = (ends.start.offset, ends.end.offset)
         let ctx = context
         var expandedCopies: [Int: CopiedText] = [:]
         if expandableCount > 0 {
@@ -217,8 +212,8 @@ extension DisplayController {
                 let results = concurrentMap(expandables) { pair in
                     Self.copiedExpansion(
                         of: pair.item,
-                        from: pair.index == first ? start.offset : nil,
-                        to: pair.index == last ? end.offset : nil,
+                        from: pair.index == first ? startOffset : nil,
+                        to: pair.index == last ? endOffset : nil,
                         context: ctx)
                 }
                 expandedCopies.reserveCapacity(expandables.count)
@@ -229,8 +224,8 @@ extension DisplayController {
                 for pair in expandables {
                     expandedCopies[pair.index] = Self.copiedExpansion(
                         of: pair.item,
-                        from: pair.index == first ? start.offset : nil,
-                        to: pair.index == last ? end.offset : nil,
+                        from: pair.index == first ? startOffset : nil,
+                        to: pair.index == last ? endOffset : nil,
                         context: ctx)
                 }
             }
@@ -242,12 +237,21 @@ extension DisplayController {
                 copied.append(fragment)
                 continue
             }
-            guard let item = items[i] as? any SelectableDisplayItem,
-                let text = selectableText(ofItemAt: i, as: item, context: ctx)
-            else { continue }
+            guard let item = items[i] as? any SelectableDisplayItem, item.isSelectable else {
+                continue
+            }
+            let cachedText: String? =
+                if let e = preparedCache[item.id], e.key.contentVersion == itemVersions[i],
+                    let ps = e.content as? any SelectablePreparedItem
+                {
+                    ps.selectableString
+                } else {
+                    nil
+                }
+            guard let text = cachedText ?? item.selectableText(context: ctx) else { continue }
             let count = text.utf16.count
-            let lower = i == first ? min(max(0, start.offset), count) : 0
-            let upper = i == last ? min(max(0, end.offset), count) : count
+            let lower = i == first ? min(max(0, startOffset), count) : 0
+            let upper = i == last ? min(max(0, endOffset), count) : count
             guard lower <= upper else { continue }
             copied.append(item.copiedText(lower..<upper, of: text, context: ctx), breakAfter: item.copyBreak)
         }
@@ -354,18 +358,6 @@ extension DisplayController {
         return result
     }
 
-    private func selectableText(
-        ofItemAt index: Int, as selectable: any SelectableDisplayItem, context: DisplayContext
-    ) -> String? {
-        guard selectable.isSelectable else { return nil }
-        if let e = preparedCache[items[index].id], e.key == currentKey(forItemAt: index),
-            let ps = e.content as? any SelectablePreparedItem
-        {
-            return ps.selectableString
-        }
-        return selectable.selectableText(context: context)
-    }
-
     /// The text an item contributes to selections.
     struct SelectionSource {
         let text: String
@@ -402,25 +394,17 @@ extension DisplayController {
             return text.utf16.distance(from: text.startIndex, to: index)
         }
 
-        /// The selected UTF-16 range from `from` (the selection's first item) to `to` (its last
-        /// item), or `nil` when the bounds cross.
-        func range(from: Int?, to: Int?) -> Range<Int>? {
-            let count = text.utf16.count
-            let lower = from.map { clamped($0, count) } ?? 0
-            let upper = to.map { clamped($0, count) } ?? count
-            return lower <= upper ? lower..<upper : nil
-        }
-
-        func slice(_ range: Range<Int>) -> Substring {
-            if range.lowerBound == 0, range.upperBound == text.utf16.count { return text[...] }
-            let u = text.utf16
-            return text[u.index(u.startIndex, offsetBy: range.lowerBound)..<u.index(u.startIndex, offsetBy: range.upperBound)]
-        }
-
         /// The selected slice from `from` (the selection's first item) to `to` (its last item), or
         /// `nil` when the bounds cross.
         func part(from: Int?, to: Int?) -> Substring? {
-            range(from: from, to: to).map(slice)
+            if from == nil, to == nil { return text[...] }
+            let utf16 = text.utf16
+            let count = utf16.count
+            let lower = from.map { clamped($0, count) } ?? 0
+            let upper = to.map { clamped($0, count) } ?? count
+            guard lower <= upper else { return nil }
+            if lower == 0, upper == count { return text[...] }
+            return text[utf16.index(utf16.startIndex, offsetBy: lower)..<utf16.index(utf16.startIndex, offsetBy: upper)]
         }
     }
 
@@ -906,41 +890,29 @@ extension DisplayController {
 private struct CopiedText: Sendable {
     private(set) var text = ""
     private var hasPart = false
-    /// The break owed after the last item that copied text.
-    private var owed: CopyBreak?
+    /// Whether the last appended part owes a blank line (`.paragraph`) before the next part.
+    private var owesBlankLine = false
 
     init(capacity: Int = 0) {
         if capacity > 0 { text.reserveCapacity(capacity) }
     }
 
     mutating func append(_ part: String, breakAfter: CopyBreak) {
-        if hasPart {
-            if let owed {
-                breakLine()
-                if owed == .paragraph { text += "\n" }
-            }
-            breakLine()
-        }
-        text += part
-        owed = part.isEmpty ? nil : breakAfter
-        hasPart = true
+        append(part, nextOwesBlankLine: !part.isEmpty && breakAfter == .paragraph)
     }
 
     mutating func append(_ fragment: CopiedText) {
         guard fragment.hasPart else { return }
-        if hasPart {
-            if let owed {
-                breakLine()
-                if owed == .paragraph { text += "\n" }
-            }
-            breakLine()
-        }
-        text += fragment.text
-        owed = fragment.owed
-        hasPart = true
+        append(fragment.text, nextOwesBlankLine: fragment.owesBlankLine)
     }
 
-    private mutating func breakLine() {
-        if text.utf8.last != UInt8(ascii: "\n") { text += "\n" }
+    private mutating func append(_ part: String, nextOwesBlankLine: Bool) {
+        if hasPart {
+            if text.utf8.last != UInt8(ascii: "\n") { text += "\n" }
+            if owesBlankLine { text += "\n" }
+        }
+        text += part
+        owesBlankLine = nextOwesBlankLine
+        hasPart = true
     }
 }

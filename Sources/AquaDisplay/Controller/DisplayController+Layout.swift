@@ -41,19 +41,14 @@ extension DisplayController {
     /// background preparation yields while updates arrive, and the initial reveal happens as soon
     /// as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
-        recordPreparedItem(entry)
+        if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
+        measuredItemSizes[entry.itemID] = entry.size
         trimPreparedItems()
         if isAwaitingInitialAlignment {
             alignInitialIfPossible()
         } else {
             noteActivity()
         }
-    }
-
-    /// Caches `entry` and its measured size, releasing any replaced entry off the main thread.
-    func recordPreparedItem(_ entry: PreparedEntry) {
-        if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
-        measuredItemSizes[entry.itemID] = entry.size
     }
 
     private var screenHeight: CGFloat {

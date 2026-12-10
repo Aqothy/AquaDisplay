@@ -5,7 +5,6 @@
         private let body = UIView()
         private let tiles = ScrollableRegionTiles()
         private(set) var itemID: String?
-        var onHorizontalScroll: (() -> Void)?
         var onReaderScroll: ((DisplayScrollableRegionScroller) -> Void)?
         private var isSettingOffset = false
 
@@ -52,7 +51,6 @@
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             tiles.scrolled(to: visibleColumns)
             if !isSettingOffset {
-                onHorizontalScroll?()
                 onReaderScroll?(self)
             }
         }
@@ -92,10 +90,6 @@
             return minX...(minX + max(bounds.width, frame.width))
         }
 
-        func showSelection(_ range: Range<Int>?, color: CGColor) {
-            tiles.layer.showSelection(range, color: color)
-        }
-
         func releaseOffscreenBands(keeping visible: CGRect) {
             let columns = visibleColumns
             tiles.releaseOffscreen(
@@ -110,7 +104,6 @@
         func resetForReuse() {
             itemID = nil
             onReaderScroll = nil
-            onHorizontalScroll = nil
             tiles.reset()
             isSettingOffset = true
             setContentOffset(.zero, animated: false)

@@ -89,10 +89,8 @@ actor LayoutQueue {
     }
 
     func submit(urgent jobs: [Job], generation: Int, replacingUrgent: Bool) {
-        if generation < latestUrgentGeneration { return }
-        if generation > latestUrgentGeneration {
-            latestUrgentGeneration = generation
-        }
+        guard generation >= latestUrgentGeneration else { return }
+        latestUrgentGeneration = generation
         if replacingUrgent {
             urgent.removeAll(keepingCapacity: true)
         }
@@ -151,15 +149,10 @@ actor LayoutQueue {
             return (job, false, 0)
         }
         // Backfill runs at most 1 .utility job and yields whenever paused or urgent work is active.
-        guard !backfillPausedBox.withLock({ $0 }), runningBackfillCount == 0, running.isEmpty else {
-            return nil
-        }
-        while let job = backfillStack.popLast() {
-            if urgent[job.id] != nil { continue }
-            if running[job.id] == Self.workKey(for: job.work) { continue }
-            return (job, true, latestBackfillGeneration)
-        }
-        return nil
+        // Because `running` is empty and the urgent check above returned nil, both `urgent` and
+        // `running` are guaranteed empty here.
+        guard !backfillPausedBox.withLock({ $0 }), running.isEmpty else { return nil }
+        return backfillStack.popLast().map { ($0, true, latestBackfillGeneration) }
     }
 
     private func finish(_ job: Job, isBackfill: Bool, backfillGeneration: Int, _ result: Result) {

@@ -1,12 +1,6 @@
 import CoreGraphics
 import Foundation
 
-#if os(macOS)
-    import AppKit
-#else
-    import UIKit
-#endif
-
 /// Cache key identifying the inputs used to produce a ``PreparedEntry``.
 ///
 /// Remains valid while `contentVersion`, constraint (`width`, `maxHeight`), and
@@ -94,17 +88,4 @@ public struct DisplayPlacementMetrics: Sendable {
     public var misplacedItems = 0
 
     public init() {}
-}
-
-/// Platform accessibility motion preference helper.
-@MainActor
-enum DisplayMotion {
-    /// Whether the user has enabled Reduce Motion in system accessibility settings.
-    public static var isReduced: Bool {
-        #if os(macOS)
-            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        #else
-            UIAccessibility.isReduceMotionEnabled
-        #endif
-    }
 }

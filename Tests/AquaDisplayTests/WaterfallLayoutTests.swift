@@ -124,39 +124,6 @@ struct WaterfallLayoutTests {
         }
     }
 
-    @Test func appendSpliceAndSizeUpdateMatchFreshRebuild() {
-        var layout = WaterfallLayout(
-            columns: .fixed(3), columnSpacing: 8, rowSpacing: 8,
-            insets: DisplayEdgeInsets(all: 8))
-        layout.setViewportWidth(600)
-
-        var heights = (0..<20).map { CGFloat(50 + ($0 % 5) * 30) }
-        layout.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: 100, height: $0) })
-
-        // Pure append fast path.
-        let moreHeights = (20..<45).map { CGFloat(40 + ($0 % 7) * 25) }
-        layout.replaceSizes(in: 20..<20, with: moreHeights.map { CGSize(width: 100, height: $0) })
-        heights.append(contentsOf: moreHeights)
-
-        // Size update + mid-list splice.
-        layout.setSizes([(5, CGSize(width: 100, height: 320))])
-        heights[5] = 320
-        layout.replaceSizes(in: 10..<13, with: [CGSize(width: 100, height: 180)])
-        heights.replaceSubrange(10..<13, with: [180])
-
-        var rebuilt = WaterfallLayout(
-            columns: .fixed(3), columnSpacing: 8, rowSpacing: 8,
-            insets: DisplayEdgeInsets(all: 8))
-        rebuilt.setViewportWidth(600)
-        rebuilt.replaceSizes(in: 0..<0, with: heights.map { CGSize(width: 100, height: $0) })
-
-        #expect(layout.contentSize == rebuilt.contentSize)
-        #expect(layout.count == rebuilt.count)
-        for i in 0..<layout.count {
-            #expect(layout.frame(forItemAt: i) == rebuilt.frame(forItemAt: i))
-        }
-    }
-
     @MainActor
     @Test func controllerAndLayoutSwitchingWorkBetweenListAndWaterfall() async throws {
         let waterfall = WaterfallLayout(
@@ -334,33 +301,34 @@ struct WaterfallLayoutTests {
     #endif
 
     @Test func partialSetSizesAndSplicesMatchFreshRebuild() {
-        var rng = UInt64(0x517C_C1B7_2722_0A95)
-        func nextInt(_ upper: Int) -> Int {
-            rng = rng &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int((rng >> 33) % UInt64(upper))
-        }
-
+        var rng = TestRNG(seed: 0x517C_C1B7_2722_0A95)
         var incremental = WaterfallLayout(
             columns: .fixed(3), columnSpacing: 12, rowSpacing: 10, insets: DisplayEdgeInsets(all: 16))
         incremental.setViewportWidth(640)
-        var sizes = (0..<60).map { _ in CGSize(width: 180, height: CGFloat(30 + nextInt(180))) }
+        var sizes = (0..<60).map { _ in CGSize(width: 180, height: CGFloat(rng.int(in: 30..<210))) }
         incremental.replaceSizes(in: 0..<0, with: sizes)
 
         for step in 0..<25 {
-            if step.isMultiple(of: 2) {
+            if step == 1 {
+                // Pure append fast path.
+                let added = (0..<12).map { _ in CGSize(width: 180, height: CGFloat(rng.int(in: 25..<225))) }
+                let end = sizes.count
+                sizes.append(contentsOf: added)
+                incremental.replaceSizes(in: end..<end, with: added)
+            } else if step.isMultiple(of: 2) {
                 var updates: [(index: Int, size: CGSize)] = []
-                for _ in 0..<(1 + nextInt(4)) {
-                    let idx = nextInt(sizes.count)
-                    let newSize = CGSize(width: 180, height: CGFloat(25 + nextInt(220)))
+                for _ in 0..<rng.int(in: 1..<5) {
+                    let idx = rng.int(in: 0..<sizes.count)
+                    let newSize = CGSize(width: 180, height: CGFloat(rng.int(in: 25..<245)))
                     sizes[idx] = newSize
                     updates.append((idx, newSize))
                 }
                 incremental.setSizes(updates)
             } else {
-                let start = nextInt(sizes.count + 1)
-                let removeCount = nextInt(min(6, sizes.count - start) + 1)
-                let addCount = nextInt(6)
-                let added = (0..<addCount).map { _ in CGSize(width: 180, height: CGFloat(25 + nextInt(200))) }
+                let start = rng.int(in: 0..<(sizes.count + 1))
+                let removeCount = rng.int(in: 0..<(min(6, sizes.count - start) + 1))
+                let addCount = rng.int(in: 0..<6)
+                let added = (0..<addCount).map { _ in CGSize(width: 180, height: CGFloat(rng.int(in: 25..<225))) }
                 sizes.replaceSubrange(start..<(start + removeCount), with: added)
                 incremental.replaceSizes(in: start..<(start + removeCount), with: added)
             }
