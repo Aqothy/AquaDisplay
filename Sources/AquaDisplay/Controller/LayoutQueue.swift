@@ -99,11 +99,15 @@ actor LayoutQueue {
         }
     }
 
-    func submit(urgent jobs: [Job], generation: Int, replacingUrgent: Bool) {
+    /// Queues urgent jobs for `generation`. Work queued for an older generation is dropped, so the
+    /// first submission of a generation replaces the queue and later ones add to it, and
+    /// submissions older than the newest are ignored. Callers' Tasks can reach the actor out of
+    /// order, because it runs queued jobs by priority; the outcome depends only on generations.
+    func submit(urgent jobs: [Job], generation: Int) {
         guard generation >= latestUrgentGeneration else { return }
-        latestUrgentGeneration = generation
-        if replacingUrgent {
+        if generation > latestUrgentGeneration {
             urgent.removeAll(keepingCapacity: true)
+            latestUrgentGeneration = generation
         }
         for job in jobs {
             let key = Self.workKey(for: job.work)
@@ -127,11 +131,10 @@ actor LayoutQueue {
         updateBackfillIdle()
     }
 
-    /// Drops queued work as empty submissions at these generations would. Like every other
-    /// submission it yields to newer generations: callers' Tasks can reach the actor out of order,
-    /// because it runs queued jobs by priority.
+    /// Drops queued work as empty submissions at these generations would, so like them it yields
+    /// to newer generations.
     func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
-        submit(urgent: [], generation: urgentGeneration, replacingUrgent: true)
+        submit(urgent: [], generation: urgentGeneration)
         setBackfill([], generation: backfillGeneration)
     }
 

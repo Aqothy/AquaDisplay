@@ -197,8 +197,9 @@ extension DisplayController {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
         guard !jobs.isEmpty else { return }
+        // Adds to the current generation's scheduled work rather than replacing it.
         let gen = urgentGeneration
-        Task { await queue.submit(urgent: jobs, generation: gen, replacingUrgent: false) }
+        Task { await queue.submit(urgent: jobs, generation: gen) }
     }
 
     /// Updates ``appearance`` and triggers re-layout if ``DisplayAppearance/themeVersion`` changed,
@@ -432,7 +433,7 @@ extension DisplayController {
         }
         urgentGeneration &+= 1
         let gen = urgentGeneration
-        Task { await queue.submit(urgent: urgentJobs, generation: gen, replacingUrgent: true) }
+        Task { await queue.submit(urgent: urgentJobs, generation: gen) }
         if urgentJobs.isEmpty { checkWarm() }
     }
 

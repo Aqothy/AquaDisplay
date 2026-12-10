@@ -35,12 +35,12 @@ struct LayoutQueueAndRenderTests {
             id: "prepare|r1", work: .prepare(.init(item: item, key: key2, context: context)),
             priority: 0)
 
-        await queue.submit(urgent: [job1], generation: 1, replacingUrgent: true)
+        await queue.submit(urgent: [job1], generation: 1)
         for _ in 0..<100 where gate.runs == 0 {
             try await Task.sleep(for: .milliseconds(2))
         }
-        await queue.submit(urgent: [job1], generation: 1, replacingUrgent: false)
-        await queue.submit(urgent: [job2], generation: 2, replacingUrgent: false)
+        await queue.submit(urgent: [job1], generation: 1)
+        await queue.submit(urgent: [job2], generation: 2)
         gate.open()
 
         for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
@@ -78,7 +78,7 @@ struct LayoutQueueAndRenderTests {
                     id: "prepare|u1",
                     work: .prepare(.init(item: urgItem, key: key, context: context)),
                     priority: 0)
-            ], generation: 1, replacingUrgent: true)
+            ], generation: 1)
 
         for _ in 0..<50 where urgentDelivered.withLock({ $0 }) == 0 {
             try await Task.sleep(for: .milliseconds(10))

@@ -228,18 +228,36 @@ final class RegressionTests {
             if case .prepared(let entry) = result { delivered.withLock { $0.append(entry.itemID) } }
         }
         let gate = Gate()
-        func job(_ item: GatedItem, priority: Int) -> LayoutQueue.Job {
-            let key = LayoutKey(contentVersion: 1, width: 400, themeVersion: 0)
-            let request = LayoutQueue.PrepareRequest(item: item, key: key, context: DisplayContext(), previous: nil)
-            return LayoutQueue.Job(id: item.id, work: .prepare(request), priority: priority)
-        }
-        let first = job(GatedItem(id: "first", gate: gate), priority: 0)
-        let second = job(GatedItem(id: "second"), priority: 1)
+        let first = Self.job(GatedItem(id: "first", gate: gate), priority: 0)
+        let second = Self.job(GatedItem(id: "second"), priority: 1)
         await queue.setBackfill([first, second], generation: 2)
         #expect(await eventually { gate.runs == 1 })
         await queue.cancelAll(urgentGeneration: 1, backfillGeneration: 1)
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["first", "second"] })
+    }
+
+    /// Each urgent generation starts with the controller's scheduled work, and prefetches add to
+    /// it, each sent from its own Task. A prefetch that reached the queue before its generation's
+    /// scheduled work used to be dropped by it.
+    @Test func prefetchThatOvertakesItsGenerationsWorkStillRuns() async {
+        let delivered = Mutex<Set<String>>([])
+        let queue = LayoutQueue(concurrency: 1) { result, _ in
+            if case .prepared(let entry) = result { delivered.withLock { _ = $0.insert(entry.itemID) } }
+        }
+        let gate = Gate()
+        await queue.submit(urgent: [Self.job(GatedItem(id: "held", gate: gate))], generation: 1)
+        #expect(await eventually { gate.runs == 1 })
+        await queue.submit(urgent: [Self.job(GatedItem(id: "prefetched"))], generation: 2)
+        await queue.submit(urgent: [Self.job(GatedItem(id: "scheduled"))], generation: 2)
+        gate.open()
+        #expect(await eventually { delivered.withLock { $0 } == ["held", "prefetched", "scheduled"] })
+    }
+
+    private static func job(_ item: GatedItem, priority: Int = 0) -> LayoutQueue.Job {
+        let key = LayoutKey(contentVersion: 1, width: 400, themeVersion: 0)
+        let request = LayoutQueue.PrepareRequest(item: item, key: key, context: DisplayContext(), previous: nil)
+        return LayoutQueue.Job(id: item.id, work: .prepare(request), priority: priority)
     }
 }
 
