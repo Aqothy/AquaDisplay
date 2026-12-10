@@ -3,6 +3,10 @@ import CoreText
 import Foundation
 
 extension PreparedText {
+    /// Wrapping code lines up to this long are shaped to measure them; longer ones almost always
+    /// wrap, and fitting reshapes those anyway.
+    private static let measuredWrappingLineLength = 256
+
     static func scanCodeLines(
         code: String, table: FontWidthTable, tabInterval: CGFloat
     ) -> (lines: [CodeLine], hasBiDi: Bool) {
@@ -195,7 +199,7 @@ extension PreparedText {
                     runSlice: runSlice, runCursor: &runCursor, tables: tables)
             {
                 (width, metrics) = ascii
-            } else if !wraps || hardEnd - pos <= 256 {
+            } else if !wraps || hardEnd - pos <= Self.measuredWrappingLineLength {
                 let dir: CTWritingDirection? =
                     hasBiDi ? (bidiIsRTL ? .rightToLeft : .leftToRight) : nil
                 let slice = StyledText.attributedSlice(
@@ -260,8 +264,11 @@ extension PreparedText {
                 let c = Int(units[i])
                 if c == 0x09 {
                     x = FontWidthTable.nextTabX(
-                        after: x, tabInterval: interval > 0 ? interval : 28, fallbackAdvance: 0)
-                    if interval <= 0, x > 336 { return nil }
+                        after: x, tabInterval: interval > 0 ? interval : FontWidthTable.coreTextTabInterval,
+                        fallbackAdvance: 0)
+                    if interval <= 0, x > FontWidthTable.coreTextTabInterval * FontWidthTable.coreTextTabStopCount {
+                        return nil
+                    }
                 } else if c >= 0x20 && c < 0x7F {
                     x += Double(table.asciiWidths[c])
                     if table.hasASCIIKerning, i + 1 < piece.upperBound,

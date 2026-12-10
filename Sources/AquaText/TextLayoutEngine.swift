@@ -184,8 +184,11 @@ public enum TextLayoutEngine {
         return false
     }
 
+    /// Widths from this many points up mean "unbounded", as callers pass huge values for it.
+    static let unboundedWidth: CGFloat = 1e9
+
     static func hasFiniteWidth(_ width: CGFloat) -> Bool {
-        width.isFinite && width < 1e9
+        width.isFinite && width < unboundedWidth
     }
 
     /// Computes the horizontal origin x-coordinate of a line given its indent, visible width,

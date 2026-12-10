@@ -77,6 +77,7 @@ struct PreparedCache: Sendable {
         // clears only low buckets while leaving high buckets packed solid, causing primary
         // clustering that degrades dictionary lookups by ~100x.
         candidates.sort { $0.distance > $1.distance }
+        // Trimming well below the budget leaves room to grow before the next trim.
         let target = (byteBudget * 3) / 4
         var evicted: [PreparedEntry] = []
         for candidate in candidates where bytes > target {

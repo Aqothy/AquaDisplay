@@ -77,20 +77,26 @@ extension DisplayPreparedItem {
         expandsToFullWidth: Bool = false
     ) -> CGRect {
         guard !layout.lines.isEmpty else { return .zero }
+        // Glyphs can paint outside their typographic bounds (italics, accents, swashes).
+        let outset = TextPaintOutset.self
         if expandsToFullWidth {
             return clampPaintedBounds(
-                CGRect(x: 0, y: origin.y - 4, width: itemSize.width, height: layout.size.height + 8),
+                CGRect(
+                    x: 0, y: origin.y - outset.fullWidthVertical, width: itemSize.width,
+                    height: layout.size.height + 2 * outset.fullWidthVertical),
                 in: itemSize)
         }
+        // Scanning every line for the leftmost costs more than it saves on long text.
         let minLineX: CGFloat =
-            if layout.lines.count <= 32 {
+            if layout.lines.count <= outset.maxScannedLines {
                 layout.lines.reduce(CGFloat.infinity) { min($0, $1.x) }
             } else {
                 0
             }
         let rect = CGRect(
-            x: origin.x + minLineX - 4, y: origin.y - 2,
-            width: max(0, layout.size.width - minLineX) + 8, height: layout.size.height + 4)
+            x: origin.x + minLineX - outset.horizontal, y: origin.y - outset.vertical,
+            width: max(0, layout.size.width - minLineX) + 2 * outset.horizontal,
+            height: layout.size.height + 2 * outset.vertical)
         return clampPaintedBounds(rect, in: itemSize)
     }
 }
@@ -253,7 +259,7 @@ public struct EmptyPreparedItem: DisplayPreparedItem {
     }
 
     public init(width: CGFloat = 0, height: CGFloat = 1) {
-        self.size = CGSize(width: max(0, width), height: max(1, height))
+        self.init(size: CGSize(width: width, height: height))
     }
 
     public func paintedBounds(in itemSize: CGSize) -> CGRect {
@@ -261,4 +267,13 @@ public struct EmptyPreparedItem: DisplayPreparedItem {
     }
 
     public func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+}
+
+/// How far tight text painted bounds reach past the typographic bounds, in points.
+private enum TextPaintOutset {
+    static let horizontal: CGFloat = 4
+    static let vertical: CGFloat = 2
+    static let fullWidthVertical: CGFloat = 4
+    /// Text with more lines than this is assumed to start at the left edge.
+    static let maxScannedLines = 32
 }

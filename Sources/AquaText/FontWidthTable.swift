@@ -314,6 +314,11 @@ final class FontWidthTable: @unchecked Sendable {
         return offset != units.count
     }
 
+    /// Core Text's default paragraph style sets this many tab stops...
+    static let coreTextTabStopCount: CGFloat = 12
+    /// ...this many points apart.
+    static let coreTextTabInterval: CGFloat = 28
+
     @inline(__always)
     static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat)
         -> CGFloat

@@ -6,6 +6,11 @@ import Foundation
 // splices and streaming updates would otherwise pay an O(n) rebuild each.
 /// ID → index, group-start, and selectable-span bookkeeping for a ``DisplayController``'s items.
 struct ItemIndex: ~Copyable, Sendable {
+    /// Splices logged before the position index is rebuilt instead of patched.
+    static let maxLoggedEdits = 128
+    /// Removed IDs beyond which, with duplicate IDs or scattered groups, rebuilding beats scanning for them.
+    static let maxScannedRemovals = 16
+
     private struct Edit: Sendable { let start, removed, added: Int }
     private struct Entry: Sendable { let index, epoch: Int }
 
@@ -113,8 +118,8 @@ struct ItemIndex: ~Copyable, Sendable {
         // A tail splice shifts no surviving position before `start`, so it needs no log entry.
         if !isTail {
             // Avoid O(removed * n) fallback scans when duplicates or scattered groups are present.
-            if edits.count >= 128
-                || ((hasDuplicateIDs || hasScatteredGroups) && removedIDs.count > 16)
+            if edits.count >= Self.maxLoggedEdits
+                || ((hasDuplicateIDs || hasScatteredGroups) && removedIDs.count > Self.maxScannedRemovals)
             {
                 rebuildIndex()
                 return
