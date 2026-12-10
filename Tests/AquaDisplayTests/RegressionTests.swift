@@ -156,6 +156,30 @@ final class RegressionTests {
             + ["high#0"]
         #expect(controller.items.map(\.id) == expected)
     }
+
+    // MARK: - Sizes of prepared entries
+
+    /// `setLayout` estimates every item it can't reuse a size for, and used to keep their entries.
+    /// When a later width made an entry current again, nothing replaced the item's estimate.
+    @Test func layoutChangeKeepsNoEntryWhoseSizeItDropped() {
+        let controller = makeController(laysOutItems: false)
+        let items = (0..<3).map { TestTextItem(id: "r\($0)", text: "row \($0)") }
+        controller.setItems(items)
+        for index in items.indices { store(controller, height: 50 + CGFloat(index), forItemAt: index) }
+        let constraint = controller.currentKey(forItemAt: 0).constraint
+
+        controller.setLayout(ListLayout(horizontalPadding: 20))
+        host.viewport = DisplayViewport(size: CGSize(width: 440, height: 300))
+        controller.viewportDidChange()
+
+        #expect(controller.currentKey(forItemAt: 0).constraint == constraint)
+        for index in items.indices {
+            guard let entry = controller.preparedEntry(forItemID: items[index].id),
+                entry.key == controller.currentKey(forItemAt: index)
+            else { continue }
+            #expect(controller.layout.size(at: index) == entry.size)
+        }
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),

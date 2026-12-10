@@ -227,16 +227,21 @@ public final class DisplayController {
         let constraint = next.constraint(forViewportWidth: currentWidth)
         let newConstraint = next.constraint(forViewportWidth: viewportWidth)
         var reusedSizes: [String: CGSize] = [:]
-        if viewportWidth > 0 {
-            for (index, item) in items.enumerated() {
-                let expectedKey = LayoutKey(
-                    contentVersion: itemVersions[index], constraint: newConstraint,
-                    themeVersion: appearance.themeVersion)
-                if let entry = preparedCache[item.id], entry.key == expectedKey {
-                    reusedSizes[item.id] = entry.size
-                }
+        var stale: [PreparedEntry] = []
+        for (index, item) in items.enumerated() {
+            guard let entry = preparedCache[item.id] else { continue }
+            let expectedKey = LayoutKey(
+                contentVersion: itemVersions[index], constraint: newConstraint,
+                themeVersion: appearance.themeVersion)
+            if viewportWidth > 0, entry.key == expectedKey {
+                reusedSizes[item.id] = entry.size
+            } else if let dropped = preparedCache.remove(item.id) {
+                // The new layout estimates this item. Kept, the entry would turn current again
+                // when the width returns to its constraint, and nothing would replace the estimate.
+                stale.append(dropped)
             }
         }
+        releaseOffMain(consume stale)
         measuredItemSizes = reusedSizes
         changeGeometry {
             let current = items
