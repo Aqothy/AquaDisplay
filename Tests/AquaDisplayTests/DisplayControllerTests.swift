@@ -610,12 +610,12 @@ struct DisplayControllerTests {
         #expect(!controller.shouldPauseBackfill)
     }
 
-    private func frameTickingController(rows: Int) async throws -> (
+    private func frameTickingController(rows: Int, ticks: Bool = true) async throws -> (
         DisplayController, FakeDisplayHost
     ) {
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
-        host.deliversFrameTicks = true
+        host.deliversFrameTicks = ticks
         controller.setItems((0..<rows).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
         controller.attach(host)
         let deadline = ContinuousClock.now + .seconds(5)
@@ -749,6 +749,62 @@ struct DisplayControllerTests {
         #expect(controller.measuredItemSizes["next"] != nil)
     }
 
+    @Test(arguments: [true, false])
+    func itemsAddedDuringTheLastWaveAreMeasured(ticks: Bool) async throws {
+        let (controller, host) = try await frameTickingController(rows: 5, ticks: ticks)
+        let gate = Gate()
+        controller.replaceItems(
+            5..<5,
+            with: [
+                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "slow", height: 50, gate: gate),
+            ])
+        try await runFrames(controller, host) { gate.runs == 1 }
+        #expect(controller.backfill == .running(hasMore: false))
+
+        controller.replaceItems(7..<7, with: [GatedItem(id: "late", height: 50)])
+        gate.open()
+        let measured = { controller.measuredItemSizes["late"] != nil }
+        if ticks {
+            try await runFrames(controller, host, until: measured)
+        } else {
+            try await waitWithoutFrames(until: measured)
+        }
+        #expect(measured())
+    }
+
+    @Test(arguments: ["update", "update with NaN size", "update to sized placeholder", "set"])
+    func anOffscreenItemThatChangesIsPreparedAgain(entryPoint: String) async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        controller.replaceItems(
+            5..<5, with: [GatedItem(id: "spacer", height: 4000), GatedItem(id: "far", height: 50)])
+        try await runFrames(controller, host) {
+            controller.measuredItemSizes["far"] != nil && !host.needsFrameUpdates
+        }
+        #expect(controller.backfill == .idle)
+
+        let taller = GatedItem(id: "far", height: 90)
+        let size = CGSize(width: 600, height: 400)
+        switch entryPoint {
+        case "update": controller.updateItems([(index: 6, item: taller)])
+        case "update with NaN size":
+            let unknown = CGSize(width: 600, height: CGFloat.nan)
+            controller.updateItems([(index: 6, item: taller)], sizes: ["far": unknown])
+        case "update to sized placeholder":
+            let placeholder = LazyPlaceholderItem(
+                id: "far", groupID: "far", sourceText: "src", expandedParts: ["x"], estimated: 400)
+            controller.updateItems([(index: 6, item: placeholder)], sizes: ["far": size])
+        default: controller.setItems(controller.items.dropLast() + [taller])
+        }
+        let done = {
+            entryPoint == "update to sized placeholder"
+                ? !controller.items.contains { $0 is LazyPlaceholderItem }
+                : controller.measuredItemSizes["far"]?.height == 90
+        }
+        try await runFrames(controller, host, until: done)
+        #expect(done())
+    }
+
     /// Results are held through any selection, a caret included, so the queue pauses for the same.
     @Test func offscreenWorkPausesForAnySelection() async throws {
         let (controller, host) = try await frameTickingController(rows: 5)
@@ -766,6 +822,36 @@ struct DisplayControllerTests {
         controller.setSelection(range)
         controller.setSelection(caret)
         #expect(controller.queue.isBackfillPaused == controller.shouldPauseBackfill)
+    }
+
+    /// Sizes measured this session or remembered from an earlier one describe the old content, so
+    /// a change stops them from being used as the estimate or saved again.
+    @Test(arguments: ["update", "update with a size", "replace", "set"])
+    func aChangeForgetsSizesOfTheOldContent(entryPoint: String) {
+        let controller = DisplayController()
+        controller.setViewportWidth(600)
+        let items = [TestTextItem(id: "a", text: "A"), TestTextItem(id: "b", text: "B")]
+        controller.setItems(items)
+        let size = CGSize(width: controller.itemWidth, height: 333)
+        controller.seedMeasuredSizes(
+            DisplayMeasuredSizes(
+                width: controller.itemWidth, themeVersion: controller.appearance.themeVersion,
+                itemSizes: ["a": size, "b": size], groupSizes: ["a": size, "b": size]))
+        controller.recordMeasuredSizes(["a": size])
+
+        let changed = TestTextItem(id: "a", text: "A, longer")
+        switch entryPoint {
+        case "update": controller.updateItems([(index: 0, item: changed)])
+        case "update with a size":
+            controller.updateItems([(index: 0, item: changed)], sizes: ["a": .zero])
+        case "replace": controller.replaceItems(0..<1, with: [changed])
+        default: controller.setItems([changed, items[1]])
+        }
+        let saved = controller.snapshotMeasuredSizes()
+        #expect(saved?.itemSizes["a"] == nil)
+        #expect(saved?.groupSizes["a"] == nil)
+        #expect(saved?.itemSizes["b"] == size)
+        if entryPoint == "replace" { #expect(controller.layout.size(at: 0) != size) }
     }
 
     /// Backfill expands multi-part offscreen placeholders across multiple waves without stalling.

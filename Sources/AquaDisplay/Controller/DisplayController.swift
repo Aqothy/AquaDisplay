@@ -491,11 +491,13 @@ public final class DisplayController {
         let ids = newItems.map(\.id)
         let oldIndices = itemIndex.indices(of: ids)
         var matchedPrefix = 0
+        var hasChangedContent = false
         let versions = newItems.indices.map { n in
             guard let i = oldIndices[n] else { return 0 }
             if i == matchedPrefix { matchedPrefix += 1 }
             if items[i].isContentEqual(to: newItems[n]) { return itemVersions[i] }
-            measuredItemSizes.removeValue(forKey: ids[n])
+            hasChangedContent = true
+            forgetSizes(of: items[i])
             return itemVersions[i] + 1
         }
         beginSelectionEdit { _ in
@@ -549,7 +551,9 @@ public final class DisplayController {
         let oldCount = oldItems.count
         releaseOffMain(consume dropped, consume oldItems)
         if selection != nil, !hasValidSelection { setSelection(nil) }
-        if !isAwaitingInitialAlignment, matchedPrefix < oldCount || newItems.count != oldCount {
+        if !isAwaitingInitialAlignment,
+            hasChangedContent || matchedPrefix < oldCount || newItems.count != oldCount
+        {
             backfill = .needsRebuild
             syncBackfillPause()
         }
@@ -598,11 +602,8 @@ public final class DisplayController {
         _ range: Range<Int>, with replacement: [any DisplayItem],
         sizes: [String: CGSize] = [:], prepared: [String: any DisplayPreparedItem] = [:]
     ) {
-        let previousExpandables = expandableCount
         splice(range, with: replacement, sizes: sizes, prepared: prepared)
-        if expandableCount > previousExpandables || (!replacement.isEmpty && backfill == .idle) {
-            backfill = .needsRebuild
-        }
+        if replacement.contains(where: { prepared[$0.id] == nil }) { markBackfillNeeded() }
         noteActivity()
         requestWork()
     }
@@ -632,7 +633,7 @@ public final class DisplayController {
             let version: Int
             if let previous {
                 version = sameContent ? previous.version : previous.version + 1
-                if !sameContent { measuredItemSizes.removeValue(forKey: id) }
+                if !sameContent { forgetSizes(of: previous.item) }
             } else {
                 version = 0
             }
@@ -686,10 +687,10 @@ public final class DisplayController {
     /// layout index.
     ///
     /// Entries whose `index` is out of bounds or whose `item.id` does not match `items[index].id`
-    /// are ignored. Changed items given neither a size nor a prepared item are scheduled for
-    /// preparation. When `prepared` holds an item's prepared output for the current width and theme,
-    /// the controller stamps its post-update ``LayoutKey``, caches it, and avoids falling back to
-    /// un-prepared text builders during selection edits.
+    /// are ignored. Changed items given neither a finite size nor a prepared item, and changed
+    /// placeholders, are scheduled for preparation. When `prepared` holds an item's prepared output
+    /// for the current width and theme, the controller stamps its post-update ``LayoutKey``, caches
+    /// it, and avoids falling back to un-prepared text builders during selection edits.
     public func updateItems(
         _ updates: [(index: Int, item: any DisplayItem)], sizes: [String: CGSize] = [:],
         prepared: [String: any DisplayPreparedItem] = [:]
@@ -716,8 +717,10 @@ public final class DisplayController {
                 let preparedContent = prepared[item.id]
                 if changed {
                     itemVersions[index] &+= 1
-                    if resolvedSizes[item.id] == nil && preparedContent == nil {
-                        measuredItemSizes.removeValue(forKey: item.id)
+                    forgetSizes(of: items[index])
+                    // A placeholder still needs expanding whatever its size.
+                    let hasSize = sizes[item.id]?.height.isFinite == true
+                    if preparedContent == nil, !hasSize || item is any ExpandableDisplayItem {
                         needsPreparation = true
                     }
                     discardedItems.append(items[index])
@@ -749,8 +752,20 @@ public final class DisplayController {
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume discardedItems)
         if !prepared.isEmpty { trimPreparedItems() }
+        if needsPreparation {
+            markBackfillNeeded()
+            requestWork()
+        }
         noteActivity()
-        if needsPreparation { requestWork() }
+    }
+
+    /// A wave walks outward from the viewport once, so items changed after it passed need another.
+    private func markBackfillNeeded() {
+        switch backfill {
+        case .idle: backfill = .needsRebuild
+        case .running(hasMore: false): backfill = .running(hasMore: true)
+        case .running(hasMore: true), .needsRebuild: break
+        }
     }
 
     func isItemSelectable(_ item: any DisplayItem) -> Bool {
@@ -901,10 +916,17 @@ public final class DisplayController {
     /// background backfill runs.
     ///
     /// Applied automatically whenever the active ``itemWidth`` and ``DisplayAppearance/themeVersion``
-    /// match `sizes`.
+    /// match `sizes`. A remembered size stops applying once its item's content changes.
     public func seedMeasuredSizes(_ sizes: DisplayMeasuredSizes) {
         rememberedSizes = sizes
         applyRememberedSizesIfMatching()
+    }
+
+    /// Sizes describe the content they were measured with, as does a group's total.
+    private func forgetSizes(of item: any DisplayItem) {
+        measuredItemSizes.removeValue(forKey: item.id)
+        rememberedSizes?.itemSizes.removeValue(forKey: item.id)
+        rememberedSizes?.groupSizes.removeValue(forKey: item.groupID)
     }
 
     func rememberedSize(for item: any DisplayItem, itemWidth: CGFloat? = nil) -> CGSize? {
