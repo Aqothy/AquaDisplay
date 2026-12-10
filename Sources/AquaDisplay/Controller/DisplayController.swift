@@ -36,8 +36,9 @@ public final class DisplayController {
     }
 
     final class LayoutInbox: Sendable {
+        typealias Item = (result: LayoutQueue.Result, isBackfill: Bool)
         struct State {
-            var items: [(result: LayoutQueue.Result, isBackfill: Bool)] = []
+            var items: [Item] = []
             var isDrainScheduled = false
         }
         let state = Mutex<State>(State())
@@ -136,8 +137,8 @@ public final class DisplayController {
     /// active frame, tick 1 passes the intervening 8.3 ms frame, tick 2 confirms no 60 Hz update
     /// arrived on the following frame).
     static let quietFramesToResume = 3
-    /// Maximum backfill jobs submitted to ``LayoutQueue`` per wave, keeping main-thread scheduling
-    /// O(batch) and avoiding pinning old-width prepared entries across thousands of queued jobs.
+    /// Maximum backfill jobs submitted to ``LayoutQueue`` per wave, so queued jobs don't pin
+    /// prepared entries for an old width across thousands of items.
     static let backfillBatchSize = 64
     @ObservationIgnored var activity: Activity = .idle
     @ObservationIgnored var backfill: BackfillState = .idle
@@ -331,7 +332,7 @@ public final class DisplayController {
         adjusting { host.setDocumentHeight(layout.totalHeight) }
         if let viewport = host.viewport { viewportBecameAvailable(viewport) }
         alignInitialIfPossible()
-        queue.setBackfillPaused(shouldPauseBackfill)
+        setBackfillPaused(shouldPauseBackfill)
         if !isAwaitingInitialAlignment { scheduleBackfill() }
         host.setNeedsItemPlacement()
         updateFrameUpdates()
@@ -366,7 +367,7 @@ public final class DisplayController {
         activity = .idle
         backfill = .idle
         hasPendingInboxDrain = false
-        queue.setBackfillPaused(false)
+        setBackfillPaused(false)
         urgentGeneration &+= 1
         backfillGeneration &+= 1
         let (uGen, bGen) = (urgentGeneration, backfillGeneration)

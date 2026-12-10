@@ -73,6 +73,10 @@ actor LayoutQueue {
         backfillIdleBox.withLock { $0 = false }
     }
 
+    nonisolated var isBackfillPaused: Bool {
+        backfillPausedBox.withLock { $0 }
+    }
+
     nonisolated var isBackfillIdle: Bool {
         backfillIdleBox.withLock { $0 }
     }
@@ -130,46 +134,40 @@ actor LayoutQueue {
     }
 
     private func pump() {
-        while running.count < concurrency, let (job, isBackfill, backfillGen) = takeNext() {
+        while running.count < concurrency, let (job, isBackfill) = takeNext() {
             running[job.id] = Self.workKey(for: job.work)
             if isBackfill { runningBackfillCount += 1 }
             let taskPriority: TaskPriority = isBackfill ? .utility : .userInitiated
             Task.detached(priority: taskPriority) { [weak self] in
                 let result = Self.perform(job.work)
-                await self?.finish(job, isBackfill: isBackfill, backfillGeneration: backfillGen, result)
+                await self?.finish(job.id, isBackfill: isBackfill, result)
             }
         }
     }
 
-    private func takeNext() -> (Job, Bool, Int)? {
+    private func takeNext() -> (Job, Bool)? {
         if let job = urgent.values.lazy.filter({ self.running[$0.id] == nil }).min(by: {
             $0.priority < $1.priority
         }) {
             urgent[job.id] = nil
-            return (job, false, 0)
+            return (job, false)
         }
         // Backfill runs at most 1 .utility job and yields whenever paused or urgent work is active.
         // Because `running` is empty and the urgent check above returned nil, both `urgent` and
         // `running` are guaranteed empty here.
         guard !backfillPausedBox.withLock({ $0 }), running.isEmpty else { return nil }
-        return backfillStack.popLast().map { ($0, true, latestBackfillGeneration) }
+        return backfillStack.popLast().map { ($0, true) }
     }
 
-    private func finish(_ job: Job, isBackfill: Bool, backfillGeneration: Int, _ result: Result) {
-        running[job.id] = nil
+    /// Backfill finishing after a pause began is delivered too: the controller holds it until work
+    /// resumes, so it isn't redone.
+    private func finish(_ id: String, isBackfill: Bool, _ result: Result) {
+        running[id] = nil
         if isBackfill { runningBackfillCount = max(0, runningBackfillCount - 1) }
-        let shouldDeliver: Bool
-        if isBackfill, backfillPausedBox.withLock({ $0 }) {
-            if backfillGeneration == latestBackfillGeneration {
-                backfillStack.append(job)
-            }
-            shouldDeliver = false
-        } else {
-            shouldDeliver = true
-        }
         pump()
+        // Before delivering: draining the last result of a wave reads it to start the next one.
         updateBackfillIdle()
-        if shouldDeliver { deliver(result, isBackfill) }
+        deliver(result, isBackfill)
     }
 
     private nonisolated static func perform(_ work: Work) -> Result {

@@ -1,5 +1,4 @@
 import CoreGraphics
-import Dispatch
 import Foundation
 import IOSurface
 import ObjectiveC
@@ -14,44 +13,6 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
-private struct GatedItem: DisplayItem {
-    final class Gate: @unchecked Sendable {
-        let started = Mutex<Bool>(false)
-        let release = DispatchSemaphore(value: 0)
-    }
-
-    final class Counter: Sendable {
-        let value = Mutex<Int>(0)
-    }
-
-    let id: String
-    let gate: Gate?
-    let runs: Counter
-
-    func isContentEqual(to other: any DisplayItem) -> Bool {
-        (other as? GatedItem)?.id == id
-    }
-
-    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
-        CGSize(width: constraint.width, height: 40)
-    }
-
-    func prepare(
-        for constraint: DisplaySizeConstraint, context: DisplayContext,
-        previous: DisplayPreviousPrepared?
-    ) -> any DisplayPreparedItem {
-        let count = runs.value.withLock {
-            $0 += 1
-            return $0
-        }
-        if count == 1, let gate {
-            gate.started.withLock { $0 = true }
-            gate.release.wait()
-        }
-        return EmptyPreparedItem(width: constraint.width, height: 40)
-    }
-}
-
 @MainActor
 struct LayoutQueueAndRenderTests {
 
@@ -63,9 +24,8 @@ struct LayoutQueueAndRenderTests {
                 delivered.withLock { $0.append(entry.key) }
             }
         }
-        let gate = GatedItem.Gate()
-        let runs = GatedItem.Counter()
-        let item = GatedItem(id: "r1", gate: gate, runs: runs)
+        let gate = Gate()
+        let item = GatedItem(id: "r1", gate: gate)
         let key1 = LayoutKey(contentVersion: 0, width: 400, themeVersion: context.themeVersion)
         let key2 = LayoutKey(contentVersion: 0, width: 320, themeVersion: context.themeVersion)
         let job1 = LayoutQueue.Job(
@@ -76,19 +36,19 @@ struct LayoutQueueAndRenderTests {
             priority: 0)
 
         await queue.submit(urgent: [job1], generation: 1, replacingUrgent: true)
-        for _ in 0..<100 where !gate.started.withLock({ $0 }) {
+        for _ in 0..<100 where gate.runs == 0 {
             try await Task.sleep(for: .milliseconds(2))
         }
         await queue.submit(urgent: [job1], generation: 1, replacingUrgent: false)
         await queue.submit(urgent: [job2], generation: 2, replacingUrgent: false)
-        gate.release.signal()
+        gate.open()
 
         for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
             try await Task.sleep(for: .milliseconds(10))
         }
         let keys = delivered.withLock { $0 }
         #expect(keys == [key1, key2])
-        #expect(runs.value.withLock { $0 } == 2)
+        #expect(gate.runs == 2)
     }
 
     @Test func pausedBackfillWaitsUntilResumedWhileUrgentRuns() async throws {

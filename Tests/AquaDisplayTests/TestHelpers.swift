@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AquaDisplay
@@ -221,6 +222,47 @@ struct TestTextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
             guard let old = previous as? Prepared, old.origin == origin else { return 0 }
             return origin.y + TextDiff.unchangedHeight(old.layout, layout)
         }
+    }
+}
+
+/// Holds ``GatedItem`` preparation until the test opens it, counting the runs.
+final class Gate: Sendable {
+    private let state: Mutex<(isOpen: Bool, runs: Int)>
+
+    init(isOpen: Bool = false) {
+        state = Mutex((isOpen, 0))
+    }
+
+    var runs: Int { state.withLock { $0.runs } }
+    func open() { state.withLock { $0.isOpen = true } }
+
+    func pass() {
+        state.withLock { $0.runs += 1 }
+        while !state.withLock({ $0.isOpen }) { Thread.sleep(forTimeInterval: 0.001) }
+    }
+}
+
+/// A fixed-height item whose preparation waits at its gate, so a test can act while it runs.
+struct GatedItem: DisplayItem {
+    let id: String
+    var height: CGFloat = 40
+    var gate = Gate(isOpen: true)
+
+    func isContentEqual(to other: any DisplayItem) -> Bool {
+        guard let other = other as? GatedItem else { return false }
+        return other.id == id && other.height == height && other.gate === gate
+    }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: height)
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        gate.pass()
+        return EmptyPreparedItem(width: constraint.width, height: height)
     }
 }
 

@@ -610,6 +610,145 @@ struct DisplayControllerTests {
         #expect(!controller.shouldPauseBackfill)
     }
 
+    private func frameTickingController(rows: Int) async throws -> (
+        DisplayController, FakeDisplayHost
+    ) {
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
+        host.deliversFrameTicks = true
+        controller.setItems((0..<rows).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(host.isContentVisible)
+        return (controller, host)
+    }
+
+    /// Ticks like a display link: only while the controller asks for frames.
+    private func runFrames(
+        _ controller: DisplayController, _ host: FakeDisplayHost, until done: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !done(), ContinuousClock.now < deadline {
+            if host.needsFrameUpdates { controller.frameDidTick() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Waits without ticking, as while the view keeps changing.
+    private func waitWithoutFrames(until done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !done(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func placeholders(_ count: Int) -> [any DisplayItem] {
+        (0..<count).map { i in
+            LazyPlaceholderItem(
+                id: "p\(i)", groupID: "g\(i)", sourceText: "src",
+                expandedParts: [String(repeating: "word ", count: 30)], estimated: 400)
+        }
+    }
+
+    /// A streamed reply pauses offscreen work every chunk; a job finishing after a pause keeps its
+    /// result rather than running again.
+    @Test func offscreenWorkFinishingDuringAPauseIsKept() async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        let gate = Gate()
+        // The spacer puts "slow" below the urgent work window, so only backfill prepares it.
+        controller.replaceItems(
+            5..<5,
+            with: [
+                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "slow", height: 50, gate: gate),
+            ])
+        try await runFrames(controller, host) { gate.runs == 1 }
+        #expect(gate.runs == 1)
+
+        controller.scrollableRegionDidScroll(itemID: "r0", scrollX: 10)
+        #expect(controller.shouldPauseBackfill)
+        let placements = host.placementRequests
+        gate.open()
+        try await waitWithoutFrames { !controller.deferredBackfillResults.isEmpty }
+        #expect(controller.deferredBackfillResults.count == 1)
+        #expect(host.placementRequests == placements)
+
+        try await runFrames(controller, host) { controller.measuredItemSizes["slow"] != nil }
+        #expect(controller.measuredItemSizes["slow"] != nil)
+        #expect(gate.runs == 1)
+    }
+
+    // An iOS touch that never drags reads as live scrolling (`isTracking`) but ends with no
+    // callback, and custom hosts may not report a gesture's end. Work it held resumes next frame.
+
+    @Test func aTapThatClearsTheSelectionDoesNotStrandOffscreenWork() async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "r0", offset: 0),
+                focus: TextPosition(itemID: "r1", offset: 2))
+        )
+        controller.replaceItems(
+            5..<5, with: [GatedItem(id: "spacer", height: 4000)] + placeholders(10))
+        try await runFrames(controller, host) { !host.needsFrameUpdates }
+        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 10)
+
+        host.isLiveScrolling = true
+        controller.setSelection(nil)
+        host.isLiveScrolling = false
+        try await runFrames(controller, host) {
+            !controller.items.contains { $0 is LazyPlaceholderItem }
+        }
+        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
+    }
+
+    @Test func aThemeChangeDuringATouchDoesNotStrandOffscreenWork() async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        let far = Gate(isOpen: true)
+        controller.replaceItems(
+            5..<5,
+            with: [
+                GatedItem(id: "spacer", height: 4000), GatedItem(id: "far", height: 50, gate: far),
+            ])
+        try await runFrames(controller, host) { far.runs == 1 && !host.needsFrameUpdates }
+        #expect(far.runs == 1)
+
+        host.isLiveScrolling = true
+        controller.setTheme(nil, version: controller.appearance.themeVersion + 1)
+        host.isLiveScrolling = false
+        try await runFrames(controller, host) { controller.measuredItemSizes["far"] != nil }
+        #expect(controller.measuredItemSizes["far"] != nil)
+        #expect(far.runs == 2)
+    }
+
+    @Test func workFinishingDuringATouchDoesNotStrandOffscreenWork() async throws {
+        let (controller, host) = try await frameTickingController(rows: 5)
+        let gate = Gate()
+        controller.replaceItems(
+            5..<5,
+            with: [
+                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "slow", height: 50, gate: gate),
+                GatedItem(id: "next", height: 50),
+            ])
+        try await runFrames(controller, host) { gate.runs == 1 }
+        #expect(gate.runs == 1)
+
+        host.isLiveScrolling = true
+        gate.open()
+        try await waitWithoutFrames { !controller.deferredBackfillResults.isEmpty }
+        host.isLiveScrolling = false
+        try await runFrames(controller, host) {
+            controller.measuredItemSizes["slow"] != nil
+                && controller.measuredItemSizes["next"] != nil
+        }
+        #expect(controller.measuredItemSizes["slow"] != nil)
+        #expect(controller.measuredItemSizes["next"] != nil)
+    }
+
     /// Backfill expands multi-part offscreen placeholders across multiple waves without stalling.
     @Test func batchedBackfillExpandsBeyondSingleWave() async throws {
         let controller = DisplayController(

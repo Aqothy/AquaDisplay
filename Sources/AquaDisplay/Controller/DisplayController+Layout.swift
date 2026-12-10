@@ -286,7 +286,7 @@ extension DisplayController {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         if widthChanged { backfill = .needsRebuild }
         guard host?.deliversFrameTicks == true else {
-            queue.setBackfillPaused(shouldPauseBackfill)
+            setBackfillPaused(shouldPauseBackfill)
             if backfill == .needsRebuild, !shouldPauseBackfill { scheduleBackfill() }
             return
         }
@@ -294,7 +294,7 @@ extension DisplayController {
         activity = .active(
             quietFramesRemaining: Self.quietFramesToResume,
             widthChanged: widthChanged || activity.widthChanged)
-        queue.setBackfillPaused(true)
+        setBackfillPaused(true)
         if wasIdle { updateFrameUpdates() }
     }
 
@@ -305,6 +305,10 @@ extension DisplayController {
         switch activity {
         case .idle:
             updateFrameUpdates()
+            // Resumes work held by a gesture whose end the host didn't report.
+            if queue.isBackfillPaused || !deferredBackfillResults.isEmpty, !shouldPauseBackfill {
+                syncBackfillPause()
+            }
         case .active(let remaining, let widthChanged) where remaining > 1:
             activity = .active(quietFramesRemaining: remaining - 1, widthChanged: widthChanged)
         case .active(_, let widthChanged):
@@ -327,7 +331,9 @@ extension DisplayController {
         host?.setNeedsItemPlacement()
     }
 
-    func liveScrollDidEnd() {
+    /// Runs the offscreen work a live scroll held back. Hosts without frame ticks call this when
+    /// ``DisplayViewportHost/isLiveScrolling`` turns false.
+    public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
         if !isLiveResizing, !activity.widthChanged { activity = .idle }
         updateFrameUpdates()
@@ -343,10 +349,20 @@ extension DisplayController {
         hasValidSelection || isLiveResizing || isLiveScrolling || activity != .idle
     }
 
+    /// A gesture can end without telling the controller: a touch that never drags sets
+    /// `UIScrollView.isTracking` but never reaches `scrollViewDidEndDragging`
+    /// (https://developer.apple.com/documentation/uikit/uiscrollview/istracking). So while a
+    /// gesture holds the pause, frames keep coming until ``advanceActivityQuiescence()`` sees it
+    /// end.
+    func setBackfillPaused(_ paused: Bool) {
+        queue.setBackfillPaused(paused)
+        if paused, isLiveResizing || isLiveScrolling { updateFrameUpdates() }
+    }
+
     func syncBackfillPause() {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         let paused = shouldPauseBackfill
-        queue.setBackfillPaused(paused)
+        setBackfillPaused(paused)
         guard !paused else { return }
         if !deferredBackfillResults.isEmpty, !hasPendingInboxDrain { drainInbox() }
         switch backfill {
@@ -393,7 +409,7 @@ extension DisplayController {
         else { return }
         if isResizing {
             backfill = .needsRebuild
-            queue.setBackfillPaused(true)
+            setBackfillPaused(true)
             backfillGeneration &+= 1
             let gen = backfillGeneration
             Task { await queue.setBackfill([], generation: gen) }
@@ -408,8 +424,9 @@ extension DisplayController {
         let center = layout.anchorIndex(atViewportTop: top, height: screen) ?? 0
         let limit = Self.backfillBatchSize
         // Replaces the queued jobs even when there are none, so jobs for an old width or theme stop.
-        // Walks outward from the viewport and caps each wave to `backfillBatchSize` jobs so
-        // main-thread scheduling stays O(batch) and does not pin old prepared entries in bulk.
+        // Walks outward from the viewport, stopping at `backfillBatchSize` jobs. Each wave restarts
+        // at the viewport, so a late one walks past finished items: O(n), about 1.5 ms at 10,000
+        // items, and only while the view is still.
         var jobs: [LayoutQueue.Job] = []
         jobs.reserveCapacity(min(count, limit))
         var hitLimit = false
@@ -462,7 +479,7 @@ extension DisplayController {
             }
         }
         backfill = jobs.isEmpty ? .idle : .running(hasMore: hitLimit)
-        queue.setBackfillPaused(shouldPauseBackfill)
+        setBackfillPaused(shouldPauseBackfill)
         if !jobs.isEmpty { queue.markBackfillPending() }
         backfillGeneration &+= 1
         let gen = backfillGeneration
@@ -485,7 +502,12 @@ extension DisplayController {
             priority: priority)
     }
 
-    func drainInbox() { updating { drainResults() } }
+    /// Results held back while paused skip ``updating(_:)``, which would make the host place items.
+    func drainInbox() {
+        let (results, hasMore) = takeResults()
+        guard !results.isEmpty else { return }
+        updating { apply(results, hasMore: hasMore) }
+    }
 
     private struct ExpandedBatchItem {
         let source: any ExpandableDisplayItem
@@ -495,7 +517,7 @@ extension DisplayController {
         let isBackfill: Bool
     }
 
-    private func drainResults() {
+    private func takeResults() -> (results: [LayoutInbox.Item], hasMore: Bool) {
         let hadPendingDrain = hasPendingInboxDrain
         hasPendingInboxDrain = false
         let maxExpandedItems = isAwaitingInitialAlignment ? Int.max : Self.maxExpandedItemsPerFrame
@@ -505,7 +527,7 @@ extension DisplayController {
         var newlyDeferred: [LayoutQueue.Result] = []
 
         let (results, hasMore) = layoutInbox.state.withLock {
-            s -> ([(result: LayoutQueue.Result, isBackfill: Bool)], Bool) in
+            s -> ([LayoutInbox.Item], Bool) in
             s.items.insert(contentsOf: resumed, at: 0)
             if deferBackfill {
                 newlyDeferred = s.items.filter(\.isBackfill).map(\.result)
@@ -527,6 +549,9 @@ extension DisplayController {
             return (batch, s.isDrainScheduled)
         }
         deferredBackfillResults.append(contentsOf: newlyDeferred)
+        // For a gesture the host didn't report, pausing stops jobs whose results would wait too,
+        // and keeps frames coming to resume when it ends.
+        if !newlyDeferred.isEmpty, isLiveResizing || isLiveScrolling { setBackfillPaused(true) }
         if hasMore {
             if !isAwaitingInitialAlignment, host?.deliversFrameTicks == true {
                 hasPendingInboxDrain = true
@@ -535,8 +560,10 @@ extension DisplayController {
             }
         }
         if hasPendingInboxDrain != hadPendingDrain { updateFrameUpdates() }
-        guard !results.isEmpty else { return }
+        return (results, hasMore)
+    }
 
+    private func apply(_ results: [LayoutInbox.Item], hasMore: Bool) {
         var newlyExpanded: [ExpandedBatchItem] = []
         var sizes: [String: CGSize] = [:]
         var heightDeltaSum: CGFloat = 0
@@ -682,7 +709,7 @@ extension DisplayController {
         notifyEdgeProximityIfNeeded()
         if isResizing {
             backfill = .needsRebuild
-            queue.setBackfillPaused(true)
+            setBackfillPaused(true)
             updateFrameUpdates()
         } else {
             scheduleBackfill()

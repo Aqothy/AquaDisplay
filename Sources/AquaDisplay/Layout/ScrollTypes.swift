@@ -61,7 +61,9 @@ public protocol DisplayViewportHost: AnyObject {
     /// calls ``DisplayController/liveResizeDidEnd()``.
     var inLiveResize: Bool { get }
     /// Whether the user is in an active OS scroll gesture or momentum deceleration, such as
-    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`.
+    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. Offscreen work
+    /// waits until the first display frame after this turns false; hosts that don't deliver frame
+    /// ticks call ``DisplayController/liveScrollDidEnd()`` instead.
     var isLiveScrolling: Bool { get }
     /// Whether the host calls ``DisplayController/frameDidTick()`` on each display frame while
     /// ``setNeedsFrameUpdates(_:)`` is `true`. Hosts that deliver display ticks let offscreen work
