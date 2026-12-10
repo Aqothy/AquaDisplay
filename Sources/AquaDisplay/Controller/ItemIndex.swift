@@ -90,7 +90,8 @@ struct ItemIndex: ~Copyable, Sendable {
         rebuildIndex()
     }
 
-    mutating func replace(_ range: Range<Int>, ids newIDs: [String], groups newGroups: [String], spans newSpans: [Int]) {
+    mutating func replace(_ range: Range<Int>, ids newIDs: [String], groups newGroups: [String], spans newSpans: [Int])
+    {
         let start = range.lowerBound
         let isTail = range.upperBound == ids.count
         let delta = newIDs.count - range.count

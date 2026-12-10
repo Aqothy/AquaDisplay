@@ -240,8 +240,7 @@ final class FontWidthTable: @unchecked Sendable {
             for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
                 let gc = CTRunGetGlyphCount(run)
                 guard gc > 0 else { continue }
-                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run)
-                {
+                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run) {
                     for m in 0..<gc { unitAdv[idxPtr[m]] += Double(advPtr[m].width) }
                 } else {
                     var ra = [CGSize](repeating: .zero, count: gc)

@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 import Testing
 
+@testable import AquaDisplay
+
 #if os(macOS)
     import AppKit
 #endif
-
-@testable import AquaDisplay
 
 struct WaterfallLayoutTests {
     @Test func adaptiveAndFixedColumnMetricsComputeExactWidths() {

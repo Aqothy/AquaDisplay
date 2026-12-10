@@ -285,8 +285,7 @@ struct LineFitter {
         for hard in hardLines {
             let (start, hardEnd) = (Int(hard.start), Int(hard.end))
             bidiIsRTL = hard.bidiIsRTL
-            if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth)
-            {
+            if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth) {
                 emit(
                     start, hardEnd, visibleWidth: Double(hard.visibleWidth), metrics: hard.metrics,
                     isHardBreak: hard.isHardBreak)

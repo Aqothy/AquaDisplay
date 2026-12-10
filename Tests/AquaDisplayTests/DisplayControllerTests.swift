@@ -51,9 +51,10 @@ struct DisplayControllerTests {
             }
         }
         func sizes(_ items: [TestTextItem]) -> [String: CGSize] {
-            Dictionary(uniqueKeysWithValues: items.map {
-                ($0.id, CGSize(width: 400, height: CGFloat(rng.int(in: 1..<400))))
-            })
+            Dictionary(
+                uniqueKeysWithValues: items.map {
+                    ($0.id, CGSize(width: 400, height: CGFloat(rng.int(in: 1..<400))))
+                })
         }
         let initial = makeItems(60)
         controller.setItems(initial, measuredSizes: sizes(initial))
@@ -414,7 +415,9 @@ struct DisplayControllerTests {
         #expect(controller.isFollowing)
     }
 
-    private func waterfall(_ heights: [CGFloat]) -> (DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]) {
+    private func waterfall(_ heights: [CGFloat]) -> (
+        DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]
+    ) {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: WaterfallLayout(
@@ -471,7 +474,9 @@ struct DisplayControllerTests {
         // Streaming splits the item 100 pt into which the viewport starts, at the same total height.
         controller.replaceItems(
             0..<1,
-            with: [TestTextItem(id: "a", text: "Alpha", groupID: "m"), TestTextItem(id: "b", text: "Beta", groupID: "m")],
+            with: [
+                TestTextItem(id: "a", text: "Alpha", groupID: "m"), TestTextItem(id: "b", text: "Beta", groupID: "m"),
+            ],
             sizes: ["a": CGSize(width: 500, height: 60), "b": CGSize(width: 500, height: 140)])
         #expect(host.viewportTop == 100)
     }
@@ -1012,7 +1017,9 @@ struct DisplayControllerTests {
         let firstItem = TrackedItem(id: "r0", text: "hello world", fallbackCalls: fallbackCalls)
         controller.replaceItems(
             0..<0, with: [firstItem],
-            prepared: ["r0": TrackedItem.Prepared(text: "hello world", width: 400, probe: DeinitProbe(firstDroppedOnMain))])
+            prepared: [
+                "r0": TrackedItem.Prepared(text: "hello world", width: 400, probe: DeinitProbe(firstDroppedOnMain))
+            ])
         #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
 
         // Select inside r0, then update with `prepared:`: must stamp post-update version,
@@ -1041,7 +1048,8 @@ struct DisplayControllerTests {
     @Test func repeatedDetachAndAttachBeforeTheFirstRevealKeepsBackfillRunning() async throws {
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
-        let placeholders: [any DisplayItem] = (0..<5).map { TestTextItem(id: "v\($0)", text: "v\($0)") }
+        let placeholders: [any DisplayItem] =
+            (0..<5).map { TestTextItem(id: "v\($0)", text: "v\($0)") }
             + (0..<12).map { i in
                 LazyPlaceholderItem(
                     id: "p\(i)", groupID: "g\(i)", sourceText: "src",

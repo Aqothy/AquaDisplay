@@ -172,8 +172,7 @@ extension DisplayController {
                 guard let to = i == last ? ends.end.offset : selectableLength(ofItemAt: i),
                     from < to
                 else { continue }
-            } else if !itemIndex.hasSelectableText(at: i), (selectableLength(ofItemAt: i) ?? 0) <= 0
-            {
+            } else if !itemIndex.hasSelectableText(at: i), (selectableLength(ofItemAt: i) ?? 0) <= 0 {
                 continue
             }
             let item = items[i]
@@ -240,7 +239,9 @@ extension DisplayController {
             let results = concurrentMap(placeholders) { transform($0.index, $0.item) }
             for (placeholder, result) in zip(placeholders, results) { byIndex[placeholder.index] = result }
         } else {
-            for placeholder in placeholders { byIndex[placeholder.index] = transform(placeholder.index, placeholder.item) }
+            for placeholder in placeholders {
+                byIndex[placeholder.index] = transform(placeholder.index, placeholder.item)
+            }
         }
         return byIndex
     }
@@ -396,8 +397,7 @@ extension DisplayController {
 
     /// Position at the end of the last selectable item in the layout, or `nil` if none exist.
     var lastTextPosition: TextPosition? {
-        for i in stride(from: items.count - 1, through: 0, by: -1) where itemIndex.isSelectable(at: i)
-        {
+        for i in stride(from: items.count - 1, through: 0, by: -1) where itemIndex.isSelectable(at: i) {
             if let len = selectableLength(ofItemAt: i) {
                 return TextPosition(itemID: itemIndex.ids[i], offset: len)
             }

@@ -3,13 +3,13 @@ import CoreText
 import Foundation
 import Testing
 
+@testable import AquaText
+
 #if canImport(AppKit)
     import AppKit
 #elseif canImport(UIKit)
     import UIKit
 #endif
-
-@testable import AquaText
 
 @MainActor
 struct TextFormattingAndBridgeTests {

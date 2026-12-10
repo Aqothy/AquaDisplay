@@ -503,7 +503,8 @@ extension DisplayController {
     private func pendingLength(at index: Int, _ splice: PendingSplice) -> Int? {
         let range = splice.range
         guard (range.lowerBound..<(range.lowerBound + splice.items.count)).contains(index) else {
-            return selectableLength(ofItemAt: index < range.lowerBound ? index : index - splice.items.count + range.count)
+            return selectableLength(
+                ofItemAt: index < range.lowerBound ? index : index - splice.items.count + range.count)
         }
         let item = splice.items[index - range.lowerBound]
         guard let selectable = item as? any SelectableDisplayItem, selectable.isSelectable else { return nil }
@@ -574,7 +575,8 @@ extension DisplayController {
     func isSelectable(new index: Int) -> Bool {
         let k = index - splice.range.lowerBound
         guard splice.items.indices.contains(k) else {
-            return controller.itemIndex.isSelectable(at: k < 0 ? index : index - splice.items.count + splice.range.count)
+            return controller.itemIndex.isSelectable(
+                at: k < 0 ? index : index - splice.items.count + splice.range.count)
         }
         return controller.isItemSelectable(splice.items[k])
     }

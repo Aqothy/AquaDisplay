@@ -171,8 +171,7 @@ extension SelectablePreparedItem {
 
     /// Returns the caret rectangle in item coordinates for `utf16Offset`, or `nil` if out of range.
     public func caretRect(for utf16Offset: Int) -> CGRect? {
-        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end
-        {
+        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
             let local = utf16Offset - segment.start
             if let rect = segment.layout.caretRect(for: local) {
                 return rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
@@ -183,8 +182,7 @@ extension SelectablePreparedItem {
 
     /// Returns whether the line containing `utf16Offset` has a right-to-left base writing direction.
     public func isRightToLeft(at utf16Offset: Int) -> Bool {
-        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end
-        {
+        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
             if let isRTL = segment.layout.isRightToLeft(at: utf16Offset - segment.start) {
                 return isRTL
             }

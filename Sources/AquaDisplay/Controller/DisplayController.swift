@@ -82,8 +82,7 @@ public final class DisplayController {
     /// Pending scroll position applied when initial alignment completes, set via ``restoreSavedPlace(_:)``.
     @ObservationIgnored private(set) var pendingRestorePlace: DisplaySavedPlace?
     /// Active animated end-jump state, or `nil` when no animated jump is in flight.
-    @ObservationIgnored private(set) var endJump:
-        (start: ContinuousClock.Instant, distance: CGFloat)?
+    @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
     @ObservationIgnored private var revealTimeoutTask: Task<Void, Never>?
@@ -94,8 +93,7 @@ public final class DisplayController {
     /// Optional hook invoked whenever the platform host resolves system Light/Dark colors, letting
     /// you attach custom `TextColorToken` mappings or a custom theme via
     /// ``DisplayAppearance/with(colors:theme:themeVersion:)``.
-    @ObservationIgnored public var appearanceProvider:
-        (@MainActor (_ base: DisplayAppearance) -> DisplayAppearance)?
+    @ObservationIgnored public var appearanceProvider: (@MainActor (_ base: DisplayAppearance) -> DisplayAppearance)?
     /// Optional callback invoked when system typography environment traits change (such as Dynamic
     /// Type or Bold Text on iOS).
     ///
@@ -511,7 +509,9 @@ public final class DisplayController {
             // Only the items between the unchanged prefix and suffix are touched.
             let (oldCount, newCount) = (items.count, newItems.count)
             var prefix = 0
-            while prefix < min(oldCount, newCount), oldIndices[prefix] == prefix, versions[prefix] == itemVersions[prefix] {
+            while prefix < min(oldCount, newCount), oldIndices[prefix] == prefix,
+                versions[prefix] == itemVersions[prefix]
+            {
                 prefix += 1
             }
             var suffix = 0

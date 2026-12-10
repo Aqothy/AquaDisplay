@@ -23,8 +23,7 @@ public struct DisplayMenuAction {
     public let systemImage: String?
     public let action: @MainActor () -> Void
 
-    public init(title: String, systemImage: String? = nil, action: @escaping @MainActor () -> Void)
-    {
+    public init(title: String, systemImage: String? = nil, action: @escaping @MainActor () -> Void) {
         self.title = title
         self.systemImage = systemImage
         self.action = action
@@ -242,8 +241,10 @@ extension SelectableDisplayItem {
     public func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
         let utf16 = text.utf16
         return String(
-            text[utf16.index(utf16.startIndex, offsetBy: range.lowerBound)..<utf16.index(
-                utf16.startIndex, offsetBy: range.upperBound)])
+            text[
+                utf16.index(
+                    utf16.startIndex, offsetBy: range.lowerBound)..<utf16.index(
+                        utf16.startIndex, offsetBy: range.upperBound)])
     }
 }
 

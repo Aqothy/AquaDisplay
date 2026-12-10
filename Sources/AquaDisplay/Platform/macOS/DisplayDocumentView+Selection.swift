@@ -142,8 +142,7 @@
             }
         }
 
-        private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint)
-        {
+        private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint) {
             guard let position = textPosition(at: point) else { return }
             var focus = position
             var fixed = anchor.anchor

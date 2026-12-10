@@ -343,7 +343,8 @@ extension DisplayController {
     /// ``DisplayViewportHost/inLiveResize`` turns false.
     public func liveResizeDidEnd() {
         guard !isLiveResizing else { return }
-        activity = isLiveScrolling
+        activity =
+            isLiveScrolling
             ? .active(quietFramesRemaining: Self.quietFramesToResume, widthChanged: false)
             : .idle
         updateFrameUpdates()
@@ -392,7 +393,7 @@ extension DisplayController {
         case .needsRebuild:
             scheduleBackfill()
         case .running(hasMore: true)
-            where queue.isBackfillIdle && !hasPendingInboxDrain && deferredBackfillResults.isEmpty:
+        where queue.isBackfillIdle && !hasPendingInboxDrain && deferredBackfillResults.isEmpty:
             scheduleBackfill()
         case .running:
             Task { await queue.resumeBackfillIfNeeded() }
@@ -419,7 +420,8 @@ extension DisplayController {
             ? top > lastScheduledTop : isScrollingDown
         lastScheduledTop = top
         let (above, below) =
-            downward ? (Self.urgentScreensBehind, Self.urgentScreensAhead) : (Self.urgentScreensAhead, Self.urgentScreensBehind)
+            downward
+            ? (Self.urgentScreensBehind, Self.urgentScreensAhead) : (Self.urgentScreensAhead, Self.urgentScreensBehind)
         let minY = max(0, top - above * screen)
         let maxY = top + screen + below * screen
         let workRect = CGRect(

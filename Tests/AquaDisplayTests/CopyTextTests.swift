@@ -16,8 +16,10 @@ private struct ParagraphsItem: SelectableDisplayItem, Equatable {
 
     func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
         let utf16 = text.utf16
-        let slice = text[utf16.index(utf16.startIndex, offsetBy: range.lowerBound)..<utf16.index(
-            utf16.startIndex, offsetBy: range.upperBound)]
+        let slice = text[
+            utf16.index(
+                utf16.startIndex, offsetBy: range.lowerBound)..<utf16.index(
+                    utf16.startIndex, offsetBy: range.upperBound)]
         return slice.replacingOccurrences(of: "\n", with: "\n\n")
     }
 

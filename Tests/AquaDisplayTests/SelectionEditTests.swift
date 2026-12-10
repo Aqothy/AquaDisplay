@@ -110,12 +110,16 @@ struct SelectionEditTests {
         // Both halves get new IDs: the endpoints remap to the same text.
         controller.replaceItems(
             0..<1,
-            with: [TestTextItem(id: "a1", text: "One", groupID: "m"), TestTextItem(id: "a2", text: "Two", groupID: "m")])
+            with: [
+                TestTextItem(id: "a1", text: "One", groupID: "m"), TestTextItem(id: "a2", text: "Two", groupID: "m"),
+            ])
         #expect(controller.selection?.anchor == TextPosition(itemID: "a2", offset: 1))
         // The end stays on its text, now in the split-off tail.
         controller.replaceItems(
             2..<3,
-            with: [TestTextItem(id: "b", text: "Three", groupID: "m"), TestTextItem(id: "b2", text: "Four", groupID: "m")])
+            with: [
+                TestTextItem(id: "b", text: "Three", groupID: "m"), TestTextItem(id: "b2", text: "Four", groupID: "m"),
+            ])
         #expect(controller.selection?.focus == TextPosition(itemID: "b2", offset: 4))
         #expect(controller.selectedText() == "wo\nThree\nFour")
         #expect(host.selectedTextWillChangeCount == 0)
@@ -132,11 +136,15 @@ struct SelectionEditTests {
         controller.replaceItems(
             0..<3,
             with: [
-                TestTextItem(id: "m#0", text: "Intro", groupID: "m"), TestTextItem(id: "m#1", text: "List", groupID: "m"),
-                TestTextItem(id: "m#2", text: "Body", groupID: "m"), TestTextItem(id: "m#3", text: "Outro", groupID: "m"),
+                TestTextItem(id: "m#0", text: "Intro", groupID: "m"),
+                TestTextItem(id: "m#1", text: "List", groupID: "m"),
+                TestTextItem(id: "m#2", text: "Body", groupID: "m"),
+                TestTextItem(id: "m#3", text: "Outro", groupID: "m"),
             ])
-        #expect(controller.selection == DisplaySelection(
-            anchor: TextPosition(itemID: "m#3", offset: 1), focus: TextPosition(itemID: "m#3", offset: 4)))
+        #expect(
+            controller.selection
+                == DisplaySelection(
+                    anchor: TextPosition(itemID: "m#3", offset: 1), focus: TextPosition(itemID: "m#3", offset: 4)))
         #expect(controller.selectedText() == "utr")
 
         // Merging blocks back keeps the end on its character too, through setItems as well.
@@ -206,7 +214,8 @@ struct SelectionEditTests {
         ])
         select(controller, ("a", 1), ("n", 4))
         controller.replaceItems(
-            1..<2, with: [TestTextItem(id: "n", text: "Notes", isSelectable: false), TestTextItem(id: "b", text: "Two")])
+            1..<2,
+            with: [TestTextItem(id: "n", text: "Notes", isSelectable: false), TestTextItem(id: "b", text: "Two")])
         #expect(controller.selection?.focus == TextPosition(itemID: "a", offset: 3))
         #expect(controller.selectedText() == "ne")
         #expect(host.selectedTextWillChangeCount == 0)
@@ -219,22 +228,32 @@ struct SelectionEditTests {
         // In an item that stays as it was, a bound stays though text changes on both sides.
         select(controller, ("k", 1), ("k", 3))
         controller.replaceItems(
-            0..<3, with: [TestTextItem(id: "a", text: "Uno"), TestTextItem(id: "k", text: "Keep"), TestTextItem(id: "b", text: "Too")])
+            0..<3,
+            with: [
+                TestTextItem(id: "a", text: "Uno"), TestTextItem(id: "k", text: "Keep"),
+                TestTextItem(id: "b", text: "Too"),
+            ])
         #expect(controller.selectedText() == "ee")
         // A bound in a changed item maps against that change alone: "Too" before it stays, though
         // across the whole splice the text after the first change fits two places.
         select(controller, ("b", 1), ("b", 3))
         controller.replaceItems(
             0..<3,
-            with: [TestTextItem(id: "a", text: "Eins"), TestTextItem(id: "k", text: "Keep"), TestTextItem(id: "b", text: "TooToo")])
-        #expect(controller.selection == DisplaySelection(
-            anchor: TextPosition(itemID: "b", offset: 1), focus: TextPosition(itemID: "b", offset: 3)))
+            with: [
+                TestTextItem(id: "a", text: "Eins"), TestTextItem(id: "k", text: "Keep"),
+                TestTextItem(id: "b", text: "TooToo"),
+            ])
+        #expect(
+            controller.selection
+                == DisplaySelection(
+                    anchor: TextPosition(itemID: "b", offset: 1), focus: TextPosition(itemID: "b", offset: 3)))
         #expect(host.selectedTextWillChangeCount == 0)
     }
 
     @Test func removingTheItemUnderAnEndShrinksTheSelectionToTheTextLeft() {
         let (controller, host) = makeController([
-            TestTextItem(id: "a", text: "One"), TestTextItem(id: "b", text: "Two"), TestTextItem(id: "c", text: "Three"),
+            TestTextItem(id: "a", text: "One"), TestTextItem(id: "b", text: "Two"),
+            TestTextItem(id: "c", text: "Three"),
         ])
         select(controller, ("a", 1), ("c", 2))
         controller.setItems([TestTextItem(id: "a", text: "One"), TestTextItem(id: "b", text: "Two")])
@@ -249,13 +268,15 @@ struct SelectionEditTests {
 
     @Test func aDragAnchorStaysOnItsTextThroughStreaming() {
         let (controller, _) = makeController([
-            TestTextItem(id: "m#0", text: "Alpha\nBeta", groupID: "m"), TestTextItem(id: "m#1", text: "Gamma", groupID: "m"),
+            TestTextItem(id: "m#0", text: "Alpha\nBeta", groupID: "m"),
+            TestTextItem(id: "m#1", text: "Gamma", groupID: "m"),
         ])
         controller.dragAnchor = DisplaySelection(caret: TextPosition(itemID: "m#1", offset: 2))
         controller.replaceItems(
             0..<2,
             with: [
-                TestTextItem(id: "m#0", text: "Alpha", groupID: "m"), TestTextItem(id: "m#1", text: "Beta", groupID: "m"),
+                TestTextItem(id: "m#0", text: "Alpha", groupID: "m"),
+                TestTextItem(id: "m#1", text: "Beta", groupID: "m"),
                 TestTextItem(id: "m#2", text: "Gamma", groupID: "m"),
             ])
         #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "m#2", offset: 2)))
@@ -294,7 +315,9 @@ struct SelectionEditTests {
         controller.setItems([TestTextItem(id: "a", text: "One"), hidden, TestTextItem(id: "c", text: "Three")])
         select(controller, ("a", 1), ("c", 2))
         #expect(notifications { controller.updateItems([(1, shown)]) } == 1)
-        #expect(controller.text(from: TextPosition(itemID: "a", offset: 1), to: TextPosition(itemID: "c", offset: 2)) == "ne\n\nTh")
+        #expect(
+            controller.text(from: TextPosition(itemID: "a", offset: 1), to: TextPosition(itemID: "c", offset: 2))
+                == "ne\n\nTh")
         #expect(controller.selectedText() == "ne\nTh")
         #expect(notifications { controller.updateItems([(1, hidden)]) } == 1)
         #expect(controller.selectedText() == "ne\nTh")
@@ -316,7 +339,8 @@ struct SelectionEditTests {
         #expect(controller.selectedText().isEmpty)
         #expect(
             notifications {
-                controller.replaceItems(1..<1, with: [TestTextItem(id: "x", text: ""), TestTextItem(id: "y", text: "")])
+                controller.replaceItems(
+                    1..<1, with: [TestTextItem(id: "x", text: ""), TestTextItem(id: "y", text: "")])
             } == 1)
         #expect(controller.selectedText() == "\n")
 
@@ -334,7 +358,9 @@ struct SelectionEditTests {
     func theHostHearsExactlyTheSelectedTextChanges(seed: Int) {
         var rng = TestRNG(seed: 0x5E1_EC7 &+ UInt64(seed))
         var nextID = 0
-        func word() -> String { String(repeating: "w", count: rng.int(in: 0..<4)) + "word" + String(rng.int(in: 0..<99)) }
+        func word() -> String {
+            String(repeating: "w", count: rng.int(in: 0..<4)) + "word" + String(rng.int(in: 0..<99))
+        }
         func text() -> String { rng.chance(5) ? "" : rng.chance(15) ? word() + "\n" + word() : word() }
         func item(_ group: String, id: String? = nil) -> any DisplayItem {
             defer { nextID += 1 }
@@ -486,7 +512,8 @@ struct SelectionEditTests {
             }
             if let anchor = controller.dragAnchor {
                 #expect(
-                    [anchor.anchor, anchor.focus].allSatisfy { end in controller.items.contains { $0.id == end.itemID } },
+                    [anchor.anchor, anchor.focus].allSatisfy { end in controller.items.contains { $0.id == end.itemID }
+                    },
                     "seed \(seed) step \(step): the drag anchor left the items")
             }
             controller.dragAnchor = nil

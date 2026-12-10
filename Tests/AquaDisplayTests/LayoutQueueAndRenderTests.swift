@@ -6,12 +6,12 @@ import QuartzCore
 import Synchronization
 import Testing
 
+@testable import AquaDisplay
+@testable import AquaText
+
 #if os(macOS)
     import AppKit
 #endif
-
-@testable import AquaDisplay
-@testable import AquaText
 
 @MainActor
 struct LayoutQueueAndRenderTests {

@@ -108,8 +108,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         isSelectable ? content.text : nil
     }
 
-    public func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor?
-    {
+    public func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
         let label = accessibilityLabel ?? content.text
         return label.isEmpty ? nil : DisplayAccessibilityDescriptor(label: label)
     }
