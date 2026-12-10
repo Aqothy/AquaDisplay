@@ -136,9 +136,7 @@ extension DisplayController {
 
     /// Whether ``selection`` resolves to a non-empty range in the current layout.
     var hasValidSelection: Bool {
-        orderedSelection().map {
-            $0.start.index != $0.end.index || $0.start.offset != $0.end.offset
-        } ?? false
+        orderedSelection().map { $0.start != $0.end } ?? false
     }
 
     /// Returns the selected UTF-16 range within the item at `index`, or `nil` if that item is not
@@ -199,56 +197,20 @@ extension DisplayController {
         let (first, last) = (ends.start.index, ends.end.index)
         let (startOffset, endOffset) = (ends.start.offset, ends.end.offset)
         let ctx = context
-        var expandedCopies: [Int: CopiedText] = [:]
-        if expandableCount > 0 {
-            var expandables: [(index: Int, item: any ExpandableDisplayItem)] = []
-            for i in first...last
-            where itemIndex.isSelectable(at: i) {
-                if let exp = items[i] as? any ExpandableDisplayItem {
-                    expandables.append((i, exp))
-                }
-            }
-            if expandables.count >= 4 {
-                let results = concurrentMap(expandables) { pair in
-                    Self.copiedExpansion(
-                        of: pair.item,
-                        from: pair.index == first ? startOffset : nil,
-                        to: pair.index == last ? endOffset : nil,
-                        context: ctx)
-                }
-                expandedCopies.reserveCapacity(expandables.count)
-                for (pair, copy) in zip(expandables, results) {
-                    expandedCopies[pair.index] = copy
-                }
-            } else {
-                for pair in expandables {
-                    expandedCopies[pair.index] = Self.copiedExpansion(
-                        of: pair.item,
-                        from: pair.index == first ? startOffset : nil,
-                        to: pair.index == last ? endOffset : nil,
-                        context: ctx)
-                }
-            }
+        let expandedCopies = mapPlaceholders(in: first...last) { i, placeholder in
+            Self.copiedExpansion(
+                of: placeholder, from: i == first ? startOffset : nil, to: i == last ? endOffset : nil,
+                context: ctx)
         }
         var copied = CopiedText(capacity: itemIndex.selectableSpan(in: first..<(last + 1)))
-        let hasExpandables = !expandedCopies.isEmpty
         for i in first...last where itemIndex.isSelectable(at: i) {
-            if hasExpandables, let fragment = expandedCopies[i] {
+            if !expandedCopies.isEmpty, let fragment = expandedCopies[i] {
                 copied.append(fragment)
                 continue
             }
-            guard let item = items[i] as? any SelectableDisplayItem, item.isSelectable else {
-                continue
-            }
-            let cachedText: String? =
-                if let e = preparedCache[item.id], e.key.contentVersion == itemVersions[i],
-                    let ps = e.content as? any SelectablePreparedItem
-                {
-                    ps.selectableString
-                } else {
-                    nil
-                }
-            guard let text = cachedText ?? item.selectableText(context: ctx) else { continue }
+            guard let item = items[i] as? any SelectableDisplayItem, item.isSelectable,
+                let text = selectableText(of: item, at: i, context: ctx)
+            else { continue }
             let count = text.utf16.count
             let lower = i == first ? min(max(0, startOffset), count) : 0
             let upper = i == last ? min(max(0, endOffset), count) : count
@@ -256,6 +218,31 @@ extension DisplayController {
             copied.append(item.copiedText(lower..<upper, of: text, context: ctx), breakAfter: item.copyBreak)
         }
         return copied.text
+    }
+
+    /// Expanding a placeholder to read its text can be costly, so once a range holds this many,
+    /// they are expanded in parallel.
+    private static let parallelPlaceholderThreshold = 4
+
+    /// Applies `transform` to each selectable unexpanded placeholder in `range`, keyed by index,
+    /// leaving out `nil` results.
+    private func mapPlaceholders<R: Sendable>(
+        in range: ClosedRange<Int>, _ transform: @Sendable (Int, any ExpandableDisplayItem) -> R?
+    ) -> [Int: R] {
+        guard expandableCount > 0 else { return [:] }
+        var placeholders: [(index: Int, item: any ExpandableDisplayItem)] = []
+        for i in range where itemIndex.isSelectable(at: i) {
+            if let placeholder = items[i] as? any ExpandableDisplayItem { placeholders.append((i, placeholder)) }
+        }
+        // Assigning `nil` leaves an index out.
+        var byIndex: [Int: R] = [:]
+        if placeholders.count >= Self.parallelPlaceholderThreshold {
+            let results = concurrentMap(placeholders) { transform($0.index, $0.item) }
+            for (placeholder, result) in zip(placeholders, results) { byIndex[placeholder.index] = result }
+        } else {
+            for placeholder in placeholders { byIndex[placeholder.index] = transform(placeholder.index, placeholder.item) }
+        }
+        return byIndex
     }
 
     /// Expands `placeholder` once and copies the selected portion of its children as they copy
@@ -306,31 +293,13 @@ extension DisplayController {
     /// ``selectedText()``.
     ///
     /// Works even across offscreen or unexpanded ``ExpandableDisplayItem`` entries, rendering
-    /// multiple unexpanded placeholders in parallel when 4 or more fall in the range.
+    /// several unexpanded placeholders in parallel.
     public func text(from start: TextPosition, to end: TextPosition) -> String {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
         else { return "" }
         let ctx = context
-        var preRendered: [Int: String] = [:]
-        var renderPlaceholderInline = false
-        if expandableCount > 0 {
-            var expandables: [(index: Int, item: any ExpandableDisplayItem)] = []
-            for i in first...last where itemIndex.isSelectable(at: i) {
-                if let exp = items[i] as? any ExpandableDisplayItem { expandables.append((i, exp)) }
-            }
-            if expandables.count >= 4 {
-                let rendered = concurrentMap(expandables) {
-                    $0.item.renderedSelectableText(context: ctx)
-                }
-                preRendered.reserveCapacity(expandables.count)
-                for (pair, text) in zip(expandables, rendered) {
-                    if let text { preRendered[pair.index] = text }
-                }
-            } else {
-                renderPlaceholderInline = !expandables.isEmpty
-            }
-        }
+        let preRendered = mapPlaceholders(in: first...last) { $1.renderedSelectableText(context: ctx) }
         var result = ""
         result.reserveCapacity(itemIndex.selectableSpan(in: first..<(last + 1)))
         var hasPart = false
@@ -338,7 +307,7 @@ extension DisplayController {
             let source: SelectionSource
             if let rendered = preRendered[i] {
                 source = SelectionSource(rendered: rendered, of: items[i], context: ctx)
-            } else if let found = selectionSource(ofItemAt: i, rendersPlaceholder: renderPlaceholderInline) {
+            } else if let found = selectionSource(ofItemAt: i, rendersPlaceholder: false) {
                 source = found
             } else {
                 continue
@@ -488,6 +457,15 @@ extension DisplayController {
         var remaining = abs(lineOffset)
         func colKey(_ s: TextSegment) -> CGFloat { s.hitRect?.minX ?? s.origin.x }
 
+        /// The column of `segments` nearest item-local `x`, for items that set text in columns.
+        func nearestColumn(to x: CGFloat, in segments: [TextSegment]) -> CGFloat? {
+            func distance(_ segment: TextSegment) -> CGFloat {
+                guard let rect = segment.hitRect else { return abs(segment.origin.x - x) }
+                return x < rect.minX ? rect.minX - x : max(0, x - rect.maxX)
+            }
+            return segments.min { distance($0) < distance($1) }.map(colKey)
+        }
+
         func itemLines(in idx: Int, matchingColumnX: CGFloat? = nil) -> [(
             segment: TextSegment, line: TextLine, midY: CGFloat
         )]? {
@@ -498,20 +476,11 @@ extension DisplayController {
             let segs = s.textSegments
             let hasRegion =
                 (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-            let activeCol: CGFloat? =
-                matchingColumnX
-                ?? (segs.count > 1
-                    ? {
-                        let lx = targetX - frame.minX + (hasRegion ? scrollX(items[idx].id) : 0)
-                        return segs.min { a, b in
-                            func d(_ seg: TextSegment) -> CGFloat {
-                                seg.hitRect.map {
-                                    lx < $0.minX ? $0.minX - lx : (lx > $0.maxX ? lx - $0.maxX : 0)
-                                } ?? abs(seg.origin.x - lx)
-                            }
-                            return d(a) < d(b)
-                        }.map(colKey)
-                    }() : nil)
+            var activeCol = matchingColumnX
+            if activeCol == nil, segs.count > 1 {
+                let localX = targetX - frame.minX + (hasRegion ? scrollX(items[idx].id) : 0)
+                activeCol = nearestColumn(to: localX, in: segs)
+            }
             let out = segs.flatMap { seg -> [(TextSegment, TextLine, CGFloat)] in
                 if let col = activeCol, segs.count > 1, abs(colKey(seg) - col) > 1 { return [] }
                 return seg.layout.lines.map {
@@ -624,9 +593,11 @@ extension DisplayController {
         return result
     }
 
-    // Full-width column bands broken only at non-selectable items so UIKit receives O(breaks) rects on giant selections.
     /// Returns coalesced column-width selection bands tagged with `isStart` and `isEnd` handle
     /// flags for UIKit's `UITextInput` selection rects.
+    ///
+    /// Bands break only at non-selectable items, so UIKit receives one rect per break rather than
+    /// per line on giant selections.
     ///
     /// On multi-column layouts (such as ``WaterfallLayout``), falls back to exact per-item
     /// ``selectionRects(from:to:scrollX:)``.
@@ -757,14 +728,11 @@ extension DisplayController {
     /// ``DisplayItem/selectionGroupID``, falling back to ``selectAll()`` when no group is active.
     public func selectCurrentGroup() {
         guard let selection, let idx = itemIndex.index(for: selection.anchor.itemID),
-            let groupID = itemSelectionGroups[idx],
-            let first = itemSelectionGroups.indices.first(where: {
-                itemSelectionGroups[$0] == groupID && itemIndex.isSelectable(at: $0)
-            }),
-            let last = stride(from: itemSelectionGroups.count - 1, through: first, by: -1).first(
-                where: {
-                    itemSelectionGroups[$0] == groupID && itemIndex.isSelectable(at: $0)
-                }),
+            let groupID = itemSelectionGroups[idx]
+        else { return selectAll() }
+        let isSelectableInGroup = { self.itemSelectionGroups[$0] == groupID && self.itemIndex.isSelectable(at: $0) }
+        guard let first = itemSelectionGroups.indices.first(where: isSelectableInGroup),
+            let last = itemSelectionGroups.indices.last(where: isSelectableInGroup),
             let len = selectableLength(ofItemAt: last)
         else { return selectAll() }
         setSelection(
@@ -833,27 +801,30 @@ extension DisplayController {
     /// Returns the plain selectable text for the item at `index`, preferring the up-to-date
     /// prepared item when cached and falling back to ``SelectableDisplayItem/selectableText(context:)``.
     public func selectableText(ofItemAt index: Int) -> String? {
-        let item = items[index]
-        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
-        if let e = preparedCache[item.id], e.key.contentVersion == itemVersions[index],
-            let ps = e.content as? any SelectablePreparedItem
-        {
-            return ps.selectableString
-        }
-        return s.selectableText(context: context)
+        guard let item = items[index] as? any SelectableDisplayItem, item.isSelectable else { return nil }
+        return selectableText(of: item, at: index, context: context)
+    }
+
+    /// The text of selectable `item` at `index`: its prepared text when that is current, else its own.
+    private func selectableText(
+        of item: any SelectableDisplayItem, at index: Int, context: DisplayContext
+    ) -> String? {
+        currentSelectablePrepared(id: item.id, at: index)?.selectableString ?? item.selectableText(context: context)
     }
 
     /// Returns the UTF-16 selectable text length for the item at `index`, preferring the up-to-date
     /// prepared item when cached.
     public func selectableLength(ofItemAt index: Int) -> Int? {
-        let item = items[index]
-        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return nil }
-        if let e = preparedCache[item.id], e.key.contentVersion == itemVersions[index],
-            let ps = e.content as? any SelectablePreparedItem
-        {
-            return ps.selectableLength
-        }
-        return s.selectableUTF16Length(context: context)
+        guard let item = items[index] as? any SelectableDisplayItem, item.isSelectable else { return nil }
+        return currentSelectablePrepared(id: item.id, at: index)?.selectableLength
+            ?? item.selectableUTF16Length(context: context)
+    }
+
+    /// The cached prepared form of the item at `index`, whose ID is `id`, when it was prepared from
+    /// the current content.
+    private func currentSelectablePrepared(id: String, at index: Int) -> (any SelectablePreparedItem)? {
+        guard let entry = preparedCache[id], entry.key.contentVersion == itemVersions[index] else { return nil }
+        return entry.content as? any SelectablePreparedItem
     }
 
     /// Resolved accessibility snapshot for one visible item, returned by ``accessibleItems(in:)``.
