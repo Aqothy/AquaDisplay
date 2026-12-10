@@ -1,14 +1,16 @@
 public import CoreGraphics
 import Foundation
 
-/// Cache key identifying the inputs used to produce a ``PreparedEntry``.
+/// Identifies what a ``PreparedEntry`` was made from: one content of an item, an item constraint,
+/// and a theme version.
 ///
-/// Remains valid while `contentVersion`, constraint (`width`, `maxHeight`), and
-/// ``DisplayAppearance/themeVersion`` all match.
+/// The controller makes keys: ``DisplayController/currentKey(forItemAt:)`` returns the key an entry
+/// needs to be current. Each content gets a version that is never reused, so equal keys always
+/// mean the same content.
 public struct LayoutKey: Hashable, Sendable {
     /// Version of the item's content, assigned by the controller: a new value whenever the item is
-    /// added or ``DisplayItem/isContentEqual(to:)`` returns `false`, and never reused.
-    public let contentVersion: Int
+    /// added or ``DisplayItem/isContentEqual(to:)`` returns `false`.
+    let contentVersion: Int
     public let width: CGFloat
     public let maxHeight: CGFloat?
     public let themeVersion: Int
@@ -17,16 +19,14 @@ public struct LayoutKey: Hashable, Sendable {
         DisplaySizeConstraint(width: width, maxHeight: maxHeight)
     }
 
-    public init(
-        contentVersion: Int, width: CGFloat, maxHeight: CGFloat? = nil, themeVersion: Int
-    ) {
+    init(contentVersion: Int, width: CGFloat, maxHeight: CGFloat? = nil, themeVersion: Int) {
         self.contentVersion = contentVersion
         self.width = width
         self.maxHeight = maxHeight
         self.themeVersion = themeVersion
     }
 
-    public init(contentVersion: Int, constraint: DisplaySizeConstraint, themeVersion: Int) {
+    init(contentVersion: Int, constraint: DisplaySizeConstraint, themeVersion: Int) {
         self.contentVersion = contentVersion
         self.width = constraint.width
         self.maxHeight = constraint.maxHeight

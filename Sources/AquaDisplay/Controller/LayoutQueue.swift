@@ -25,13 +25,20 @@ actor LayoutQueue {
             context: DisplayContext)
     }
 
+    /// A placeholder's items, prepared for `constraint` and `themeVersion`. They have no keys yet:
+    /// their content versions are given when the controller splices them in.
+    struct Expansion: Sendable {
+        let source: any ExpandableDisplayItem
+        let sourceVersion: Int
+        let items: [any DisplayItem]
+        let prepared: [any DisplayPreparedItem]
+        let constraint: DisplaySizeConstraint
+        let themeVersion: Int
+    }
+
     enum Result: Sendable {
         case prepared(PreparedEntry)
-        case expanded(
-            source: any ExpandableDisplayItem,
-            sourceVersion: Int,
-            items: [any DisplayItem],
-            entries: [PreparedEntry])
+        case expanded(Expansion)
     }
 
     struct Job: Sendable {
@@ -176,14 +183,11 @@ actor LayoutQueue {
             return .prepared(request.prepare())
         case .expandAndPrepare(let source, let version, let constraint, let context):
             let items = source.expand(context: context)
-            let key = LayoutKey(
-                contentVersion: 0, constraint: constraint, themeVersion: context.themeVersion)
-            let entries = items.map { item in
-                PreparedEntry(
-                    itemID: item.id, key: key,
-                    content: item.prepare(for: constraint, context: context, previous: nil))
-            }
-            return .expanded(source: source, sourceVersion: version, items: items, entries: entries)
+            return .expanded(
+                Expansion(
+                    source: source, sourceVersion: version, items: items,
+                    prepared: items.map { $0.prepare(for: constraint, context: context, previous: nil) },
+                    constraint: constraint, themeVersion: context.themeVersion))
         }
     }
 }

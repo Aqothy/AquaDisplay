@@ -143,8 +143,10 @@ final class RegressionTests {
         func expansion(_ source: HeldPlaceholder) -> LayoutQueue.Result {
             let index = controller.index(forItemID: source.id) ?? 0
             return .expanded(
-                source: source, sourceVersion: controller.itemVersions[index], items: source.children,
-                entries: [])
+                LayoutQueue.Expansion(
+                    source: source, sourceVersion: controller.itemVersions[index], items: source.children,
+                    prepared: [], constraint: controller.currentKey(forItemAt: index).constraint,
+                    themeVersion: controller.appearance.themeVersion))
         }
         controller.deferredBackfillResults = [expansion(low)]
         controller.layoutInbox.state.withLock { $0.items = [(expansion(mid), false), (expansion(high), false)] }

@@ -34,12 +34,13 @@ extension DisplayController {
             themeVersion: appearance.themeVersion)
     }
 
-    /// Inserts a pre-built ``PreparedEntry`` (keyed with ``currentKey(forItemAt:)``) into the
-    /// controller's cache and records its measured size.
+    /// Caches an entry the app prepared itself, for example in a streaming worker, and sizes its item.
     ///
-    /// Use this when the app prepares items itself, for example in a streaming worker. Offscreen
-    /// background preparation yields while updates arrive, and the initial reveal happens as soon
-    /// as the visible items are prepared.
+    /// Take the key from ``currentKey(forItemAt:)`` when preparing starts, and prepare for its
+    /// ``LayoutKey/constraint``. If the item, the width, or the theme changes before the entry is
+    /// stored, the entry is no longer current: it doesn't size the item, and a controller that lays
+    /// out items prepares it again. Offscreen background preparation yields while updates arrive,
+    /// and the initial reveal happens as soon as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
         if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
         // A recorded size stops backfill from measuring the item, so it must be in the layout too.
@@ -147,7 +148,7 @@ extension DisplayController {
             let batch = zip(expandables, expandedItems).map { item, built -> ExpandedBatchItem in
                 onExpanded?(item.source, built)
                 return ExpandedBatchItem(
-                    source: item.source, sourceVersion: item.version, items: built, entries: nil,
+                    source: item.source, sourceVersion: item.version, items: built, prepared: nil,
                     isBackfill: false)
             }
             applyExpandedItems(batch, shouldSchedule: false)
@@ -557,7 +558,8 @@ extension DisplayController {
         let source: any ExpandableDisplayItem
         let sourceVersion: Int
         let items: [any DisplayItem]
-        let entries: [PreparedEntry]?
+        /// Prepared content parallel to `items`, when it fits the current constraint and theme.
+        let prepared: [any DisplayPreparedItem]?
         let isBackfill: Bool
     }
 
@@ -580,8 +582,8 @@ extension DisplayController {
             var expandedItems = 0
             var split = 0
             for item in s.items {
-                if case .expanded(_, _, let built, _) = item.result {
-                    let count = max(1, built.count)
+                if case .expanded(let expansion) = item.result {
+                    let count = max(1, expansion.items.count)
                     if expandedItems > 0, expandedItems + count > maxExpandedItems { break }
                     expandedItems += count
                 }
@@ -611,39 +613,38 @@ extension DisplayController {
         var newlyExpanded: [ExpandedBatchItem] = []
         var sizes: [String: CGSize] = [:]
         var heightDeltaSum: CGFloat = 0
-        var discarded: [PreparedEntry] = []
+        var discarded: [any DisplayPreparedItem] = []
         let expectedConstraint = layout.constraint(forViewportWidth: viewportWidth)
         for (result, isBackfill) in results {
             switch result {
-            case .expanded(let source, let ver, let built, let entries):
-                guard currentIndex(of: source, version: ver) != nil else {
-                    discarded.append(contentsOf: entries)
+            case .expanded(let expansion):
+                guard currentIndex(of: expansion.source, version: expansion.sourceVersion) != nil else {
+                    discarded.append(contentsOf: expansion.prepared)
                     continue
                 }
-                onExpanded?(source, built)
-                let match =
-                    entries.first.map {
-                        $0.key.constraint == expectedConstraint
-                            && $0.key.themeVersion == appearance.themeVersion
-                    } == true
-                if !match { discarded.append(contentsOf: entries) }
+                onExpanded?(expansion.source, expansion.items)
+                let fits =
+                    expansion.constraint == expectedConstraint
+                    && expansion.themeVersion == appearance.themeVersion
+                if !fits { discarded.append(contentsOf: expansion.prepared) }
                 newlyExpanded.append(
                     .init(
-                        source: source, sourceVersion: ver, items: built,
-                        entries: match ? entries : nil, isBackfill: isBackfill))
+                        source: expansion.source, sourceVersion: expansion.sourceVersion,
+                        items: expansion.items, prepared: fits ? expansion.prepared : nil,
+                        isBackfill: isBackfill))
             case .prepared(let entry):
                 guard let i = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: i)
                 else {
-                    discarded.append(entry)
+                    discarded.append(entry.content)
                     continue
                 }
                 sizes[entry.itemID] = entry.size
                 measuredItemSizes[entry.itemID] = entry.size
                 heightDeltaSum += abs(entry.size.height - layout.size(at: i).height)
                 if isBackfill && preparedCache.isAtBudget && !isNearViewport(itemAt: i) {
-                    discarded.append(entry)
+                    discarded.append(entry.content)
                 } else if let old = preparedCache.insert(entry) {
-                    discarded.append(old)
+                    discarded.append(old.content)
                 }
             }
         }
@@ -672,11 +673,10 @@ extension DisplayController {
         checkWarm()
     }
 
-    // Where an expandable still shows the content a finished expansion was built from.
+    // Where an expandable still shows the content a finished expansion was built from. Versions
+    // are never reused, so an equal version is that content.
     private func currentIndex(of source: any ExpandableDisplayItem, version: Int) -> Int? {
-        guard let i = itemIndex.index(for: source.id), itemVersions[i] == version,
-            items[i].isContentEqual(to: source)
-        else { return nil }
+        guard let i = itemIndex.index(for: source.id), itemVersions[i] == version else { return nil }
         return i
     }
 
@@ -697,7 +697,7 @@ extension DisplayController {
             }
         }
 
-        var discarded: [PreparedEntry] = []
+        var discarded: [any DisplayPreparedItem] = []
         for run in runs.reversed() {
             var replacement: [any DisplayItem] = []
             var sizes: [String: CGSize] = [:]
@@ -706,16 +706,16 @@ extension DisplayController {
             for i in run {
                 guard let batch = byIndex[i] else { continue }
                 replacement.append(contentsOf: batch.items)
-                guard let entries = batch.entries else { continue }
+                guard let contents = batch.prepared else { continue }
                 let keep = !batch.isBackfill || isNearViewport(itemAt: i)
-                for (child, entry) in zip(batch.items, entries) {
-                    sizes[child.id] = entry.size
-                    measuredItemSizes[child.id] = entry.size
+                for (child, content) in zip(batch.items, contents) {
+                    sizes[child.id] = content.size
+                    measuredItemSizes[child.id] = content.size
                     if keep || projected < preparedCache.byteBudget {
-                        prepared[child.id] = entry.content
-                        projected += entry.content.retainedBytes
+                        prepared[child.id] = content
+                        projected += content.retainedBytes
                     } else {
-                        discarded.append(entry)
+                        discarded.append(content)
                     }
                 }
             }
