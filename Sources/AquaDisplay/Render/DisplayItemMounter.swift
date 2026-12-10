@@ -19,6 +19,23 @@ extension DisplayItemMounterDelegate {
 
 @MainActor
 final class DisplayItemMounter {
+    /// Items are mounted and drawn over the visible rect and this many screens in the scroll
+    /// direction...
+    private static let drawnScreensAhead: CGFloat = 1.5
+    /// ...and this many behind.
+    private static let drawnScreensBehind: CGFloat = 0.5
+    /// Items already prepared are drawn up to this many screens beyond the visible rect.
+    private static let preparedDrawScreens: CGFloat = 3
+    /// Newly prepared items this many screens from the visible rect trigger placement.
+    private static let preparedPlacementScreens: CGFloat = 2
+    /// Mounted items stay mounted while within this many screens of the drawn rect, so scrolling
+    /// back and forth does not remount them.
+    private static let keptScreensBeyondDrawn: CGFloat = 1
+    /// Items are placed again after the viewport moves this fraction of a screen.
+    private static let placementStepScreens: CGFloat = 1.0 / 8
+    /// Unmounted layers kept for reuse.
+    private static let maxPooledLayers = 48
+
     let container: CALayer
     weak var delegate: (any DisplayItemMounterDelegate)?
     private var mounted: [String: DisplayItemLayer] = [:]
@@ -80,10 +97,11 @@ final class DisplayItemMounter {
         if isStale || visible.width != placedWidth { return true }
         guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY)
         else { return true }
-        let step = max(1, visible.height) / 8
+        let screen = max(1, visible.height)
+        let step = Self.placementStepScreens * screen
         if abs(visible.minY - placedTop) > step { return true }
         if !placedDuringResize, !preparedRect.isNull {
-            let nearVisible = visible.insetBy(dx: 0, dy: -2 * max(1, visible.height))
+            let nearVisible = visible.insetBy(dx: 0, dy: -Self.preparedPlacementScreens * screen)
             if preparedRect.intersects(nearVisible) {
                 let coveredMinY = placedDrawn.minY - step
                 let coveredMaxY = placedDrawn.maxY + step
@@ -112,13 +130,13 @@ final class DisplayItemMounter {
         lastTop = visible.minY
         placedTop = visible.minY
         var drawn = CGRect(
-            x: 0, y: visible.minY - (downward ? 0.5 : 1.5) * screen, width: documentWidth,
-            height: visible.height + 2 * screen)
+            x: 0, y: visible.minY - (downward ? Self.drawnScreensBehind : Self.drawnScreensAhead) * screen,
+            width: documentWidth, height: visible.height + (Self.drawnScreensAhead + Self.drawnScreensBehind) * screen)
         placedDuringResize = controller.isResizing
         if controller.isResizing {
             drawn = CGRect(x: 0, y: visible.minY, width: documentWidth, height: visible.height)
         } else if !preparedRect.isNull, preparedRect.height > 0 {
-            let limit = visible.insetBy(dx: 0, dy: -3 * screen)
+            let limit = visible.insetBy(dx: 0, dy: -Self.preparedDrawScreens * screen)
             let clamped = preparedRect.intersection(limit)
             if !clamped.isNull, clamped.height > 0 {
                 drawn = drawn.union(clamped)
@@ -128,7 +146,7 @@ final class DisplayItemMounter {
         }
         placedDrawn = drawn
         placedWidth = visible.width
-        let kept = drawn.insetBy(dx: 0, dy: -screen)
+        let kept = drawn.insetBy(dx: 0, dy: -Self.keptScreensBeyondDrawn * screen)
         stamp &+= 1
 
         var spanTop = drawn.minY
@@ -305,6 +323,6 @@ final class DisplayItemMounter {
         if layer.hasOverlays { delegate?.removeOverlays(itemID: id) }
         layer.removeFromSuperlayer()
         layer.resetForReuse()
-        if pool.count < 48 { pool.append(layer) }
+        if pool.count < Self.maxPooledLayers { pool.append(layer) }
     }
 }

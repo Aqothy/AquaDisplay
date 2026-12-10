@@ -63,15 +63,24 @@ extension DisplayController {
         max(1, viewportWidth > 0 ? viewportWidth : ((host?.viewport ?? lastViewport)?.size.width ?? 1))
     }
 
+    /// Prepared items are kept from this many screens above the viewport top...
+    static let keptScreensAbove: CGFloat = 3
+    /// ...to this many screens below it, the viewport's own screen included.
+    static let keptScreensBelow: CGFloat = 4
+
+    /// The document band, for a viewport top at `top`, whose prepared items are kept.
+    private func keptBand(from top: CGFloat, screen: CGFloat) -> ClosedRange<CGFloat> {
+        (top - Self.keptScreensAbove * screen)...(top + Self.keptScreensBelow * screen)
+    }
+
     func isNearViewport(itemAt index: Int) -> Bool {
-        let screen = screenHeight
+        let band = keptBand(from: viewportTop, screen: screenHeight)
         let frame = layout.frame(forItemAt: index)
-        return frame.maxY >= viewportTop - 3 * screen && frame.minY <= viewportTop + 4 * screen
+        return frame.maxY >= band.lowerBound && frame.minY <= band.upperBound
     }
 
     func trimPreparedItems() {
-        let screen = screenHeight
-        let keepRange = (viewportTop - 3 * screen)...(viewportTop + 4 * screen)
+        let keepRange = keptBand(from: viewportTop, screen: screenHeight)
         let protectedIDs = (selection?.anchor.itemID, selection?.focus.itemID)
         let evicted = preparedCache.trim(protecting: protectedIDs, keepRange: keepRange) { id in
             itemIndex.index(for: id).map { layout.frame(forItemAt: $0) }
@@ -84,9 +93,9 @@ extension DisplayController {
     func dropFarPreparedItems(from top: CGFloat, screen: CGFloat) {
         guard !preparedCache.isEmpty else { return }
         var keptIDs = [selection?.anchor.itemID, selection?.focus.itemID].compactMap { $0 }
-        let minY = max(0, top - 3 * screen)
-        let keepRect = CGRect(
-            x: 0, y: minY, width: queryWidth, height: max(1, top + 4 * screen - minY))
+        let band = keptBand(from: top, screen: screen)
+        let minY = max(0, band.lowerBound)
+        let keepRect = CGRect(x: 0, y: minY, width: queryWidth, height: max(1, band.upperBound - minY))
         for index in layout.indices(overlapping: keepRect) {
             keptIDs.append(items[index].id)
         }
@@ -228,13 +237,20 @@ extension DisplayController {
         setAppearance(appearance.with(themeVersion: appearance.themeVersion + 1))
     }
 
+    /// Screens the viewport moves from where work was last scheduled before far prepared items are
+    /// trimmed.
+    static let trimDistanceScreens: CGFloat = 2
+    /// Screens the viewport moves from where work was last scheduled before it is scheduled again;
+    /// also the height change, while the first screen is awaited, that reschedules it.
+    static let rescheduleDistanceScreens: CGFloat = 0.25
+
     func viewportDidMove() {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         noteActivity()
         let moved = abs(viewportTop - lastScheduledTop)
-        if moved > 2 * viewport.visibleHeight { preparedCache.markTrimDue() }
-        if moved > viewport.visibleHeight / 4 { scheduleWork() }
+        if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
+        if moved > Self.rescheduleDistanceScreens * viewport.visibleHeight { scheduleWork() }
     }
 
     /// Applies a new viewport width, re-preparing visible items when the item constraint changes.
@@ -385,6 +401,11 @@ extension DisplayController {
         }
     }
 
+    /// Urgent work covers the viewport and this many screens in the scroll direction...
+    static let urgentScreensAhead: CGFloat = 2
+    /// ...and this many behind it.
+    static let urgentScreensBehind: CGFloat = 0.5
+
     /// Submits urgent off-main preparation and expansion jobs for items in and near the viewport,
     /// biased toward the active scroll direction.
     func scheduleWork() {
@@ -397,8 +418,10 @@ extension DisplayController {
             abs(top - lastScheduledTop) > Self.scrollDirectionThreshold
             ? top > lastScheduledTop : isScrollingDown
         lastScheduledTop = top
-        let minY = max(0, top - (downward ? 0.5 : 2.0) * screen)
-        let maxY = top + screen + (downward ? 2.0 : 0.5) * screen
+        let (above, below) =
+            downward ? (Self.urgentScreensBehind, Self.urgentScreensAhead) : (Self.urgentScreensAhead, Self.urgentScreensBehind)
+        let minY = max(0, top - above * screen)
+        let maxY = top + screen + below * screen
         let workRect = CGRect(
             x: 0, y: minY, width: max(1, viewport.size.width), height: max(1, maxY - minY))
         let urgentJobs = layout.indices(overlapping: workRect).compactMap {
@@ -630,7 +653,7 @@ extension DisplayController {
         trimPreparedItems()
         if isAwaitingInitialAlignment, newlyExpanded.isEmpty,
             let viewport = host?.viewport ?? lastViewport,
-            heightDeltaSum >= viewport.visibleHeight / 4
+            heightDeltaSum >= Self.rescheduleDistanceScreens * viewport.visibleHeight
         {
             scheduleWork()
         }
