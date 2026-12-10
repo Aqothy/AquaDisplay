@@ -120,12 +120,12 @@ actor LayoutQueue {
         updateBackfillIdle()
     }
 
+    /// Drops queued work as empty submissions at these generations would. Like every other
+    /// submission it yields to newer generations: callers' Tasks can reach the actor out of order,
+    /// because it runs queued jobs by priority.
     func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
-        latestUrgentGeneration = max(latestUrgentGeneration, urgentGeneration)
-        latestBackfillGeneration = max(latestBackfillGeneration, backfillGeneration)
-        urgent.removeAll()
-        backfillStack.removeAll()
-        updateBackfillIdle()
+        submit(urgent: [], generation: urgentGeneration, replacingUrgent: true)
+        setBackfill([], generation: backfillGeneration)
     }
 
     private func updateBackfillIdle() {

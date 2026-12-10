@@ -215,6 +215,30 @@ final class RegressionTests {
         #expect(controller.context.theme(as: String.self) == nil)
         #expect(controller.appearance.themeVersion == 2)
     }
+
+    // MARK: - Layout queue
+
+    /// A host's detach sends `cancelAll` from a Task, which can reach the queue after the work a
+    /// later attach submitted. It used to clear that newer work regardless of generation.
+    @Test func staleCancelKeepsNewerBackfill() async {
+        let delivered = Mutex<[String]>([])
+        let queue = LayoutQueue(concurrency: 1) { result, _ in
+            if case .prepared(let entry) = result { delivered.withLock { $0.append(entry.itemID) } }
+        }
+        let gate = Gate()
+        func job(_ item: GatedItem, priority: Int) -> LayoutQueue.Job {
+            let key = LayoutKey(contentVersion: 1, width: 400, themeVersion: 0)
+            let request = LayoutQueue.PrepareRequest(item: item, key: key, context: DisplayContext(), previous: nil)
+            return LayoutQueue.Job(id: item.id, work: .prepare(request), priority: priority)
+        }
+        let first = job(GatedItem(id: "first", gate: gate), priority: 0)
+        let second = job(GatedItem(id: "second"), priority: 1)
+        await queue.setBackfill([first, second], generation: 2)
+        #expect(await eventually { gate.runs == 1 })
+        await queue.cancelAll(urgentGeneration: 1, backfillGeneration: 1)
+        gate.open()
+        #expect(await eventually { delivered.withLock { $0 } == ["first", "second"] })
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
