@@ -435,11 +435,10 @@
 
         private func accessibleItemElements() -> [Any] {
             guard let controller, let scrollView = superview as? UIScrollView else { return [] }
-            let visible = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
             let items = controller.accessibleItems(
-                in: CGRect(
-                    x: 0, y: visible.minY - visible.height,
-                    width: scrollView.bounds.width, height: visible.height * 3))
+                around: CGRect(
+                    x: 0, y: scrollView.contentOffset.y, width: scrollView.bounds.width,
+                    height: scrollView.bounds.height))
             var ordered: [(y: CGFloat, element: Any)] = []
             var kept: [String: DisplayAccessibilityRow] = [:]
             for item in items {

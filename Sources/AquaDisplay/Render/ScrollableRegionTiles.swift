@@ -8,6 +8,8 @@ final class ScrollableRegionTiles {
     private static let redrawStep = DisplayItemLayer.bandWidth / 4
     /// Hidden scroller views a host keeps for reuse.
     static let maxPooledScrollers = 8
+    /// Programmatic horizontal scrolls smaller than this many points are skipped.
+    static let minimumScrollChange: CGFloat = 0.5
 
     let layer = DisplayItemLayer()
     private var drawnY: CGRect = .null

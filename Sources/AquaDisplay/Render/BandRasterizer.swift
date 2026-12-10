@@ -1,4 +1,5 @@
 public import CoreGraphics
+import CoreVideo
 import Dispatch
 import Foundation
 public import IOSurface
@@ -58,7 +59,10 @@ struct BandRaster: Sendable {
 }
 
 enum BandRasterizer {
-    fileprivate static let pixelFormat: UInt32 = 0x4247_5241  // 'BGRA'
+    fileprivate static let pixelFormat = kCVPixelFormatType_32BGRA
+    /// Bytes per pixel and bits per component of ``pixelFormat``.
+    fileprivate static let bytesPerPixel = 4
+    fileprivate static let bitsPerComponent = 8
 
     static func bitmap(_ raster: BandRaster) -> BandBitmap? {
         guard raster.scale.isFinite, raster.scale > 0,
@@ -89,7 +93,8 @@ enum BandRasterizer {
         }
         guard
             let context = CGContext(
-                data: surface.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                data: surface.baseAddress, width: width, height: height,
+                bitsPerComponent: BandRasterizer.bitsPerComponent,
                 bytesPerRow: surface.bytesPerRow, space: raster.colorSpace,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                     | CGBitmapInfo.byteOrder32Little.rawValue)
@@ -175,9 +180,9 @@ private final class BandSurfacePool: @unchecked Sendable {
         if let hit { return (hit, true, key) }
         guard
             let surface = IOSurface(properties: [
-                .width: width, .height: height, .bytesPerElement: 4,
+                .width: width, .height: height, .bytesPerElement: BandRasterizer.bytesPerPixel,
                 .pixelFormat: BandRasterizer.pixelFormat,
-                .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4),
+                .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * BandRasterizer.bytesPerPixel),
             ])
         else { return nil }
         // Tagging lets the GPU color-match at composite time instead of Core Animation converting on Main.

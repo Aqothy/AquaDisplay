@@ -450,9 +450,7 @@
             }
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
-                in: CGRect(
-                    x: 0, y: visible.minY - visible.height,
-                    width: bounds.width, height: visible.height * 3))
+                around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height))
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
             var children: [Any] = items.map { item in

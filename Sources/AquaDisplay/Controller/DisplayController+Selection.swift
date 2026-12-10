@@ -836,6 +836,12 @@ extension DisplayController {
         public let role: DisplayAccessibilityDescriptor.Role
     }
 
+    /// VoiceOver's items: those in `visible` and a screen beyond either edge, so moving to the next
+    /// element can scroll to it.
+    func accessibleItems(around visible: CGRect) -> [AccessibleItem] {
+        accessibleItems(in: visible.insetBy(dx: 0, dy: -visible.height))
+    }
+
     /// Returns VoiceOver accessibility descriptors for items overlapping `rect` in document
     /// coordinates.
     public func accessibleItems(in rect: CGRect) -> [AccessibleItem] {

@@ -19,6 +19,18 @@
             case character, word, paragraph
         }
 
+        /// Arrow keys scroll this many points, as browsers scroll a line.
+        private static let lineScrollDistance: CGFloat = 40
+        /// Page keys scroll this fraction of the visible height, keeping some text in view.
+        private static let pageScrollFraction: CGFloat = 0.9
+        /// Visible height assumed for paging before a viewport is known.
+        private static let fallbackPageHeight: CGFloat = 400
+        /// A press becomes a drag once the pointer moves this many points.
+        private static let dragThreshold: CGFloat = 3
+        /// Delay and period of the events that autoscroll while a drag rests past an edge.
+        private static let autoscrollDelay: TimeInterval = 0.1
+        private static let autoscrollPeriod: TimeInterval = 0.05
+
         public override var acceptsFirstResponder: Bool { true }
 
         public override func becomeFirstResponder() -> Bool {
@@ -86,7 +98,7 @@
             guard let window else { return }
             var last = down
             var dragged = false
-            NSEvent.startPeriodicEvents(afterDelay: 0.1, withPeriod: 0.05)
+            NSEvent.startPeriodicEvents(afterDelay: Self.autoscrollDelay, withPeriod: Self.autoscrollPeriod)
             // The controller owns the anchor while dragging so streaming that re-splits its text
             // keeps it on the same characters.
             controller.dragAnchor = anchor
@@ -104,7 +116,7 @@
                     let moved = hypot(
                         event.locationInWindow.x - down.locationInWindow.x,
                         event.locationInWindow.y - down.locationInWindow.y)
-                    if !dragged, moved < 3 { continue }
+                    if !dragged, moved < Self.dragThreshold { continue }
                     dragged = true
                     _ = autoscroll(with: event)
                     extend(
@@ -284,8 +296,8 @@
 
         public override func insertText(_ insertString: Any) {}
 
-        public override func moveUp(_ sender: Any?) { scrollBy(deltaY: -40) }
-        public override func moveDown(_ sender: Any?) { scrollBy(deltaY: 40) }
+        public override func moveUp(_ sender: Any?) { scrollBy(deltaY: -Self.lineScrollDistance) }
+        public override func moveDown(_ sender: Any?) { scrollBy(deltaY: Self.lineScrollDistance) }
         public override func pageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
         public override func pageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
         public override func scrollPageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
@@ -308,7 +320,8 @@
         }
 
         private var pageScrollDistance: CGFloat {
-            max(40, ((viewport?.visibleHeight ?? 400) * 0.9).rounded(.down))
+            let height = viewport?.visibleHeight ?? Self.fallbackPageHeight
+            return max(Self.lineScrollDistance, (height * Self.pageScrollFraction).rounded(.down))
         }
 
         private func scrollBy(deltaY: CGFloat) {

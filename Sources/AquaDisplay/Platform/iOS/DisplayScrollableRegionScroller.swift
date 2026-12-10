@@ -27,11 +27,14 @@
             fatalError("init(coder:) has not been implemented")
         }
 
-        // Only the bottom 12 pt scroll-indicator strip takes touches so the body passes touches to
+        /// Height of the bottom strip, around the scroll indicator, that takes touches.
+        private static let indicatorStripHeight: CGFloat = 12
+
+        // Only the scroll-indicator strip takes touches so the body passes touches to
         // DisplayTextInputView for UIKit text selection; horizontal drags arrive via panGestureRecognizer
         // attached to DisplayTextInputView.
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-            super.point(inside: point, with: event) && point.y >= bounds.maxY - 12
+            super.point(inside: point, with: event) && point.y >= bounds.maxY - Self.indicatorStripHeight
         }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer)
@@ -57,7 +60,7 @@
 
         func scroll(toX x: CGFloat) {
             let clamped = min(max(0, x), max(0, contentSize.width - bounds.width))
-            guard abs(contentOffset.x - clamped) > 0.5 else { return }
+            guard abs(contentOffset.x - clamped) > ScrollableRegionTiles.minimumScrollChange else { return }
             isSettingOffset = true
             contentOffset = CGPoint(x: clamped, y: contentOffset.y)
             isSettingOffset = false

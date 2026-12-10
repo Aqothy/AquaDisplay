@@ -39,6 +39,7 @@
         private var updateLink: UIUpdateLink?
         private var needsFrames = false
         private var wasTracking = false
+        private static let offsetTolerance: CGFloat = 0.01
         private var isContentVisible = false
         private var laidOutSize = CGSize.zero
         var scrollableRegions: [String: DisplayScrollableRegionScroller] = [:]
@@ -224,6 +225,7 @@
                 keyboardTransition = nil
                 return
             }
+            // UIView.AnimationOptions stores the curve shifted left 16 bits.
             keyboardTransition = KeyboardTransition(
                 end: CACurrentMediaTime() + duration,
                 options: UIView.AnimationOptions(rawValue: curve << 16))
@@ -294,7 +296,8 @@
             var y = top - adjustedContentInset.top
             if !isTracking, !isDecelerating { y = restingOffset(y) }
             let aligned = (y * scale).rounded() / scale
-            guard abs(contentOffset.y - aligned) > 0.01 else { return }
+            // Below any pixel: the offset already shows this top.
+            guard abs(contentOffset.y - aligned) > Self.offsetTolerance else { return }
             contentOffset = CGPoint(x: contentOffset.x, y: aligned)
         }
 

@@ -65,7 +65,7 @@
 
         func scroll(toX x: CGFloat) {
             let clamped = min(max(0, x), max(0, body.frame.width - contentView.bounds.width))
-            guard abs(contentView.bounds.origin.x - clamped) > 0.5 else { return }
+            guard abs(contentView.bounds.origin.x - clamped) > ScrollableRegionTiles.minimumScrollChange else { return }
             isSettingOffset = true
             contentView.scroll(to: NSPoint(x: clamped, y: contentView.bounds.origin.y))
             reflectScrolledClipView(contentView)
