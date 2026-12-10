@@ -6,7 +6,8 @@ import Foundation
 /// Remains valid while `contentVersion`, constraint (`width`, `maxHeight`), and
 /// ``DisplayAppearance/themeVersion`` all match.
 public struct LayoutKey: Hashable, Sendable {
-    /// Per-item counter incremented whenever ``DisplayItem/isContentEqual(to:)`` returns `false`.
+    /// Version of the item's content, assigned by the controller: a new value whenever the item is
+    /// added or ``DisplayItem/isContentEqual(to:)`` returns `false`, and never reused.
     public let contentVersion: Int
     public let width: CGFloat
     public let maxHeight: CGFloat?

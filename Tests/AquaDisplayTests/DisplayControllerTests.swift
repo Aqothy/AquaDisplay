@@ -131,6 +131,9 @@ struct DisplayControllerTests {
             TestTextItem(id: "b", text: "v1"),
         ]
         controller.setItems(initial)
+        // Versions are never reused: unchanged content keeps its version, anything else gets a new one.
+        var seen = Set(controller.itemVersions)
+        let v0 = controller.itemVersions
         let key = LayoutKey(
             contentVersion: 0, width: 600, themeVersion: controller.appearance.themeVersion)
         controller.storePreparedItem(
@@ -147,7 +150,9 @@ struct DisplayControllerTests {
         ])
         #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
         #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
-        #expect(controller.itemVersions == [0, 1])
+        let v1 = controller.itemVersions
+        #expect(v1[0] == v0[0] && v1[1] != v0[1] && !seen.contains(v1[1]))
+        seen.formUnion(v1)
 
         // Same IDs/order, every item changes content.
         controller.measuredItemSizes = [
@@ -160,7 +165,9 @@ struct DisplayControllerTests {
         ])
         #expect(controller.measuredItemSizes.isEmpty)
         #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
-        #expect(controller.itemVersions == [1, 2])
+        let v2 = controller.itemVersions
+        #expect(!seen.contains(v2[0]) && !seen.contains(v2[1]) && v2[0] != v2[1])
+        seen.formUnion(v2)
 
         // Appending/prepending keeps all old items (matchedPrefix == items.count) and preserves
         // heights of unchanged items while forgetting changed ones.
@@ -176,7 +183,10 @@ struct DisplayControllerTests {
         ])
         #expect(controller.measuredItemSizes == ["a": CGSize(width: 600, height: 10)])
         #expect(controller.preparedCache.entries.keys.sorted() == ["a"])
-        #expect(controller.itemVersions == [0, 1, 3, 0])
+        let v3 = controller.itemVersions
+        #expect(v3[1] == v2[0])
+        #expect(Set([v3[0], v3[2], v3[3]]).count == 3 && seen.isDisjoint(with: [v3[0], v3[2], v3[3]]))
+        seen.formUnion(v3)
 
         // Full ID replacement (e.g. switching lists) drops old prepared entries and old heights
         // while preserving any height pre-populated for an incoming item.
@@ -192,7 +202,8 @@ struct DisplayControllerTests {
         #expect(controller.measuredItemSizes == ["c": CGSize(width: 600, height: 40)])
         #expect(controller.preparedCache.isEmpty)
         #expect(controller.preparedCache.bytes == 0)
-        #expect(controller.itemVersions == [0, 0])
+        let v4 = controller.itemVersions
+        #expect(v4[0] != v4[1] && seen.isDisjoint(with: v4))
 
         // Clearing to empty drops everything.
         controller.setItems([])
@@ -1004,12 +1015,13 @@ struct DisplayControllerTests {
             DisplaySelection(
                 anchor: TextPosition(itemID: "r0", offset: 0),
                 focus: TextPosition(itemID: "r0", offset: 5)))
+        let versionBefore = controller.currentKey(forItemAt: 0).contentVersion
         let updatedItem = TrackedItem(id: "r0", text: "hello world!", fallbackCalls: fallbackCalls)
         controller.updateItems(
             [(0, updatedItem)],
             prepared: ["r0": TrackedItem.Prepared(text: "hello world!", width: 400, probe: nil)])
         #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
-        #expect(controller.preparedEntry(forItemID: "r0")?.key.contentVersion == 1)
+        #expect(controller.preparedEntry(forItemID: "r0")?.key.contentVersion != versionBefore)
         #expect(fallbackCalls.calls.withLock { $0 } == 0)
         #expect(controller.selectedText() == "hello")
 

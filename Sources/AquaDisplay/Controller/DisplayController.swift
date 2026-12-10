@@ -53,8 +53,13 @@ public final class DisplayController {
     @ObservationIgnored public private(set) var items: [any DisplayItem] = []
     /// Number of items in ``items`` that conform to ``ExpandableDisplayItem``.
     @ObservationIgnored var expandableCount = 0
-    /// Per-item content version counters parallel to ``items``.
+    /// Content versions parallel to ``items``: each insertion or content change takes a fresh one
+    /// from ``lastContentVersion``.
     @ObservationIgnored private(set) var itemVersions: [Int] = []
+    /// Last content version handed out. Versions are never reused, so a ``LayoutKey`` names one
+    /// content of an ID even after the ID is removed and added again: results, cached entries, and
+    /// mounted layers from the earlier content can't pass for the new one.
+    @ObservationIgnored private var lastContentVersion = 0
     // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
     @ObservationIgnored var itemSelectionGroups: [String?] = []
     @ObservationIgnored var itemIndex = ItemIndex()
@@ -493,12 +498,12 @@ public final class DisplayController {
         var matchedPrefix = 0
         var hasChangedContent = false
         let versions = newItems.indices.map { n in
-            guard let i = oldIndices[n] else { return 0 }
+            guard let i = oldIndices[n] else { return nextContentVersion() }
             if i == matchedPrefix { matchedPrefix += 1 }
             if items[i].isContentEqual(to: newItems[n]) { return itemVersions[i] }
             hasChangedContent = true
             forgetSizes(of: items[i])
-            return itemVersions[i] + 1
+            return nextContentVersion()
         }
         beginSelectionEdit { _ in
             // Only the items between the unchanged prefix and suffix are touched.
@@ -631,11 +636,11 @@ public final class DisplayController {
             let previous = old[id]
             let sameContent = previous.map { $0.item.isContentEqual(to: item) } ?? false
             let version: Int
-            if let previous {
-                version = sameContent ? previous.version : previous.version + 1
-                if !sameContent { forgetSizes(of: previous.item) }
+            if let previous, sameContent {
+                version = previous.version
             } else {
-                version = 0
+                if let previous { forgetSizes(of: previous.item) }
+                version = nextContentVersion()
             }
             newVersions.append(version)
             let preparedContent = prepared[id]
@@ -716,7 +721,7 @@ public final class DisplayController {
                 let changed = !items[index].isContentEqual(to: item)
                 let preparedContent = prepared[item.id]
                 if changed {
-                    itemVersions[index] &+= 1
+                    itemVersions[index] = nextContentVersion()
                     forgetSizes(of: items[index])
                     // A placeholder still needs expanding whatever its size.
                     let hasSize = sizes[item.id]?.height.isFinite == true
@@ -757,6 +762,11 @@ public final class DisplayController {
             requestWork()
         }
         noteActivity()
+    }
+
+    private func nextContentVersion() -> Int {
+        lastContentVersion &+= 1
+        return lastContentVersion
     }
 
     /// A wave walks outward from the viewport once, so items changed after it passed need another.
