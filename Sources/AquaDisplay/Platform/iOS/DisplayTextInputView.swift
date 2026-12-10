@@ -131,15 +131,10 @@
                 return self.position(from: position, offset: -offset)
             case .right:
                 return self.position(from: position, offset: offset)
-            case .up:
+            case .up, .down:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
-                    from: start, lineOffset: -offset, scrollX: scrollX
-                ).map(DisplayTextPosition.init)
-            case .down:
-                guard let start = self.position(position) else { return nil }
-                return controller?.positionVertically(
-                    from: start, lineOffset: offset, scrollX: scrollX
+                    from: start, lineOffset: direction == .up ? -offset : offset, scrollX: scrollX
                 ).map(DisplayTextPosition.init)
             @unknown default:
                 return self.position(from: position, offset: offset)
