@@ -30,8 +30,23 @@ struct ShapedLineInfo: Sendable {
 /// Shaping of individual lines for caret geometry, selection rectangles, and links happens lazily
 /// on demand and is shared across layouts in a bounded LRU cache.
 public struct TextLayout: Sendable {
+    /// Expected line counts at a new width are padded by this factor, so rewrapping rarely regrows
+    /// the line array.
+    private static let lineCountHeadroom = 1.05
+    /// Selections spanning more lines than this cover the inner lines with one rect.
+    private static let maxPerLineSelectionRects = 512
+    /// A selected line break, and the inner band of a long selection, extend the line height divided
+    /// by this past the text. A divisor, not a fraction: `1.0 / 3` is inexact.
+    private static let lineBreakSelectionDivisor: CGFloat = 3
+    /// A line's selection extends down to the next line when the gap between them is at most this.
+    private static let selectionGapTolerance: CGFloat = 4
+    /// Selection rects on one line this close horizontally are merged.
+    private static let selectionMergeTolerance: CGFloat = 0.5
+
     // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
     final class ShapedLineCache: Sendable {
+        private static let maxLines = 64
+        private static let maxCaretOffsets = 1 << 20
         struct Key: Hashable {
             let preparedID: UInt64
             let widthBits: UInt64
@@ -65,7 +80,7 @@ public struct TextLayout: Sendable {
                 }
                 s.touch(key)
                 s.caretCount += info.caretOffsets.count
-                while s.order.count > 64 || (s.caretCount > (1 << 20) && s.order.count > 1) {
+                while s.order.count > Self.maxLines || (s.caretCount > Self.maxCaretOffsets && s.order.count > 1) {
                     s.caretCount -=
                         s.entries.removeValue(forKey: s.order.removeFirst())?.caretOffsets.count
                         ?? 0
@@ -121,7 +136,7 @@ public struct TextLayout: Sendable {
         let expected: Int
         if TextLayoutEngine.hasFiniteWidth(availableWidth), width > 0 {
             let scaled =
-                (Double(lines.count) * Double(availableWidth) / Double(width) * 1.05).rounded(.up)
+                (Double(lines.count) * Double(availableWidth) / Double(width) * Self.lineCountHeadroom).rounded(.up)
             expected = Int(min(scaled, Double(prepared.length + 1)))
         } else {
             expected = lines.count
@@ -369,13 +384,13 @@ extension TextLayout {
         guard low < lines.count, lines[low].range.lowerBound < range.upperBound else { return [] }
         let last = firstLine { $0.range.lowerBound >= range.upperBound } - 1
         var rects: [CGRect] = []
-        if last - low > 512 {
+        if last - low > Self.maxPerLineSelectionRects {
             appendSelectionRects(forLineAt: low, range: range, to: &rects)
             let (midTop, midBottom) = (lines[low + 1].top, lines[last].top)
             if midBottom > midTop {
                 rects.append(
                     CGRect(
-                        x: 0, y: midTop, width: max(size.width, lines[low].height / 3),
+                        x: 0, y: midTop, width: max(size.width, lines[low].height / Self.lineBreakSelectionDivisor),
                         height: midBottom - midTop))
             }
             appendSelectionRects(forLineAt: last, range: range, to: &rects)
@@ -394,11 +409,11 @@ extension TextLayout {
         let from = selected.lowerBound - line.range.lowerBound
         let to = selected.upperBound - line.range.lowerBound
         let bottom =
-            (index + 1 < lines.count && lines[index + 1].top - line.bottom <= 4)
+            (index + 1 < lines.count && lines[index + 1].top - line.bottom <= Self.selectionGapTolerance)
             ? lines[index + 1].top : line.bottom
         let newlinePad: CGFloat =
             (line.endsWithNewline && range.upperBound >= line.range.upperBound)
-            ? line.height / 3 : 0
+            ? line.height / Self.lineBreakSelectionDivisor : 0
 
         if selected == line.range {
             rects.append(
@@ -440,7 +455,8 @@ extension TextLayout {
                 let rect = CGRect(
                     x: minX, y: line.top, width: maxX - minX, height: bottom - line.top)
                 if let last = lineRects.last,
-                    rect.minX <= last.maxX + 0.5 && rect.maxX >= last.minX - 0.5
+                    rect.minX <= last.maxX + Self.selectionMergeTolerance
+                        && rect.maxX >= last.minX - Self.selectionMergeTolerance
                 {
                     lineRects[lineRects.count - 1] = last.union(rect)
                 } else {

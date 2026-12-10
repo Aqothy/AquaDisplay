@@ -5,6 +5,18 @@ import Foundation
 // Greedy line breaking over a paragraph's prepared segments. Mutating methods avoid Swift's dynamic exclusivity
 // checks (`swift_beginAccess`) that nested closures over mutable locals otherwise pay inside the hot loop.
 struct LineFitter {
+    /// A truncated line shapes at most one character per point of width, and at least this many.
+    private static let minTruncationSlice = 128
+    /// Characters a truncated line shapes when its width is unbounded.
+    private static let unboundedTruncationSlice = 4_096
+    /// Points past the width that a truncated line's slice extends to: segment widths are measured
+    /// apart and can differ slightly from the shaped line, which must still fill the width.
+    private static let truncationWidthSlack = 32.0
+    /// Characters before a line start that Core Text sees as context for its line break.
+    private static let breakContextLength = 64
+    /// Characters after a line start that Core Text is given to find the break in.
+    private static let breakWindowLength = 2_048
+
     let prepared: PreparedText
     let width: CGFloat
     private let ns: NSString
@@ -196,7 +208,8 @@ struct LineFitter {
         range: Range<Int>, width: CGFloat, metrics: LineFontMetrics
     ) {
         let isFiniteLimit = TextLayoutEngine.hasFiniteWidth(availableWidth)
-        var maxChars = isFiniteLimit ? max(128, Int(ceil(availableWidth))) : 4_096
+        var maxChars =
+            isFiniteLimit ? max(Self.minTruncationSlice, Int(ceil(availableWidth))) : Self.unboundedTruncationSlice
         var trimmedBySegments = false
         // Bound the Core Text input slice using pre-measured segment widths so long lines do not
         // shape hundreds of hidden tail characters only to truncate them away.
@@ -211,7 +224,7 @@ struct LineFitter {
                 if Int(segments[mid].end) <= start { lo = mid + 1 } else { hi = mid }
             }
             var cumW = 0.0
-            let limitW = Double(availableWidth) + 32.0
+            let limitW = Double(availableWidth) + Self.truncationWidthSlack
             var idx = lo
             if idx < segments.count {
                 let firstStart = idx == 0 ? 0 : Int(segments[idx - 1].end)
@@ -510,21 +523,21 @@ struct LineFitter {
     ) -> (end: Int, visW: Double, metrics: LineFontMetrics, hitHardBreak: Bool) {
         let units = paragraphUnits()
         let pLen = para.range.count
-        var contextStart = max(0, start - 64)
+        var contextStart = max(0, start - Self.breakContextLength)
         for k in stride(from: start - 1, through: contextStart, by: -1)
         where TextLayoutEngine.endsLine(units[k]) {
             contextStart = k + 1
             break
         }
-        while contextStart < start && (0xDC00...0xDFFF).contains(units[contextStart]) {
+        while contextStart < start && UTF16.isTrailSurrogate(units[contextStart]) {
             contextStart += 1
         }
-        var windowEnd = min(pLen, start + 2_048)
+        var windowEnd = min(pLen, start + Self.breakWindowLength)
         for k in start..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
             windowEnd = units[k] == 0x0D && k + 1 < pLen && units[k + 1] == 0x0A ? k + 2 : k + 1
             break
         }
-        if windowEnd < pLen && (0xD800...0xDBFF).contains(units[windowEnd - 1]) { windowEnd += 1 }
+        if windowEnd < pLen && UTF16.isLeadSurrogate(units[windowEnd - 1]) { windowEnd += 1 }
         let typesetter = CTTypesetterCreateWithAttributedString(
             StyledText.attributedSlice(
                 of: ns, range: (base + contextStart)..<(base + windowEnd),
