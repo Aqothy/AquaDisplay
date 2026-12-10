@@ -65,6 +65,15 @@ public final class DisplayAppearance: @unchecked Sendable {
         )
     }
 
+    /// A copy with `theme` replaced, `nil` included (``with(colors:theme:themeVersion:)`` treats
+    /// `nil` as "keep").
+    func replacingTheme(_ theme: (any Sendable)?, version: Int) -> DisplayAppearance {
+        DisplayAppearance(
+            isDark: isDark, selectionColor: selectionColor,
+            inactiveSelectionColor: inactiveSelectionColor, colors: colors, theme: theme,
+            themeVersion: version)
+    }
+
     /// Default Light Mode appearance used before a platform host resolves system colors.
     public static let fallback = DisplayAppearance(
         isDark: false,

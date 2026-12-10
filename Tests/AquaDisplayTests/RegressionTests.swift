@@ -205,6 +205,16 @@ final class RegressionTests {
         #expect(controller.measuredItemSizes["a"] == nil)
         #expect(controller.layout.size(at: 0).height != 99)
     }
+
+    // MARK: - Theme
+
+    @Test func setThemeNilClearsTheTheme() {
+        let controller = DisplayController()
+        controller.setTheme("theme", version: 1)
+        controller.setTheme(nil, version: 2)
+        #expect(controller.context.theme(as: String.self) == nil)
+        #expect(controller.appearance.themeVersion == 2)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),

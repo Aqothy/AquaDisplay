@@ -213,7 +213,7 @@ extension DisplayController {
     ///
     /// Bump `version` whenever `theme` changes item geometry (such as font sizes or spacing).
     public func setTheme(_ theme: (any Sendable)?, version: Int) {
-        setAppearance(appearance.with(theme: theme, themeVersion: version))
+        setAppearance(appearance.replacingTheme(theme, version: version))
     }
 
     /// Handles platform typography environment changes (such as Dynamic Type or Bold Text).
