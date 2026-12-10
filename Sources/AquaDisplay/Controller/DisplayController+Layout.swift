@@ -42,7 +42,11 @@ extension DisplayController {
     /// as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
         if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
-        measuredItemSizes[entry.itemID] = entry.size
+        // A recorded size stops backfill from measuring the item, so it must be in the layout too.
+        if let index = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: index) {
+            measuredItemSizes[entry.itemID] = entry.size
+            if layout.size(at: index) != entry.size { setSizes([entry.itemID: entry.size]) }
+        }
         trimPreparedItems()
         if isAwaitingInitialAlignment {
             alignInitialIfPossible()

@@ -180,6 +180,31 @@ final class RegressionTests {
             #expect(controller.layout.size(at: index) == entry.size)
         }
     }
+
+    /// An entry stored for the current content must size its item, also inside a batch, where no
+    /// prepare job follows the splice to hide that it didn't.
+    @Test func storedEntrySizesItsItemInsideABatch() {
+        let controller = makeController()
+        controller.setItems([TestTextItem(id: "a", text: "a")])
+        controller.updating {
+            controller.replaceItems(1..<1, with: [TestTextItem(id: "b", text: "b")])
+            store(controller, height: 123, forItemAt: 1)
+        }
+        #expect(controller.layout.size(at: 1).height == 123)
+    }
+
+    /// An entry for content the item no longer has must not mark it measured: backfill skips
+    /// measured items, so it would never be sized.
+    @Test func storedEntryForOldContentLeavesTheItemToBackfill() {
+        let controller = makeController(laysOutItems: false)
+        controller.setItems([TestTextItem(id: "a", text: "old")])
+        let oldKey = controller.currentKey(forItemAt: 0)
+        controller.updateItems([(0, TestTextItem(id: "a", text: "new"))])
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "a", key: oldKey, content: EmptyPreparedItem(width: 400, height: 99)))
+        #expect(controller.measuredItemSizes["a"] == nil)
+        #expect(controller.layout.size(at: 0).height != 99)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
