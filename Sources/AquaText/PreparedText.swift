@@ -202,17 +202,15 @@ public final class PreparedText: Sendable {
             reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
-        var isPureASCII =
+        // Width tables hold single-glyph advances, so fonts with ASCII ligatures are measured by
+        // Core Text instead.
+        let isPureASCII =
             options.wraps
             && !styled.runs.contains(where: {
                 $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
+                    || RunFonts.table(for: $0.font.font, cache: &fontTableCache).hasASCIILigatures
             })
             && styled.text.utf8.withContiguousStorageIfAvailable(Self.isPurePrintableASCIIOrLF) == true
-        // Width tables hold single-glyph advances, so fonts with ASCII ligatures are measured by
-        // Core Text instead.
-        for run in styled.runs where isPureASCII {
-            isPureASCII = !RunFonts.table(for: run.font.font, cache: &fontTableCache).hasASCIILigatures
-        }
 
         func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
             let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
