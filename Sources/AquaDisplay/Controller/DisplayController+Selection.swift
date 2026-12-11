@@ -728,11 +728,13 @@ extension DisplayController {
     /// ``DisplayItem/selectionGroupID``, falling back to ``selectAll()`` when no group is active.
     public func selectCurrentGroup() {
         guard let selection, let idx = itemIndex.index(for: selection.anchor.itemID),
-            let groupID = itemSelectionGroups[idx]
+            let groupID = items[idx].selectionGroupID
         else { return selectAll() }
-        let isSelectableInGroup = { self.itemSelectionGroups[$0] == groupID && self.itemIndex.isSelectable(at: $0) }
-        guard let first = itemSelectionGroups.indices.first(where: isSelectableInGroup),
-            let last = itemSelectionGroups.indices.last(where: isSelectableInGroup),
+        let isSelectableInGroup = {
+            self.items[$0].selectionGroupID == groupID && self.itemIndex.isSelectable(at: $0)
+        }
+        guard let first = items.indices.first(where: isSelectableInGroup),
+            let last = items.indices.last(where: isSelectableInGroup),
             let len = selectableLength(ofItemAt: last)
         else { return selectAll() }
         setSelection(

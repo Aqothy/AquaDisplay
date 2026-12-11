@@ -19,14 +19,13 @@ public final class DisplayController {
     // Nonisolated to avoid the Swift isolated-deinit back-deployment runtime bug (swiftlang/swift#88036).
     nonisolated deinit {
         let retained: [any Sendable] = [
-            preparedCache.takeAll(), deferredBackfillResults, items, itemVersions,
-            itemSelectionGroups, layout, measuredItemSizes, rememberedSizes,
+            preparedCache.takeAll(), deferredBackfillResults, items, itemVersions, layout,
+            measuredItemSizes, rememberedSizes,
         ]
         let index = itemIndex.take()
         deferredBackfillResults = []
         items = []
         itemVersions = []
-        itemSelectionGroups = []
         layout = ListLayout()
         measuredItemSizes = [:]
         rememberedSizes = nil
@@ -60,8 +59,6 @@ public final class DisplayController {
     /// content of an ID even after the ID is removed and added again: results, cached entries, and
     /// mounted layers from the earlier content can't pass for the new one.
     @ObservationIgnored private var lastContentVersion = 0
-    // Mirrors `items[i].selectionGroupID`: avoids 19x slower existential dispatch during select-in-group.
-    @ObservationIgnored var itemSelectionGroups: [String?] = []
     @ObservationIgnored var itemIndex = ItemIndex()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
@@ -549,7 +546,6 @@ public final class DisplayController {
             items = newItems
             expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
             itemVersions = versions
-            itemSelectionGroups = newItems.map(\.selectionGroupID)
             itemIndex.replaceAll(
                 ids: ids, groups: newItems.map(\.groupID), spans: newItems.map(selectableSpan(for:)))
             layout.replaceSizes(in: 0..<layout.count, with: sizes)
@@ -670,7 +666,6 @@ public final class DisplayController {
             items.replaceSubrange(range, with: replacement)
             expandableCount += addedExpandables - removedExpandables
             itemVersions.replaceSubrange(range, with: newVersions)
-            itemSelectionGroups.replaceSubrange(range, with: replacement.map(\.selectionGroupID))
             itemIndex.replace(
                 range, ids: replacement.map(\.id), groups: replacement.map(\.groupID),
                 spans: replacement.map(selectableSpan(for:)))
@@ -727,7 +722,6 @@ public final class DisplayController {
                 if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
                 if item is any ExpandableDisplayItem { expandableCount += 1 }
                 items[index] = item
-                itemSelectionGroups[index] = item.selectionGroupID
                 if let preparedContent {
                     if let currentConstraint {
                         let entry = PreparedEntry(
