@@ -67,6 +67,34 @@
             }
         }
 
+        /// A size change from outside a layout pass (a background result, a stream) moves the scroll
+        /// position and document at once; Core Animation commits those at the end of the run loop
+        /// pass, before AppKit's next layout, so the item layers must move in the same pass.
+        @Test func sizeChangesPlaceItemLayersInTheSamePass() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 680, horizontalPadding: 16), scrollBehavior: .bottomPinned)
+            let controller = DisplayController(configuration: config)
+            controller.setItems((0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") })
+            let (window, _, document) = makeHostedView(controller: controller)
+            func mounted() -> [DisplayItemLayer] {
+                (document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
+                    .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
+            }
+            for _ in 0..<200 where mounted().isEmpty || controller.activity != .idle {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try withExtendedLifetime(window) {
+                let before = try #require(mounted().first { $0.itemID == "m29" }).frame
+                controller.setSizes(["m28": CGSize(width: 680, height: 90), "m29": CGSize(width: 680, height: 140)])
+                let layers = mounted()
+                #expect(layers.contains { $0.itemID == "m29" && $0.frame != before })
+                for layer in layers {
+                    let index = try #require(layer.itemID.flatMap { controller.itemIndex.index(for: $0) })
+                    #expect(layer.frame == controller.layout.frame(forItemAt: index))
+                }
+            }
+        }
+
         @Test func scrollableRegionKeepsSidewaysOffsetAcrossRemounts() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 400, horizontalPadding: 16),

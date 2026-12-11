@@ -83,6 +83,7 @@
         /// Whether the live scroll is a scroller's press, which ends when its tracking returns.
         private var isScrollerTracking = false
         private var isContentVisible = false
+        private var isPlacingItems = false
         private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
         var didHandleKeyCommand = false
 
@@ -332,6 +333,10 @@
         public func setNeedsItemPlacement() {
             mounter.invalidate()
             needsLayout = true
+            // AppKit lays views out on its display cycle, but Core Animation commits the scroll
+            // and document size changes that came with this request at the end of this run loop
+            // pass. Placing now keeps the item layers in the same commit, as UIKit's layout does.
+            if !isPlacingItems { placeItemsIfNeeded() }
         }
 
         public func setNeedsSelectionDisplay() {
@@ -367,6 +372,9 @@
 
         private func placeItems() {
             guard let clip, hasResolvedAppearance, controller.itemWidth > 0 else { return }
+            // Preparing visible items can resize them, which requests placement again.
+            isPlacingItems = true
+            defer { isPlacingItems = false }
             if isContentVisible {
                 controller.ensureVisibleItemsReady(in: clip.documentVisibleRect)
             }
