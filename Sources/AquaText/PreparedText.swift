@@ -202,22 +202,12 @@ public final class PreparedText: Sendable {
             reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
-        let asciiMode: Int =
-            if options.wraps
-                && !styled.runs.contains(where: {
-                    $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
-                })
-            {
-                styled.text.utf8.withContiguousStorageIfAvailable { buf -> Int in
-                    if Self.isPurePrintableASCIIOrLF(buf) { return 1 }
-                    let hasBOM =
-                        buf.count > 3 && buf.starts(with: [0xEF, 0xBB, 0xBF]) && buf[3] != 0x2D
-                    return hasBOM && Self.isPurePrintableASCIIOrLF(.init(rebasing: buf[3...]))
-                        ? 2 : 0
-                } ?? 0
-            } else {
-                0
-            }
+        let isPureASCII =
+            options.wraps
+            && !styled.runs.contains(where: {
+                $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
+            })
+            && styled.text.utf8.withContiguousStorageIfAvailable(Self.isPurePrintableASCIIOrLF) == true
 
         func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
             let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
@@ -260,20 +250,13 @@ public final class PreparedText: Sendable {
             }
         }
 
-        if asciiMode > 0 {
-            let hasBOM = asciiMode == 2
-            styled.text.utf8.withContiguousStorageIfAvailable { fullBytes in
+        if isPureASCII {
+            styled.text.utf8.withContiguousStorageIfAvailable { bytes in
                 buildAll { sp, pRange, runSlice in
-                    // The BOM is one UTF-16 unit but three UTF-8 bytes.
-                    let bomLead = hasBOM && pRange.lowerBound == 0
-                    let shift = hasBOM ? 2 : 0
-                    let bytes = fullBytes[
-                        (bomLead ? 3 : pRange.lowerBound + shift)..<(pRange.upperBound + shift)]
-                    return Self.preparePureASCIIParagraph(
+                    Self.preparePureASCIIParagraph(
                         styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
-                        units: .init(rebasing: bytes),
-                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache),
-                        leadingBOM: bomLead)
+                        units: .init(rebasing: bytes[pRange]),
+                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache))
                 }
             }
         } else {
@@ -461,14 +444,11 @@ public final class PreparedText: Sendable {
                 isPureASCII: false,
                 hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
         }
-        let leadingBOM =
-            nonASCIICount == 1 && pLen > 1 && units[0] == 0xFEFF && units[1] != 0x2D
-        if nonASCIICount == 0 || leadingBOM {
+        if nonASCIICount == 0 {
             return units.withUnsafeBufferPointer {
                 preparePureASCIIParagraph(
                     styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
-                    units: .init(rebasing: $0[(leadingBOM ? 1 : 0)...]), fonts: fonts,
-                    leadingBOM: leadingBOM)
+                    units: $0, fonts: fonts)
             }
         }
 

@@ -24,126 +24,117 @@ extension PreparedText {
     // Fused single-pass ASCII UAX #14 tokenizer, space-splitter, and width accumulator (zero intermediate array).
     static func preparePureASCIIParagraph<Unit: UnsignedInteger>(
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
-        units: UnsafeBufferPointer<Unit>, fonts: RunFonts, leadingBOM: Bool = false
+        units: UnsafeBufferPointer<Unit>, fonts: RunFonts
     ) -> Paragraph {
-        let (bomShift, n) = (leadingBOM ? 1 : 0, units.count)
-        let origin = range.lowerBound + bomShift
+        let n = units.count
+        let origin = range.lowerBound
         var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
         var segs: [PreparedSegment] = []
+        segs.reserveCapacity(max(8, n / 5))
+        var runIdx = runSlice.lowerBound
+        var tot: Double = 0
+        var vis: Double = 0
+        var visEnd = 0
+        var segM = LineFontMetrics.zero
+        var lb = ASCIILBState()
 
-        if n == 0 {  // The paragraph is only the BOM.
-            segs.append(
-                PreparedSegment(
-                    end: 1, totalWidth: 0, visibleWidth: 0,
-                    metricsIndex: segmentMetrics.index(of: fonts.defaultMetrics),
-                    isPrimaryOpp: true))
-        } else {
-            segs.reserveCapacity(max(8, n / 5))
-            var runIdx = runSlice.lowerBound
-            var tot: Double = 0
-            var vis: Double = 0
-            var visEnd = 0
-            var segM = leadingBOM ? fonts.defaultMetrics : LineFontMetrics.zero
-            var lb = ASCIILBState()
-
-            asciiLBClass.withUnsafeBufferPointer { cBuf in
-                asciiPairAction.withUnsafeBufferPointer { pBuf in
-                    var i = 0
-                    while i < n {
-                        while runIdx + 1 < runSlice.upperBound,
-                            origin + i >= allRuns[runIdx].range.upperBound
-                        { runIdx += 1 }
-                        let table = fonts.tables[runIdx - runSlice.lowerBound]
-                        let (hasKern, runMetrics) = (table.hasASCIIKerning, table.baseMetrics)
-                        let chunkEnd = min(n, max(i + 1, allRuns[runIdx].range.upperBound - origin))
-                        segM.formMax(runMetrics)
-                        table.asciiWidths.withUnsafeBufferPointer { wBuf in
-                            table.asciiKern.withUnsafeBufferPointer { kBuf in
-                                while i < chunkEnd {
-                                    var u = Int(units[i])
-                                    var c = cBuf[u]
-                                    // Fast inner loop for contiguous AL (letter) runs: AL never breaks before any class.
-                                    if c == LineBreakClass.al && i + 1 < chunkEnd {
-                                        lb = ASCIILBState(nonSPBefore: LineBreakClass.al)
-                                        if hasKern {
-                                            repeat {
-                                                let next = Int(units[i + 1])
-                                                tot +=
-                                                    Double(wBuf[u])
-                                                    + Double(kBuf[FontWidthTable.kernIndex(u, next)])
-                                                i += 1
-                                                u = next
-                                                c = cBuf[u]
-                                            } while c == LineBreakClass.al && i + 1 < chunkEnd
-                                        } else {
-                                            repeat {
-                                                tot += Double(wBuf[u])
-                                                i += 1
-                                                u = Int(units[i])
-                                                c = cBuf[u]
-                                            } while c == LineBreakClass.al && i + 1 < chunkEnd
-                                        }
-                                        vis = tot
-                                        visEnd = i
+        asciiLBClass.withUnsafeBufferPointer { cBuf in
+            asciiPairAction.withUnsafeBufferPointer { pBuf in
+                var i = 0
+                while i < n {
+                    while runIdx + 1 < runSlice.upperBound,
+                        origin + i >= allRuns[runIdx].range.upperBound
+                    { runIdx += 1 }
+                    let table = fonts.tables[runIdx - runSlice.lowerBound]
+                    let (hasKern, runMetrics) = (table.hasASCIIKerning, table.baseMetrics)
+                    let chunkEnd = min(n, max(i + 1, allRuns[runIdx].range.upperBound - origin))
+                    segM.formMax(runMetrics)
+                    table.asciiWidths.withUnsafeBufferPointer { wBuf in
+                        table.asciiKern.withUnsafeBufferPointer { kBuf in
+                            while i < chunkEnd {
+                                var u = Int(units[i])
+                                var c = cBuf[u]
+                                // Fast inner loop for contiguous AL (letter) runs: AL never breaks before any class.
+                                if c == LineBreakClass.al && i + 1 < chunkEnd {
+                                    lb = ASCIILBState(nonSPBefore: LineBreakClass.al)
+                                    if hasKern {
+                                        repeat {
+                                            let next = Int(units[i + 1])
+                                            tot +=
+                                                Double(wBuf[u])
+                                                + Double(kBuf[FontWidthTable.kernIndex(u, next)])
+                                            i += 1
+                                            u = next
+                                            c = cBuf[u]
+                                        } while c == LineBreakClass.al && i + 1 < chunkEnd
+                                    } else {
+                                        repeat {
+                                            tot += Double(wBuf[u])
+                                            i += 1
+                                            u = Int(units[i])
+                                            c = cBuf[u]
+                                        } while c == LineBreakClass.al && i + 1 < chunkEnd
                                     }
-
-                                    let nextIdx = i + 1
-                                    if c == LineBreakClass.lf {
-                                        segs.append(
-                                            PreparedSegment(
-                                                end: nextIdx + bomShift, totalWidth: tot,
-                                                visibleWidth: vis,
-                                                metricsIndex: segmentMetrics.index(of: segM),
-                                                isPrimaryOpp: true, isHardBreak: true))
-                                        tot = 0
-                                        vis = 0
-                                        visEnd = nextIdx
-                                        segM = nextIdx < chunkEnd ? runMetrics : .zero
-                                        lb = ASCIILBState()
-                                        i = nextIdx
-                                        continue
-                                    }
-                                    var w = Double(wBuf[u])
-                                    if hasKern, nextIdx < chunkEnd {
-                                        w += Double(kBuf[FontWidthTable.kernIndex(u, Int(units[nextIdx]))])
-                                    }
-                                    tot += w
-                                    if c != LineBreakClass.sp {
-                                        vis = tot
-                                        visEnd = nextIdx
-                                    }
-
-                                    let (prevNonSP, prevInNum) = lb.advance(c)
-                                    let nc = nextIdx < n ? cBuf[Int(units[nextIdx])] : LineBreakClass.end
-                                    // LF and SP never take a break before them (LB6, LB7).
-                                    if nc == LineBreakClass.lf || nc == LineBreakClass.sp {
-                                        i = nextIdx
-                                        continue
-                                    }
-                                    let action =
-                                        nc == LineBreakClass.end ? BreakAction.always : pBuf[Self.pairIndex(c, nc)]
-                                    let allow =
-                                        action == BreakAction.always
-                                        || (action != BreakAction.never
-                                            && Self.allowsBreak(
-                                                action, units: units, cBuf: cBuf, i: i,
-                                                nextIdx: nextIdx, n: n, prevNonSP: prevNonSP,
-                                                prevInNum: prevInNum, numClosed: lb.numClosed))
-                                    if allow || c == LineBreakClass.sp {
-                                        segs.append(
-                                            PreparedSegment(
-                                                end: nextIdx + bomShift, totalWidth: tot,
-                                                visibleWidth: vis,
-                                                metricsIndex: segmentMetrics.index(of: segM),
-                                                isPrimaryOpp: allow,
-                                                hasTrailingSpace: visEnd < nextIdx))
-                                        tot = 0
-                                        vis = 0
-                                        visEnd = nextIdx
-                                        segM = nextIdx < chunkEnd ? runMetrics : .zero
-                                    }
-                                    i = nextIdx
+                                    vis = tot
+                                    visEnd = i
                                 }
+
+                                let nextIdx = i + 1
+                                if c == LineBreakClass.lf {
+                                    segs.append(
+                                        PreparedSegment(
+                                            end: nextIdx, totalWidth: tot,
+                                            visibleWidth: vis,
+                                            metricsIndex: segmentMetrics.index(of: segM),
+                                            isPrimaryOpp: true, isHardBreak: true))
+                                    tot = 0
+                                    vis = 0
+                                    visEnd = nextIdx
+                                    segM = nextIdx < chunkEnd ? runMetrics : .zero
+                                    lb = ASCIILBState()
+                                    i = nextIdx
+                                    continue
+                                }
+                                var w = Double(wBuf[u])
+                                if hasKern, nextIdx < chunkEnd {
+                                    w += Double(kBuf[FontWidthTable.kernIndex(u, Int(units[nextIdx]))])
+                                }
+                                tot += w
+                                if c != LineBreakClass.sp {
+                                    vis = tot
+                                    visEnd = nextIdx
+                                }
+
+                                let (prevNonSP, prevInNum) = lb.advance(c)
+                                let nc = nextIdx < n ? cBuf[Int(units[nextIdx])] : LineBreakClass.end
+                                // LF and SP never take a break before them (LB6, LB7).
+                                if nc == LineBreakClass.lf || nc == LineBreakClass.sp {
+                                    i = nextIdx
+                                    continue
+                                }
+                                let action =
+                                    nc == LineBreakClass.end ? BreakAction.always : pBuf[Self.pairIndex(c, nc)]
+                                let allow =
+                                    action == BreakAction.always
+                                    || (action != BreakAction.never
+                                        && Self.allowsBreak(
+                                            action, units: units, cBuf: cBuf, i: i,
+                                            nextIdx: nextIdx, n: n, prevNonSP: prevNonSP,
+                                            prevInNum: prevInNum, numClosed: lb.numClosed))
+                                if allow || c == LineBreakClass.sp {
+                                    segs.append(
+                                        PreparedSegment(
+                                            end: nextIdx, totalWidth: tot,
+                                            visibleWidth: vis,
+                                            metricsIndex: segmentMetrics.index(of: segM),
+                                            isPrimaryOpp: allow,
+                                            hasTrailingSpace: visEnd < nextIdx))
+                                    tot = 0
+                                    vis = 0
+                                    visEnd = nextIdx
+                                    segM = nextIdx < chunkEnd ? runMetrics : .zero
+                                }
+                                i = nextIdx
                             }
                         }
                     }
@@ -154,7 +145,7 @@ extension PreparedText {
         return Paragraph(
             styled: styled, range: range, runSlice: runSlice, isRTL: false,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
-            content: .segments(segs), isPureASCII: !leadingBOM,
+            content: .segments(segs), isPureASCII: true,
             hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: false)
     }
 
