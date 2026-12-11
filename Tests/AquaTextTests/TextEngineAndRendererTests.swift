@@ -349,6 +349,33 @@ struct TextEngineAndRendererTests {
         }
     }
 
+    /// Fonts with default ASCII ligatures (fi, fl, Zapfino's contextual forms) are measured as
+    /// Core Text draws them, not glyph by glyph from the width table.
+    @Test func asciiLigatureFontsMeasureAsCoreTextDraws() {
+        let text = String(
+            repeating: "Office affluent waffles fit five fluffy fjords; the effect is difficult to fix. ",
+            count: 4)
+        for name in ["Zapfino", "Didot", "Futura-Medium"] {
+            let font = TextFont(font: CTFontCreateWithName(name as CFString, 15, nil))
+            #expect(FontWidthTable.table(for: font).hasASCIILigatures, "\(name) has no ASCII ligatures")
+            let st = StyledText(text, font: font)
+            let prepared = PreparedText(st)
+            let attr = StyledText.attributedSlice(
+                of: st.text as NSString, range: 0..<st.length, runs: st.runs)
+            let ts = CTTypesetterCreateWithAttributedString(attr)
+            for width: CGFloat in [180, 333, 640] {
+                var ctRanges: [Range<Int>] = []
+                var start = 0
+                while start < st.length {
+                    let count = max(1, CTTypesetterSuggestLineBreak(ts, start, Double(width)))
+                    ctRanges.append(start..<(start + count))
+                    start += count
+                }
+                #expect(prepared.fit(width: width).lines.map(\.range) == ctRanges, "\(name) at \(width)")
+            }
+        }
+    }
+
     @Test func nonSFFontWidthTableKerningMatchesCoreText() {
         for name in ["Helvetica", "Georgia", "Avenir-Book", "TimesNewRomanPSMT"] {
             let ct = CTFontCreateWithName(name as CFString, 15, nil)

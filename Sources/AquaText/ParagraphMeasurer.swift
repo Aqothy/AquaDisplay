@@ -63,11 +63,6 @@ struct ParagraphMeasurer {
                 high = k
                 break
             }
-            if !hasBiDi && units[low..<high].allSatisfy(Self.isSafeASCII) {
-                measureASCII(windowStart..<windowEnd)
-                windowStart = windowEnd
-                continue
-            }
             let slice = StyledText.attributedSlice(
                 of: text, range: (start + low)..<(start + high), runs: runs,
                 baseWritingDirection: direction)

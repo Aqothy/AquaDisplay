@@ -202,12 +202,17 @@ public final class PreparedText: Sendable {
             reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
-        let isPureASCII =
+        var isPureASCII =
             options.wraps
             && !styled.runs.contains(where: {
                 $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
             })
             && styled.text.utf8.withContiguousStorageIfAvailable(Self.isPurePrintableASCIIOrLF) == true
+        // Width tables hold single-glyph advances, so fonts with ASCII ligatures are measured by
+        // Core Text instead.
+        for run in styled.runs where isPureASCII {
+            isPureASCII = !RunFonts.table(for: run.font.font, cache: &fontTableCache).hasASCIILigatures
+        }
 
         func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
             let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
@@ -377,15 +382,20 @@ public final class PreparedText: Sendable {
                 }
                 if run.tabInterval > 0 { hasTabs = true }
                 if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
-                let font = run.font.font
-                if let hit = cache.first(where: { $0.font === font || CFEqual($0.font, font) }) {
-                    tables.append(hit.table)
-                } else {
-                    let t = FontWidthTable.table(for: font)
-                    cache.append((font, t))
-                    tables.append(t)
-                }
+                tables.append(Self.table(for: run.font.font, cache: &cache))
             }
+        }
+
+        /// The width table for `font`, from `cache` (one prepared text's fonts) when it has it.
+        static func table(
+            for font: CTFont, cache: inout [(font: CTFont, table: FontWidthTable)]
+        ) -> FontWidthTable {
+            if let hit = cache.first(where: { $0.font === font || CFEqual($0.font, font) }) {
+                return hit.table
+            }
+            let table = FontWidthTable.table(for: font)
+            cache.append((font, table))
+            return table
         }
         var defaultMetrics: LineFontMetrics { tables[0].baseMetrics }
     }
@@ -444,7 +454,7 @@ public final class PreparedText: Sendable {
                 isPureASCII: false,
                 hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
         }
-        if nonASCIICount == 0 {
+        if nonASCIICount == 0, !fonts.tables.contains(where: \.hasASCIILigatures) {
             return units.withUnsafeBufferPointer {
                 preparePureASCIIParagraph(
                     styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
