@@ -226,24 +226,21 @@
         @objc private func liveScrollWillStart(_ notification: Notification) {
             isLiveScrolling = true
             controller.noteActivity()
-            // A scroller tracks a press in a nested event-tracking loop, with its pressed part
-            // set until the loop returns. When a paging click's scroll is still animating at
-            // that point, AppKit leaves `didEndLiveScroll` to the animation, which never posts
-            // it. A default-mode perform runs once the loop has returned.
+            // Works around an AppKit bug: when a click in a scroller's track is still animating
+            // its page scroll as the press ends, AppKit hands `didEndLiveScroll` to the animation,
+            // which never posts it, so the view would stay live-scrolling. A scroller tracks a
+            // press in a nested event-tracking loop with its pressed part set, and a default-mode
+            // perform runs only once that loop has returned, so it ends the live scroll then.
+            // Harmless if AppKit posts the end itself: the perform then finds nothing to end.
             let scrollView = notification.object as? NSScrollView
             isScrollerTracking = [scrollView?.verticalScroller, scrollView?.horizontalScroller]
                 .contains { ($0?.hitPart ?? .noPart) != .noPart }
             guard isScrollerTracking else { return }
-            NSObject.cancelPreviousPerformRequests(
-                withTarget: self, selector: #selector(scrollerTrackingDidReturn), object: nil)
-            perform(
-                #selector(scrollerTrackingDidReturn), with: nil, afterDelay: 0,
-                inModes: [.default])
+            perform(#selector(scrollerTrackingDidReturn), with: nil, afterDelay: 0, inModes: [.default])
         }
 
         @objc private func scrollerTrackingDidReturn() {
-            guard isScrollerTracking, isLiveScrolling else { return }
-            liveScrollDidEnd()
+            if isScrollerTracking { liveScrollDidEnd() }
         }
 
         @objc private func liveScrollDidEnd() {
