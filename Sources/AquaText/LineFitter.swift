@@ -81,7 +81,7 @@ struct LineFitter {
         hasBiDiUnits = para.hasBiDiUnits
         isFirstLine = true
         units = nil
-        bidiIsRTL = hasBiDiUnits && TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base)
+        bidiIsRTL = hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(ns, startingAt: base)
         switch para.content {
         case .segments(let segments): fitSegments(segments, of: para)
         case .coreTextHardLines(let hardLines): fit(hardLines)
@@ -137,7 +137,7 @@ struct LineFitter {
         if isHardBreak, hasBiDiUnits, end < paragraphLength,
             TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
         {
-            bidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base + end)
+            bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
         }
     }
 
@@ -199,7 +199,7 @@ struct LineFitter {
         if lineEndsWithNewline, hasBiDiUnits, end < paragraphLength,
             TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
         {
-            bidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: base + end)
+            bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
         }
     }
 

@@ -46,7 +46,7 @@ struct ParagraphMeasurer {
         let count = units.count
         var direction: CTWritingDirection? =
             hasBiDi
-            ? (TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start)
+            ? (TextLayoutEngine.paragraphIsRTL(text, startingAt: start)
                 ? .rightToLeft : .leftToRight) : nil
         var windowStart = 0
         while windowStart < count {
@@ -74,7 +74,7 @@ struct ParagraphMeasurer {
                 && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
             {
                 direction =
-                    TextLayoutEngine.bidiParagraphIsRTL(text, startingAt: start + windowEnd)
+                    TextLayoutEngine.paragraphIsRTL(text, startingAt: start + windowEnd)
                     ? .rightToLeft : .leftToRight
             }
             windowStart = windowEnd

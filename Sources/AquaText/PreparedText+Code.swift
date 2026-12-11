@@ -179,7 +179,7 @@ extension PreparedText {
         var out: [CoreTextHardLine] = []
         var pos = 0
         var bidiIsRTL =
-            hasBiDi && TextLayoutEngine.bidiParagraphIsRTL(nsString, startingAt: pStart)
+            hasBiDi && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart)
         var runCursor = runSlice.lowerBound
         while pos < length {
             var hardEnd = pos
@@ -218,7 +218,7 @@ extension PreparedText {
             if isHard, hasBiDi, hardEnd < length,
                 TextLayoutEngine.isBiDiParagraphSeparator(units[hardEnd - 1])
             {
-                bidiIsRTL = TextLayoutEngine.bidiParagraphIsRTL(
+                bidiIsRTL = TextLayoutEngine.paragraphIsRTL(
                     nsString, startingAt: pStart + hardEnd)
             }
             pos = hardEnd

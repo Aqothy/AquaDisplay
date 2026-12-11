@@ -51,7 +51,8 @@ struct EngineFuzzTests {
             let opts = TextLayoutOptions(lineSpacing: 2)
             let prepared = PreparedText(styled, options: opts)
             let ns = styled.text as NSString
-            // Paragraphs as AquaText lays them out, each with its newline and its resolved direction.
+            // Paragraphs as AquaText lays them out, each with its newline. Core Text resolves
+            // their direction itself.
             var paragraphs: [Range<Int>] = []
             var start = 0
             for i in 0..<ns.length where ns.character(at: i) == 0x0A {
@@ -59,12 +60,9 @@ struct EngineFuzzTests {
                 start = i + 1
             }
             if start < ns.length { paragraphs.append(start..<ns.length) }
-            let typesetters = paragraphs.map { paragraph in
-                let isRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: paragraph.lowerBound)
-                return CTTypesetterCreateWithAttributedString(
-                    StyledText.attributedSlice(
-                        of: ns, range: paragraph, runs: styled.runs,
-                        baseWritingDirection: isRTL ? .rightToLeft : .leftToRight))
+            let typesetters = paragraphs.map {
+                CTTypesetterCreateWithAttributedString(
+                    StyledText.attributedSlice(of: ns, range: $0, runs: styled.runs))
             }
 
             for width in widths {

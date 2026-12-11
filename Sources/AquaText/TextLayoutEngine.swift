@@ -116,70 +116,55 @@ public enum TextLayoutEngine {
     }
 
     /// Returns whether `u` falls in a Unicode block or format range that can trigger right-to-left
-    /// reordering.
+    /// reordering. A superset of the units of every right-to-left character in
+    /// ``strongClassRuns`` and every explicit directional control.
     static func isBiDiCodeUnit(_ u: unichar) -> Bool {
         (u >= 0x0590 && u <= 0x08FF) || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
             || (u >= 0x2066 && u <= 0x2069) || (u >= 0xD802 && u <= 0xD803)
             || (u >= 0xD83A && u <= 0xD83B)
-            || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFC)
+            // Apple assigns right-to-left classes to some of its private-use characters.
+            || (u >= 0xF882 && u <= 0xF89E)
+            || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFE)
     }
 
-    @inline(__always)
-    private static func strongDirection(of u: unichar) -> Bool? {
-        if endsLine(u) || (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) { return false }
-        if u >= 0x0590 {
-            if u == 0x061C || u == 0x200F || u == 0xD802 || u == 0xD803 || u == 0xD83A
-                || u == 0xD83B
-                || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFC)
-            {
-                return true
-            }
-            if u <= 0x08FF { return UnicodeScalar(u)?.properties.isAlphabetic == true ? true : nil }
-            if u == 0x200E || UnicodeScalar(u)?.properties.isAlphabetic == true { return false }
-        } else if u >= 0x00C0, UnicodeScalar(u)?.properties.isAlphabetic == true {
-            return false
+    /// Whether `scalar` is strong right-to-left (`true`), strong left-to-right (`false`), or
+    /// neither (`nil`), by its bidi class in ``strongClassRuns``.
+    static func strongDirection(of scalar: UInt32) -> Bool? {
+        var (low, high) = (0, strongClassRuns.count)
+        // The last run starting at or before `scalar`.
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if strongClassRuns[mid] >> 2 <= scalar { low = mid } else { high = mid }
         }
-        return nil
+        switch strongClassRuns[low] & 3 {
+        case 0: return false
+        case 1: return true
+        default: return nil
+        }
     }
 
-    /// Resolves whether the paragraph starting at UTF-16 offset `start` is right-to-left using
-    /// UAX #9 P2/P3 first-strong-character detection, stopping at any line break.
+    /// Resolves whether the paragraph starting at UTF-16 offset `start` is right-to-left by its
+    /// first strong character (UAX #9 P2/P3), as Core Text does: the scan stops at the paragraph's
+    /// end and skips text inside isolates. A paragraph without one is left-to-right.
     static func paragraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
-        scanIsRTL(string, startingAt: start, bidiParagraph: false)
-    }
-
-    static func bidiParagraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
-        scanIsRTL(string, startingAt: start, bidiParagraph: true)
-    }
-
-    private static func scanIsRTL(_ string: NSString, startingAt start: Int, bidiParagraph: Bool)
-        -> Bool
-    {
         let length = string.length
+        var isolateDepth = 0
         var i = max(0, start)
         while i < length {
             let u = string.character(at: i)
-            if bidiParagraph {
-                if isBiDiParagraphSeparator(u) { return false }
-                if endsLine(u) {
-                    i += 1
-                    continue
-                }
-                if u >= 0xD800 && u <= 0xDBFF, i + 1 < length {
-                    let lo = string.character(at: i + 1)
-                    if lo >= 0xDC00 && lo <= 0xDFFF {
-                        let cp = 0x10000 + ((UInt32(u - 0xD800) << 10) | UInt32(lo - 0xDC00))
-                        if (cp >= 0x10800 && cp <= 0x10FFF) || (cp >= 0x1E800 && cp <= 0x1EFFF) {
-                            return true
-                        }
-                        if UnicodeScalar(cp)?.properties.isAlphabetic == true { return false }
-                        i += 2
-                        continue
-                    }
-                }
-            }
-            if let isRTL = strongDirection(of: u) { return isRTL }
+            if isBiDiParagraphSeparator(u) { return false }
+            var scalar = UInt32(u)
             i += 1
+            if UTF16.isLeadSurrogate(u), i < length, UTF16.isTrailSurrogate(string.character(at: i)) {
+                scalar = 0x10000 + (UInt32(u - 0xD800) << 10) + UInt32(string.character(at: i) - 0xDC00)
+                i += 1
+            }
+            switch scalar {
+            case 0x2066...0x2068: isolateDepth += 1  // LRI, RLI, FSI
+            case 0x2069: isolateDepth = max(0, isolateDepth - 1)  // PDI
+            default:
+                if isolateDepth == 0, let isRTL = strongDirection(of: scalar) { return isRTL }
+            }
         }
         return false
     }

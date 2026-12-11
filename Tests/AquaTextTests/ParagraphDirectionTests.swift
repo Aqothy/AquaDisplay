@@ -1,0 +1,83 @@
+import CoreText
+import Foundation
+import Testing
+
+@testable import AquaText
+
+// Serialized: Core Text framesetters created on several threads at once deadlocked here.
+@Suite(.serialized)
+struct ParagraphDirectionTests {
+    /// Helvetica without a cascade list: direction doesn't depend on glyphs, so Core Text needn't
+    /// search other fonts for missing ones.
+    static let font = TextFont(
+        font: CTFontCreateWithFontDescriptor(
+            CTFontDescriptorCreateWithAttributes(
+                [kCTFontNameAttribute: "Helvetica", kCTFontCascadeListAttribute: [] as CFArray] as CFDictionary),
+            12, nil))
+
+    /// Core Text's direction for the paragraph `text` starts with: natural alignment flushes a
+    /// paragraph's lines to its start edge, which is the right edge when it is right-to-left.
+    static func coreTextIsRTL(_ text: String) -> Bool {
+        let width: CGFloat = 10_000
+        let attributed = NSAttributedString(
+            string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font.font])
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 1_000), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(), path, nil)
+        var origin = CGPoint.zero
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
+        return origin.x > width / 2
+    }
+
+    @Test(arguments: [
+        "🇸🇦 مرحبا بكم",  // regional indicators are left-to-right
+        "؟ what does this mean",  // Arabic question mark: right-to-left
+        "׳ quoted",  // Hebrew geresh: right-to-left
+        "\u{F8FF} שלום",  // private use
+        "😀 مرحبا", "123 مرحبا", "\tمرحبا", "plain", "مرحبا",
+        "\u{2067}abc\u{2069} مرحبا",  // text inside an isolate is skipped
+        "\u{2066}مرحبا\u{2069} abc", "\u{2068}مرحبا\u{2069} abc",
+        "\u{2066}\u{2067}abc\u{2069}def\u{2069} مرحبا",  // nested isolates
+        "\u{2067}abc",  // an unterminated isolate runs to the paragraph's end
+        "\u{2069}مرحبا abc",  // a PDI without an initiator
+        "\u{202B}abc مرحبا", "\u{202E}abc",  // embeddings and overrides are not skipped
+        "\u{200F}abc", "\u{061C}abc", "\u{200E}مرحبا",  // RLM, ALM, LRM
+        "\u{2028}مرحبا", "\u{000B}مرحبا", "\u{000C}مرحبا",  // line separators don't end a paragraph
+        "\u{05B0}abc",  // a combining mark is not strong
+    ])
+    func paragraphDirectionMatchesCoreText(_ text: String) {
+        #expect(TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0) == Self.coreTextIsRTL(text))
+    }
+
+    /// The generated table agrees with Core Text at both ends of every run, and the bidi gate lets
+    /// through every right-to-left character. Fails when an OS update changes Unicode's classes:
+    /// run `scripts/generate-bidi-classes.py` again.
+    @Test func paragraphDirectionTableMatchesCoreText() {
+        let runs = TextLayoutEngine.strongClassRuns
+        let starts = runs.map { $0 >> 2 }
+        let boundaries = Set(starts + starts.dropFirst().map { $0 - 1 } + [0x10FFFF])
+        // Paragraph separators and isolate controls are not first-strong candidates.
+        let skipped: Set<UInt32> = [0x0A, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2029, 0x2066, 0x2067, 0x2068, 0x2069]
+        var mismatches: [String] = []
+        for value in boundaries.sorted() where !skipped.contains(value) {
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            for follower in ["\u{0628}", "a"] {
+                let text = String(Character(scalar)) + follower
+                if TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0) != Self.coreTextIsRTL(text) {
+                    mismatches.append("U+\(String(value, radix: 16, uppercase: true)) before \(follower)")
+                }
+            }
+        }
+        #expect(mismatches.isEmpty, "\(mismatches.prefix(20))")
+
+        for (index, run) in runs.enumerated() where run & 3 == 1 {
+            let end = index + 1 < runs.count ? runs[index + 1] >> 2 : 0x110000
+            for value in (run >> 2)..<end {
+                guard let scalar = Unicode.Scalar(value) else { continue }
+                #expect(
+                    String(scalar).utf16.contains(where: TextLayoutEngine.isBiDiCodeUnit),
+                    "U+\(String(value, radix: 16, uppercase: true)) is right-to-left but not a bidi unit")
+            }
+        }
+    }
+}
