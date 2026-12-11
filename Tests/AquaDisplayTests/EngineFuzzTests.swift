@@ -19,23 +19,31 @@ struct EngineFuzzTests {
         let bodyFont = TestFonts.body
         let boldFont = TestFonts.body.with(bold: true, italic: false)
         let codeFont = TestFonts.code
+        // Fonts with ASCII ligatures and kerning, which the width tables must not flatten.
+        let namedFonts = ["Didot", "Futura-Medium", "Georgia", "Zapfino"].map {
+            TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil))
+        }
         let pieces = [
             "alpha ", "beta-gamma ", "12:34 ", "$(.5) ", "AVToWaVe ", "日本語 ", "Кириллица ",
             "مرحبا ", "שלום ", "हिन्दी ", "👩🏽‍💻 ", "🇨🇦 ", "café ", "a\tb ", "line\nnext ",
-            "superlongunbrokenidentifier0123456789 ", "— ", "«quoted» ",
+            "superlongunbrokenidentifier0123456789 ", "— ", "«quoted» ", "office fluffy ",
         ]
+        // Pure-ASCII text takes its own measuring path, so a third of the texts are ASCII only.
+        let asciiPieces = pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
         let widths: [CGFloat] = [120, 240, 420, 680]
         let iterations = 25 * Self.scale
 
         for _ in 0..<iterations {
             var styled = StyledText()
             let count = rng.int(in: 3..<24)
+            let isASCIIOnly = rng.int(in: 0..<3) == 0
             for _ in 0..<count {
-                let piece = rng.pick(pieces)
+                let piece = rng.pick(isASCIIOnly ? asciiPieces : pieces)
                 let font: TextFont =
-                    switch rng.int(in: 0..<6) {
+                    switch rng.int(in: 0..<8) {
                     case 0: boldFont
                     case 1: codeFont
+                    case 2, 3: rng.pick(namedFonts)
                     default: bodyFont
                     }
                 styled.append(piece, font: font, style: TextRunStyle())
@@ -43,9 +51,21 @@ struct EngineFuzzTests {
             let opts = TextLayoutOptions(lineSpacing: 2)
             let prepared = PreparedText(styled, options: opts)
             let ns = styled.text as NSString
-            let fullAttr = StyledText.attributedSlice(
-                of: ns, range: 0..<styled.length, runs: styled.runs, baseWritingDirection: nil)
-            let typesetter = CTTypesetterCreateWithAttributedString(fullAttr)
+            // Paragraphs as AquaText lays them out, each with its newline and its resolved direction.
+            var paragraphs: [Range<Int>] = []
+            var start = 0
+            for i in 0..<ns.length where ns.character(at: i) == 0x0A {
+                paragraphs.append(start..<(i + 1))
+                start = i + 1
+            }
+            if start < ns.length { paragraphs.append(start..<ns.length) }
+            let typesetters = paragraphs.map { paragraph in
+                let isRTL = TextLayoutEngine.bidiParagraphIsRTL(ns, startingAt: paragraph.lowerBound)
+                return CTTypesetterCreateWithAttributedString(
+                    StyledText.attributedSlice(
+                        of: ns, range: paragraph, runs: styled.runs,
+                        baseWritingDirection: isRTL ? .rightToLeft : .leftToRight))
+            }
 
             for width in widths {
                 let layout = prepared.fit(width: width)
@@ -60,19 +80,26 @@ struct EngineFuzzTests {
                 }
                 #expect(cursor == styled.length)
 
-                // Compare line breaks against CTTypesetter on single-paragraph runs without hard breaks.
-                if !styled.text.contains("\n") && !styled.text.contains("\t") {
-                    var ctCursor = 0
-                    var ctRanges: [Range<Int>] = []
-                    while ctCursor < styled.length {
-                        let len = CTTypesetterSuggestLineBreak(typesetter, ctCursor, Double(width))
+                // Each paragraph breaks where CTTypesetter breaks it, and each line is as wide
+                // as Core Text sets it, trailing whitespace excluded.
+                var expected: [(range: Range<Int>, width: CGFloat)] = []
+                for (paragraph, typesetter) in zip(paragraphs, typesetters) {
+                    var offset = 0
+                    while offset < paragraph.count {
+                        let len = CTTypesetterSuggestLineBreak(typesetter, offset, Double(width))
                         guard len > 0 else { break }
-                        ctRanges.append(ctCursor..<(ctCursor + len))
-                        ctCursor += len
+                        let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
+                        let visible =
+                            CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+                        let lower = paragraph.lowerBound + offset
+                        expected.append((lower..<(lower + len), CGFloat(visible)))
+                        offset += len
                     }
-                    #expect(
-                        layout.lines.map(\.range) == ctRanges,
-                        "width=\(width) text=\(styled.text.debugDescription)")
+                }
+                let context = "width=\(width) text=\(styled.text.debugDescription)"
+                #expect(layout.lines.map(\.range) == expected.map(\.range), "\(context)")
+                for (line, core) in zip(layout.lines, expected) where line.range == core.range {
+                    #expect(abs(line.width - core.width) <= 0.01, "line \(line.range) \(context)")
                 }
             }
         }
