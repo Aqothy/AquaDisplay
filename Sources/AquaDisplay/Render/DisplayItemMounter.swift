@@ -202,7 +202,10 @@ final class DisplayItemMounter {
         for (id, layer) in mounted where layer.placementStamp != stamp {
             if let index = controller.itemIndex.index(for: id) {
                 let frame = geometry.frame(forItemAt: index)
-                if frame.intersects(kept) {
+                // Moving keeps the height the layer was drawn at. An item whose height changed
+                // outside the drawn rect (re-prepared after a width change) would cover the items
+                // after it, so its layer is dropped and drawn again once it's in the drawn rect.
+                if frame.intersects(kept), layer.placedFrame.height == frame.height {
                     if layer.placedFrame.origin != frame.origin {
                         layer.placedFrame.origin = frame.origin
                         layer.frame = layer.placedFrame

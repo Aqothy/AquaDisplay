@@ -208,6 +208,47 @@ final class RegressionTests {
         #expect(controller.layout.size(at: 0).height != 99)
     }
 
+    // MARK: - Placement
+
+    /// Mounted layers outside the drawn rect used to be only moved, keeping the size they were
+    /// drawn at. Widening shortens every message, so one just above the viewport, re-prepared
+    /// there, hung its old text over the messages after it.
+    @Test func widthChangeLeavesNoLayerLongerThanItsItem() async {
+        let controller = makeController()
+        controller.setItems((0..<6).map { WrappingItem(id: "m\($0)") })
+        for index in 0..<6 { store(controller, height: 600, forItemAt: index) }
+        await settle(controller)
+        let mounter = DisplayItemMounter(container: CALayer())
+        func place() {
+            let size = host.viewport?.size ?? .zero
+            mounter.invalidate()
+            mounter.place(
+                controller, visible: CGRect(origin: CGPoint(x: 0, y: host.viewportTop), size: size),
+                documentWidth: size.width, appearance: .testAppearance, scale: 2, showsContent: true)
+        }
+        for top: CGFloat in [900, 1500] {
+            host.setViewportTop(top)
+            controller.viewportDidChange()
+            place()
+        }
+
+        // With frame ticks, as in the apps, a width change draws only the visible rect.
+        host.deliversFrameTicks = true
+        host.viewport = DisplayViewport(size: CGSize(width: 800, height: 300))
+        controller.viewportDidChange()
+        // Urgent work finishes for the messages above the viewport, outside the drawn rect.
+        for index in 0..<2 { store(controller, height: 300, forItemAt: index) }
+        place()
+
+        let layers = mounter.container.sublayers?.compactMap { $0 as? DisplayItemLayer } ?? []
+        for layer in layers {
+            guard let index = layer.itemID.flatMap({ controller.itemIndex.index(for: $0) }) else { continue }
+            #expect(layer.frame.height == controller.layout.frame(forItemAt: index).height, "\(layer.itemID ?? "")")
+        }
+        let frames = layers.map(\.frame).sorted { $0.minY < $1.minY }
+        for (upper, lower) in zip(frames, frames.dropFirst()) { #expect(upper.maxY <= lower.minY) }
+    }
+
     // MARK: - Theme
 
     @Test func setThemeNilClearsTheTheme() {
@@ -305,4 +346,22 @@ private func eventually(within timeout: Duration = .seconds(2), _ condition: () 
         try? await Task.sleep(for: .milliseconds(1))
     }
     return true
+}
+
+/// An item that gets shorter as it gets wider, as wrapped text does.
+private struct WrappingItem: DisplayItem {
+    let id: String
+
+    func isContentEqual(to other: any DisplayItem) -> Bool { (other as? WrappingItem)?.id == id }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 240_000 / constraint.width)
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext,
+        previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: 240_000 / constraint.width)
+    }
 }
