@@ -164,6 +164,14 @@
             ]
             defer { observers.forEach(NotificationCenter.default.removeObserver) }
             let scroller = try #require(scrollView.verticalScroller)
+            // A track click pages unless "Jump to the spot that's clicked" is on, which drags the
+            // knob until a real mouse-up. Page here whatever the user chose, without writing it.
+            // AppKit reads the setting once per process: keep this the only test clicking a scroller.
+            let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            UserDefaults.standard.setVolatileDomain(
+                arguments.merging(["AppleScrollerPagingBehavior": false]) { $1 },
+                forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
             // Below the knob, which rests at the top.
             let pagingArea = NSPoint(x: scroller.bounds.midX, y: scroller.bounds.maxY - 4)
             let press = try #require(
