@@ -2,6 +2,7 @@
     import AppKit
     import CoreGraphics
     import Foundation
+    import Synchronization
     import Testing
     @testable import AquaDisplay
 
@@ -103,6 +104,68 @@
                 document.layoutSubtreeIfNeeded()
                 #expect(abs((document.scrollableRegions["code"]?.scrollX ?? 0) - 180) < 2)
             }
+        }
+
+        /// A click in the scroller's paging area posts `willStartLiveScroll`, but AppKit hands
+        /// the matching `didEndLiveScroll` to the page scroll's animation, which never posts it.
+        /// The live scroll must still end once the click's tracking returns.
+        /// Runs the main run loop in its default mode, as the app's event loop does between events.
+        private func runDefaultMode(seconds: TimeInterval) {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+        }
+
+        @Test func scrollerPagingClickEndsLiveScroll() async throws {
+            let controller = DisplayController()
+            controller.setItems((0..<200).map { TestTextItem(id: "m\($0)", text: "Message \($0)") })
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            scrollView.scrollerStyle = .legacy
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let began = Mutex(0)
+            let ended = Mutex(0)
+            let observers = [
+                NotificationCenter.default.addObserver(
+                    forName: NSScrollView.willStartLiveScrollNotification, object: scrollView,
+                    queue: nil
+                ) { _ in began.withLock { $0 += 1 } },
+                NotificationCenter.default.addObserver(
+                    forName: NSScrollView.didEndLiveScrollNotification, object: scrollView,
+                    queue: nil
+                ) { _ in ended.withLock { $0 += 1 } },
+            ]
+            defer { observers.forEach(NotificationCenter.default.removeObserver) }
+            let scroller = try #require(scrollView.verticalScroller)
+            // Below the knob, which rests at the top.
+            let pagingArea = NSPoint(x: scroller.bounds.midX, y: scroller.bounds.maxY - 4)
+            let press = try #require(
+                NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: scroller.convert(pagingArea, to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let top = document.viewportTop
+            // The window is offscreen, so hand the press to the scroller as its window would.
+            scroller.mouseDown(with: press)
+            runDefaultMode(seconds: 0.5)
+            withExtendedLifetime(window) {
+                #expect(document.viewportTop > top)
+                #expect(began.withLock { $0 } > 0)
+                #expect(ended.withLock { $0 } == 0)
+                #expect(!document.isLiveScrolling)
+            }
+        }
+
+        /// A trackpad gesture's live scroll lasts until AppKit ends it, however long the fingers rest.
+        @Test func gestureLiveScrollLastsUntilItsEnd() {
+            let controller = DisplayController()
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            NotificationCenter.default.post(
+                name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            runDefaultMode(seconds: 0.05)
+            withExtendedLifetime(window) { #expect(document.isLiveScrolling) }
+            NotificationCenter.default.post(
+                name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            #expect(!document.isLiveScrolling)
         }
 
         @Test func selectAllAndCopyProducesExactPlainText() async throws {

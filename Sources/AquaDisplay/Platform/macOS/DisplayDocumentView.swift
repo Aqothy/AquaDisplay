@@ -80,6 +80,8 @@
         private var displayLink: CADisplayLink?
         private var needsFrames = false
         public private(set) var isLiveScrolling = false
+        /// Whether the live scroll is a scroller's press, which ends when its tracking returns.
+        private var isScrollerTracking = false
         private var isContentVisible = false
         private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
         var didHandleKeyCommand = false
@@ -141,6 +143,7 @@
             NotificationCenter.default.removeObserver(self)
             guard window != nil, let clip else {
                 isLiveScrolling = false
+                isScrollerTracking = false
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil
@@ -163,7 +166,7 @@
                 object: clip)
             if let scrollView = enclosingScrollView {
                 NotificationCenter.default.addObserver(
-                    self, selector: #selector(liveScrollWillStart),
+                    self, selector: #selector(liveScrollWillStart(_:)),
                     name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
                 NotificationCenter.default.addObserver(
                     self, selector: #selector(liveScrollDidEnd),
@@ -220,13 +223,32 @@
             placeItemsIfNeeded()
         }
 
-        @objc private func liveScrollWillStart() {
+        @objc private func liveScrollWillStart(_ notification: Notification) {
             isLiveScrolling = true
             controller.noteActivity()
+            // A scroller tracks a press in a nested event-tracking loop, with its pressed part
+            // set until the loop returns. When a paging click's scroll is still animating at
+            // that point, AppKit leaves `didEndLiveScroll` to the animation, which never posts
+            // it. A default-mode perform runs once the loop has returned.
+            let scrollView = notification.object as? NSScrollView
+            isScrollerTracking = [scrollView?.verticalScroller, scrollView?.horizontalScroller]
+                .contains { ($0?.hitPart ?? .noPart) != .noPart }
+            guard isScrollerTracking else { return }
+            NSObject.cancelPreviousPerformRequests(
+                withTarget: self, selector: #selector(scrollerTrackingDidReturn), object: nil)
+            perform(
+                #selector(scrollerTrackingDidReturn), with: nil, afterDelay: 0,
+                inModes: [.default])
+        }
+
+        @objc private func scrollerTrackingDidReturn() {
+            guard isScrollerTracking, isLiveScrolling else { return }
+            liveScrollDidEnd()
         }
 
         @objc private func liveScrollDidEnd() {
             isLiveScrolling = false
+            isScrollerTracking = false
             controller.liveScrollDidEnd()
         }
 
