@@ -138,6 +138,7 @@
             super.didMoveToWindow()
             observeSceneGeometry()
             guard window != nil else {
+                wasTracking = false
                 updateLink?.isEnabled = false
                 updateLink = nil
                 controller.detach(self)
@@ -268,6 +269,7 @@
         public var viewportTop: CGFloat { contentOffset.y + adjustedContentInset.top }
 
         public func setDocumentHeight(_ height: CGFloat) {
+            noteTrackingIfActive()
             let size = CGSize(width: bounds.width, height: height)
             if contentSize != size { contentSize = size }
             matchContentWidth()
@@ -293,6 +295,7 @@
         // Assigning contentOffset preserves active drag/deceleration; setContentOffset would cancel it.
         // While a finger is down or a deceleration runs, UIKit owns the range (rubber-banding).
         public func setViewportTop(_ top: CGFloat) {
+            noteTrackingIfActive()
             var y = top - adjustedContentInset.top
             if !isTracking, !isDecelerating { y = restingOffset(y) }
             let aligned = (y * scale).rounded() / scale
@@ -351,7 +354,7 @@
         }
 
         private func updateFrameLink() {
-            let active = needsFrames && window?.windowScene != nil
+            let active = (needsFrames || wasTracking) && window?.windowScene != nil
             if active, updateLink == nil {
                 let link = UIUpdateLink(view: self)
                 link.addAction(target: self, selector: #selector(frameDidTick))
@@ -359,6 +362,12 @@
             }
             updateLink?.isEnabled = active
             updateLink?.requiresContinuousUpdates = active
+        }
+
+        private func noteTrackingIfActive() {
+            guard isTracking, !wasTracking else { return }
+            wasTracking = true
+            updateFrameLink()
         }
 
         @objc private func frameDidTick() {
@@ -369,13 +378,14 @@
         /// UIKit brings an out-of-range offset back after a drag or a deceleration (including the
         /// bounce after catching one), but not after a touch that never dragged, which content can
         /// shrink under. On the first frame after such a touch, animates back into range the way
-        /// UIKit would. Frames run throughout: the content change that moved the range requested
-        /// them, and the controller keeps them coming while ``isLiveScrolling``.
+        /// UIKit would.
         private func settleAfterStillTouch() {
-            defer { wasTracking = isTracking }
-            guard wasTracking, !isTracking, !isDecelerating else { return }
+            let previous = wasTracking
+            wasTracking = isTracking
+            if previous != wasTracking { updateFrameLink() }
+            guard previous, !isTracking, !isDecelerating else { return }
             let settled = restingOffset(contentOffset.y)
-            guard settled != contentOffset.y else { return }
+            guard abs(settled - contentOffset.y) > 0.5 / scale else { return }
             setContentOffset(CGPoint(x: contentOffset.x, y: settled), animated: true)
         }
 
