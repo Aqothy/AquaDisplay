@@ -28,9 +28,11 @@
     /// Native AppKit document view for hosting a ``DisplayController`` inside an `NSScrollView`.
     ///
     /// VoiceOver reads the scroll view's elements in its navigation order, which AppKit works out
-    /// from their frames. ``DisplayView`` returns the reading order instead; a scroll view of your
-    /// own should return its `accessibilityChildren()` from
-    /// `accessibilityChildrenInNavigationOrder()` to do the same.
+    /// from their frames, and scrolls to elements that can't scroll themselves from where they sit
+    /// in the scroll view's contents. ``DisplayView``'s scroll view gives the reading order and the
+    /// whole document; a scroll view of your own should do the same, returning its
+    /// `accessibilityChildren()` from `accessibilityChildrenInNavigationOrder()` and this view from
+    /// `accessibilityContents()`.
     ///
     /// Participates in AppKit responsive scrolling (`isCompatibleWithResponsiveScrolling == true`),
     /// manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
@@ -467,11 +469,17 @@
         }
     }
 
-    /// The scroll view ``DisplayView`` hosts its document in. VoiceOver moves through a scroll
-    /// view's elements in its navigation order, which AppKit works out from their frames: an item
-    /// taller than the view comes after the items below its middle, and controls on an item come
-    /// before or after its text depending on their sizes. This one gives VoiceOver the document's
-    /// reading order, followed by the scrollers.
+    /// The scroll view ``DisplayView`` hosts its document in.
+    ///
+    /// VoiceOver moves through a scroll view's elements in its navigation order, which AppKit works
+    /// out from their frames: an item taller than the view comes after the items below its middle,
+    /// and controls on an item come before or after its text depending on their sizes. This one
+    /// gives VoiceOver the document's reading order, followed by the scrollers.
+    ///
+    /// To show an element that can't scroll itself into view, such as a host's button overlay,
+    /// VoiceOver sets the scroller from where the element sits in the scroll view's contents.
+    /// AppKit reports the elements listed near the view as the contents, so in a long document
+    /// VoiceOver scrolled millions of points away; this one reports the whole document.
     final class DisplayDocumentScrollView: NSScrollView {
         override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
             // NSAccessibilityElement doesn't declare the protocol, so a checked cast would drop the
@@ -479,6 +487,10 @@
             // elements of an array cast this way only when they're read.
             // swiftlint:disable:next force_cast
             (accessibilityChildren() as NSArray?) as! [any NSAccessibilityElementProtocol]?
+        }
+
+        override func accessibilityContents() -> [Any]? {
+            documentView.map { [$0] } ?? super.accessibilityContents()
         }
     }
 

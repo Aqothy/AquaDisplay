@@ -453,6 +453,30 @@
             withExtendedLifetime(window) {}
         }
 
+        /// VoiceOver scrolls to an element that can't scroll itself, such as a host's button
+        /// overlay, from where it sits in the scroll view's contents. Those must be the whole
+        /// document, not the elements listed near the view.
+        @Test func voiceOverSeesTheWholeDocumentAsTheScrollViewsContents() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems((0..<200).map { AccessibleOverlayItem(id: "o\($0)", height: 60) })
+            let (window, scrollView, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 300),
+                scrollView: DisplayDocumentScrollView())
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let contents = try #require(scrollView.accessibilityContents())
+            #expect(contents.count == 1)
+            #expect(contents.first as? DisplayDocumentView === document)
+            let frame = try #require(contents.first as? any NSAccessibilityProtocol).accessibilityFrame()
+            #expect(frame.height == document.frame.height)
+            #expect(document.frame.height >= 200 * 60)
+            withExtendedLifetime(window) {}
+        }
+
         @Test func selectAllAndCopyProducesExactPlainText() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 500, horizontalPadding: 16),
