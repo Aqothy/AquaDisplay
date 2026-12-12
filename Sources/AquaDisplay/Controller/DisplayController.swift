@@ -438,6 +438,14 @@ public final class DisplayController {
         }
         let from = baselineTop
         guard abs(top - from) > ScrollFollowPolicy.minimumMovement else { return }
+        // From past the end the rubber band returns to the end, but AppKit's settles on the end
+        // as it was a frame earlier, short of an end the document has grown past since: that is
+        // not the reader leaving the end, so the view goes to the end in the same pass.
+        if isFollowingEnd, liveStretch(at: from) > 0, top < endTop(viewport) {
+            move(to: endTop(viewport))
+            viewportDidMove()
+            return
+        }
         baselineTop = top
         if abs(top - from) > Self.scrollDirectionThreshold { isScrollingDown = top > from }
         if !isAwaitingInitialAlignment, !items.isEmpty,

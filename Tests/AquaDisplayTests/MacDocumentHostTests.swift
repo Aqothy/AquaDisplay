@@ -263,6 +263,22 @@
             }
         }
 
+        /// AppKit's rubber band settles on the end as it was a frame earlier: when the document
+        /// grew in between, that's short of the end, and the reader didn't leave it.
+        @Test func rubberBandSettlingShortOfAGrownEndKeepsFollowing() {
+            let (window, controller, document, stretch, endLiveScroll) = makeLiveScrollAtEnd()
+            func endTop() -> CGFloat { document.viewport.map { controller.endTop($0) } ?? 0 }
+            withExtendedLifetime(window) {
+                stretch(endTop() + 1)
+                let staleEnd = endTop()
+                controller.setSizes(["m29": CGSize(width: 680, height: 80)])
+                stretch(staleEnd)
+                endLiveScroll()
+                #expect(controller.follow.isFollowing)
+                #expect(abs(document.viewportTop - endTop()) < 0.5)
+            }
+        }
+
         @Test func selectAllAndCopyProducesExactPlainText() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 500, horizontalPadding: 16),
