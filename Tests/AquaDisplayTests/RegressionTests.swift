@@ -208,6 +208,24 @@ final class RegressionTests {
         #expect(controller.layout.size(at: 0).height != 99)
     }
 
+    /// Storing a stale entry must not overwrite an already-current cached entry, and storing a
+    /// current entry whose height matches the estimate must still request placement to draw it.
+    @Test func storedEntryKeepsCurrentCacheAndPlacesSameHeightUpdates() {
+        let controller = makeController(laysOutItems: false)
+        controller.setItems([TestTextItem(id: "a", text: "old")])
+        let oldKey = controller.currentKey(forItemAt: 0)
+        controller.updateItems([(0, TestTextItem(id: "a", text: "new"))])
+        let existingHeight = controller.layout.size(at: 0).height
+        let placementsBefore = host.placementRequests
+        store(controller, height: existingHeight, forItemAt: 0)
+        #expect(host.placementRequests > placementsBefore)
+
+        let currentKey = controller.currentKey(forItemAt: 0)
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "a", key: oldKey, content: EmptyPreparedItem(width: 400, height: 99)))
+        #expect(controller.preparedEntry(forItemID: "a")?.key == currentKey)
+    }
+
     // MARK: - Placement
 
     /// Mounted layers outside the drawn rect used to be only moved, keeping the size they were

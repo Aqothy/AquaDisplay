@@ -42,11 +42,20 @@ extension DisplayController {
     /// out items prepares it again. Offscreen background preparation yields while updates arrive,
     /// and the initial reveal happens as soon as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
+        let index = itemIndex.index(for: entry.itemID)
+        let isCurrent = index.map { entry.key == currentKey(forItemAt: $0) } ?? false
+        if !isCurrent, let index, preparedCache[entry.itemID]?.key == currentKey(forItemAt: index) {
+            return
+        }
         if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
         // A recorded size stops backfill from measuring the item, so it must be in the layout too.
-        if let index = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: index) {
+        if isCurrent, let index {
             measuredItemSizes[entry.itemID] = entry.size
-            if layout.size(at: index) != entry.size { setSizes([entry.itemID: entry.size]) }
+            if layout.size(at: index) != entry.size {
+                setSizes([entry.itemID: entry.size])
+            } else {
+                requestPlacement()
+            }
         }
         trimPreparedItems()
         if isAwaitingInitialAlignment {
