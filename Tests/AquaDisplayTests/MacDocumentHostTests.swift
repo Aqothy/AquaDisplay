@@ -32,6 +32,33 @@
         }
     }
 
+    /// An item VoiceOver reads, carrying one overlay button as a code block carries its copy button.
+    private struct AccessibleOverlayItem: AccessibleDisplayItem, Equatable {
+        let id: String
+        let height: CGFloat
+
+        func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+            CGSize(width: constraint.width, height: height)
+        }
+
+        func prepare(
+            for constraint: DisplaySizeConstraint, context: DisplayContext,
+            previous: DisplayPreviousPrepared?
+        ) -> any DisplayPreparedItem {
+            OverlayTestItem.Prepared(
+                size: CGSize(width: constraint.width, height: height),
+                slots: [
+                    DisplayOverlaySlot(
+                        id: id, reuseIdentifier: "badge", frame: CGRect(x: 8, y: 6, width: 48, height: 24),
+                        payload: "Copy \(id)")
+                ])
+        }
+
+        func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+            DisplayAccessibilityDescriptor(label: "Message \(id)")
+        }
+    }
+
     @MainActor
     struct MacDocumentHostTests {
         private func makeHostedView(
@@ -318,6 +345,47 @@
                 try await Task.sleep(for: .milliseconds(10))
             }
             withExtendedLifetime(window) { #expect(controller.selection?.focus == end) }
+        }
+
+        /// VoiceOver reads the items in order, each followed by its overlay as in a table row,
+        /// scrolls each element into view as it reaches it, and finds the elements' frames where
+        /// the view has moved them. The scroll view lists the elements, so it is their parent.
+        @Test func voiceOverElementsReadInOrderAndScrollIntoView() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems((0..<40).map { AccessibleOverlayItem(id: "o\($0)", height: 60) })
+            let provider = RecordingOverlayProvider()
+            let (window, scrollView, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 300))
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            document.overlayProvider = provider
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            let documentFrame: (Any) -> CGRect = { child in
+                let screen = (child as? any NSAccessibilityProtocol)?.accessibilityFrame() ?? .null
+                return document.convert(window.convertFromScreen(screen), from: nil)
+            }
+            let children = try #require(document.accessibilityChildren())
+            let elements = children.compactMap { $0 as? DisplayAccessibilityElement }
+            #expect(elements.first?.accessibilityValue() as? String == "Message o0")
+            #expect(!(children[1] is DisplayAccessibilityElement))
+            #expect(documentFrame(children[0]).contains(documentFrame(children[1])))
+            let tops = children.map(documentFrame).map(\.minY)
+            #expect(tops == tops.sorted())
+            #expect(elements.allSatisfy { $0.accessibilityParent() as? NSScrollView === scrollView })
+
+            let last = try #require(elements.last)
+            let lastFrame = documentFrame(last)
+            #expect(!scrollView.contentView.documentVisibleRect.contains(lastFrame))
+            let scrollToVisible = try #require(last.onScrollToVisible)
+            scrollToVisible()
+            #expect(scrollView.contentView.documentVisibleRect.contains(lastFrame))
+            #expect(documentFrame(last) == lastFrame)
+            withExtendedLifetime(window) {}
         }
 
         @Test func selectAllAndCopyProducesExactPlainText() async throws {

@@ -458,11 +458,36 @@
 
     final class DisplayAccessibilityElement: NSAccessibilityElement {
         var onPress: (@MainActor () -> Void)?
+        /// The element's frame on screen, worked out when asked so it follows scrolling.
+        var screenFrame: (@MainActor () -> NSRect?)?
+        /// Scrolls the element's item into view. VoiceOver asks as it moves to an element off
+        /// screen, as it does for table rows; AppKit doesn't scroll custom elements itself.
+        var onScrollToVisible: (@MainActor () -> Void)?
+
+        static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+
+        override func accessibilityFrame() -> NSRect {
+            guard let screenFrame else { return super.accessibilityFrame() }
+            return MainActor.assumeIsolated { screenFrame() } ?? super.accessibilityFrame()
+        }
 
         override func accessibilityPerformPress() -> Bool {
             guard let onPress else { return false }
             MainActor.assumeIsolated { onPress() }
             return true
+        }
+
+        // AppKit routes AXScrollToVisible only through these older action methods.
+        override func accessibilityActionNames() -> [NSAccessibility.Action] {
+            (onPress != nil ? [.press] : []) + [Self.scrollToVisible]
+        }
+
+        override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
+            if action == .press {
+                _ = accessibilityPerformPress()
+            } else if action == Self.scrollToVisible, let onScrollToVisible {
+                MainActor.assumeIsolated { onScrollToVisible() }
+            }
         }
     }
 
@@ -473,19 +498,25 @@
 
         public override func accessibilityLabel() -> String? { displayAccessibilityLabel }
 
+        /// The items near the visible rect, each followed by its overlays and scrollable regions
+        /// in reading order, as the UIKit host lists them. VoiceOver scrolls each element into view
+        /// as it reaches it, which moves this window along.
         public override func accessibilityChildren() -> [Any]? {
-            guard let window, let clip = enclosingScrollView?.contentView else {
-                return super.accessibilityChildren()
-            }
+            guard let clip = enclosingScrollView?.contentView else { return super.accessibilityChildren() }
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
                 around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height))
+            // This view is ignored, so the scroll view lists the elements and is their parent.
+            let parent = NSAccessibility.unignoredAncestor(of: self) ?? self
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
-            var children: [Any] = items.map { item in
+            var ordered: [(y: CGFloat, element: Any)] = items.map { item in
                 let element = accessibilityElementsByID[item.id] ?? DisplayAccessibilityElement()
-                element.setAccessibilityParent(self)
-                element.setAccessibilityFrame(window.convertToScreen(convert(item.frame, to: nil)))
+                element.setAccessibilityParent(parent)
+                element.screenFrame = { [weak self, id = item.id] in self?.screenFrame(ofItem: id) }
+                element.onScrollToVisible = { [weak self, id = item.id] in
+                    self?.scrollItemToVisible(id)
+                }
                 switch item.role {
                 case .disclosure(let isExpanded):
                     element.setAccessibilityRole(.disclosureTriangle)
@@ -498,11 +529,39 @@
                     element.onPress = nil
                 }
                 kept[item.id] = element
-                return element
+                return (item.frame.minY, element)
             }
             accessibilityElementsByID = kept
-            children += super.accessibilityChildren() ?? []
-            return children
+            // Overlays and regions of the listed items only: views mounted for items further away
+            // would put controls from elsewhere in the document into the reading order.
+            let span = items.reduce(CGRect.null) { $0.union($1.frame) }
+            for child in super.accessibilityChildren() ?? [] {
+                guard let element = child as? any NSAccessibilityProtocol, let window else { continue }
+                let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
+                if span.intersects(frame) { ordered.append((frame.minY, child)) }
+            }
+            // A stable sort keeps each item ahead of the overlays that start at its top.
+            return ordered.enumerated().sorted { ($0.element.y, $0.offset) < ($1.element.y, $1.offset) }
+                .map(\.element.element)
+        }
+
+        private func screenFrame(ofItem id: String) -> NSRect? {
+            guard let window, let index = controller.itemIndex.index(for: id) else { return nil }
+            return window.convertToScreen(convert(controller.layout.frame(forItemAt: index), to: nil))
+        }
+
+        private func scrollItemToVisible(_ id: String) {
+            guard let index = controller.itemIndex.index(for: id),
+                let visible = enclosingScrollView?.contentView.documentVisibleRect
+            else { return }
+            var frame = controller.layout.frame(forItemAt: index)
+            // An item taller than the view shows its top, where reading starts.
+            frame.size.height = min(frame.height, visible.height)
+            guard !visible.contains(frame), scrollToVisible(frame) else { return }
+            // The window of listed elements moved with the view.
+            if let parent = NSAccessibility.unignoredAncestor(of: self) {
+                NSAccessibility.post(element: parent, notification: .layoutChanged)
+            }
         }
     }
 #endif
