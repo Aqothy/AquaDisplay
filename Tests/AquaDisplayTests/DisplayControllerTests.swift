@@ -415,6 +415,45 @@ struct DisplayControllerTests {
         #expect(controller.isFollowing)
     }
 
+    /// A drag past the bottom edge autoscrolls to the end, which resumes following; the drag's
+    /// later steps extend the selection and must not pause it again, or the view chases the end in
+    /// steps and the end's visibility (a jump-to-bottom button) flips every few frames.
+    @Test func extendingASelectionKeepsFollowingResumedAtTheEnd() {
+        let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 640, horizontalPadding: 16), laysOutItems: false,
+            scrollBehavior: .bottomPinned)
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
+        let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
+        controller.setItems(
+            initial,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: initial.map { ($0.id, CGSize(width: 608, height: 50)) }))
+        controller.attach(host)
+        let anchor = TextPosition(itemID: "m18", offset: 0)
+
+        controller.setSelection(
+            DisplaySelection(anchor: anchor, focus: TextPosition(itemID: "m18", offset: 7)))
+        #expect(!controller.isFollowing)
+        controller.setSizes(["m19": CGSize(width: 608, height: 250)])
+        host.simulateReaderScroll(to: 900, controller: controller)
+        #expect(controller.isFollowing)
+
+        controller.setSelection(
+            DisplaySelection(anchor: anchor, focus: TextPosition(itemID: "m19", offset: 3)))
+        #expect(controller.isFollowing)
+        controller.setSizes(["m19": CGSize(width: 608, height: 300)])
+        #expect(host.viewportTop == 950)
+        #expect(controller.isEndVisible)
+
+        // A new selection elsewhere still pauses following.
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "m17", offset: 0),
+                focus: TextPosition(itemID: "m17", offset: 3)))
+        #expect(!controller.isFollowing)
+    }
+
     private func waterfall(_ heights: [CGFloat]) -> (
         DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]
     ) {

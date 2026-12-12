@@ -7,20 +7,25 @@ extension DisplayController {
     /// the host to redraw selection highlights. An offset past either end of an item's text is
     /// clamped to that end.
     ///
-    /// Selecting a non-empty range on a ``ScrollBehavior/bottomPinned`` controller also pauses
-    /// end-following so streaming text does not pull the selection out from under the reader.
+    /// Starting a selection of a non-empty range on a ``ScrollBehavior/bottomPinned`` controller
+    /// also pauses end-following so streaming text does not pull the selection out from under the
+    /// reader. Extending it (the same anchor, or any change during a drag) doesn't pause again.
     public func setSelection(_ newSelection: DisplaySelection?) {
         let newSelection = newSelection.map {
             DisplaySelection(anchor: clampedToText($0.anchor), focus: clampedToText($0.focus))
         }
         guard newSelection != selection else { return }
-        let had = selection != nil
+        let old = selection
         selection = newSelection
-        if configuration.scrollBehavior.pinsToEnd, let newSelection, !newSelection.isEmpty {
+        // A drag that autoscrolls to the end resumes following; pausing again at each later step
+        // made the view chase the end in steps while the end's visibility flipped.
+        if configuration.scrollBehavior.pinsToEnd, let newSelection, !newSelection.isEmpty,
+            old.map({ $0.isEmpty || ($0.anchor != newSelection.anchor && dragAnchor == nil) }) ?? true
+        {
             follow.note(.awayFromEnd)
         }
         host?.setNeedsSelectionDisplay()
-        if had != (selection != nil) { syncBackfillPause() }
+        if (old != nil) != (selection != nil) { syncBackfillPause() }
     }
 
     private func clampedToText(_ position: TextPosition) -> TextPosition {
