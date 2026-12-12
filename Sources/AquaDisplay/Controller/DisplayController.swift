@@ -65,6 +65,7 @@ public final class DisplayController {
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
     @ObservationIgnored private var needsWorkAfterUpdate = false
+    @ObservationIgnored private var needsPlacementAfterUpdate = false
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
     /// Where a selection drag started (a caret, word, or paragraph), set by the host for the
     /// drag's length so item mutations keep it on its text like the selection.
@@ -223,40 +224,42 @@ public final class DisplayController {
     /// Swaps the active ``DisplayLayout`` at runtime (for example switching between ``ListLayout``
     /// and ``WaterfallLayout``) while preserving cached prepared items whose constraint still matches.
     public func setLayout(_ newLayout: any DisplayLayout) {
-        var next = newLayout
-        next.setViewportWidth(viewportWidth)
-        let currentWidth = effectiveViewportWidth
-        let constraint = next.constraint(forViewportWidth: currentWidth)
-        let newConstraint = next.constraint(forViewportWidth: viewportWidth)
-        var reusedSizes: [String: CGSize] = [:]
-        var stale: [PreparedEntry] = []
-        for (index, item) in items.enumerated() {
-            guard let entry = preparedCache[item.id] else { continue }
-            let expectedKey = LayoutKey(
-                contentVersion: itemVersions[index], constraint: newConstraint,
-                themeVersion: appearance.themeVersion)
-            if viewportWidth > 0, entry.key == expectedKey {
-                reusedSizes[item.id] = entry.size
-            } else if let dropped = preparedCache.remove(item.id) {
-                // The new layout estimates this item. Kept, the entry would turn current again
-                // when the width returns to its constraint, and nothing would replace the estimate.
-                stale.append(dropped)
+        updating {
+            var next = newLayout
+            next.setViewportWidth(viewportWidth)
+            let currentWidth = effectiveViewportWidth
+            let constraint = next.constraint(forViewportWidth: currentWidth)
+            let newConstraint = next.constraint(forViewportWidth: viewportWidth)
+            var reusedSizes: [String: CGSize] = [:]
+            var stale: [PreparedEntry] = []
+            for (index, item) in items.enumerated() {
+                guard let entry = preparedCache[item.id] else { continue }
+                let expectedKey = LayoutKey(
+                    contentVersion: itemVersions[index], constraint: newConstraint,
+                    themeVersion: appearance.themeVersion)
+                if viewportWidth > 0, entry.key == expectedKey {
+                    reusedSizes[item.id] = entry.size
+                } else if let dropped = preparedCache.remove(item.id) {
+                    // The new layout estimates this item. Kept, the entry would turn current again
+                    // when the width returns to its constraint, and nothing would replace the estimate.
+                    stale.append(dropped)
+                }
             }
-        }
-        releaseOffMain(consume stale)
-        measuredItemSizes = reusedSizes
-        changeGeometry {
-            let current = items
-            let sizes = current.map { item in
-                reusedSizes[item.id] ?? item.estimatedSize(for: constraint, context: context)
+            releaseOffMain(consume stale)
+            measuredItemSizes = reusedSizes
+            changeGeometry {
+                let current = items
+                let sizes = current.map { item in
+                    reusedSizes[item.id] ?? item.estimatedSize(for: constraint, context: context)
+                }
+                next.replaceSizes(in: 0..<next.count, with: sizes)
+                layout = next
             }
-            next.replaceSizes(in: 0..<next.count, with: sizes)
-            layout = next
-        }
-        applyRememberedSizesIfMatching()
-        if configuration.laysOutItems {
-            scheduleWork()
-            scheduleBackfill()
+            applyRememberedSizesIfMatching()
+            if configuration.laysOutItems {
+                requestWork()
+                scheduleBackfill()
+            }
         }
     }
 
@@ -293,11 +296,24 @@ public final class DisplayController {
 
     private func finishUpdate() {
         finishSelectionEdit()
-        if needsWorkAfterUpdate {
-            needsWorkAfterUpdate = false
-            scheduleWork()
+        let needsPlacement = needsPlacementAfterUpdate
+        let needsWork = needsWorkAfterUpdate
+        needsPlacementAfterUpdate = false
+        needsWorkAfterUpdate = false
+        // Place before scheduling off-main work: a host that places synchronously (macOS) prepares
+        // visible items in `ensureVisibleItemsReady`, so `scheduleWork()` skips them instead of
+        // duplicating them in the background.
+        if needsPlacement { host?.setNeedsItemPlacement() }
+        if needsWork { scheduleWork() }
+    }
+
+    /// Requests item placement now, or once at the end of the enclosing ``updating(_:)`` batch.
+    func requestPlacement() {
+        if updateDepth > 0 {
+            needsPlacementAfterUpdate = true
+        } else {
+            host?.setNeedsItemPlacement()
         }
-        host?.setNeedsItemPlacement()
     }
 
     /// Schedules preparation now, or once at the end of the enclosing ``updating(_:)`` batch.
@@ -347,16 +363,18 @@ public final class DisplayController {
     /// Binds a platform ``DisplayViewportHost`` to this controller and syncs document height,
     /// initial alignment, and background layout work.
     public func attach(_ host: any DisplayViewportHost) {
-        self.host = host
-        lastViewport = nil
-        host.setContentVisible(!isAwaitingInitialAlignment)
-        adjusting { host.setDocumentHeight(layout.totalHeight) }
-        if let viewport = host.viewport { viewportBecameAvailable(viewport) }
-        alignInitialIfPossible()
-        setBackfillPaused(shouldPauseBackfill)
-        if !isAwaitingInitialAlignment { scheduleBackfill() }
-        host.setNeedsItemPlacement()
-        updateFrameUpdates()
+        updating {
+            self.host = host
+            lastViewport = nil
+            host.setContentVisible(!isAwaitingInitialAlignment)
+            adjusting { host.setDocumentHeight(layout.totalHeight) }
+            if let viewport = host.viewport { viewportBecameAvailable(viewport) }
+            alignInitialIfPossible()
+            setBackfillPaused(shouldPauseBackfill)
+            if !isAwaitingInitialAlignment { scheduleBackfill() }
+            requestPlacement()
+            updateFrameUpdates()
+        }
     }
 
     /// Unbinds `host`, notifies ``onDetach``, trims far offscreen prepared items, and cancels
@@ -406,34 +424,38 @@ public final class DisplayController {
         guard let host, !isAdjusting, let viewport = host.viewport else { return }
         let top = host.viewportTop
         guard let last = lastViewport else {
-            viewportBecameAvailable(viewport)
-            alignInitialIfPossible()
+            updating {
+                viewportBecameAvailable(viewport)
+                alignInitialIfPossible()
+            }
             return
         }
         if viewport != last {
-            lastViewport = viewport
-            let widthChanged = viewport.size.width != last.size.width
-            let resizeAnchor =
-                widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
-                ? ResizeAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
-            if widthChanged { setViewportWidth(viewport.size.width) }
-            if endJump != nil {
-                stepEndJump()
-            } else if isAwaitingInitialAlignment {
-                move(to: initialTargetTop(viewport).top)
-            } else if isFollowingEnd
-                || (configuration.scrollBehavior.pinsToEnd
-                    && viewport.bottomInset != last.bottomInset
-                    && isNearEnd(top: baselineTop, last))
-            {
-                move(to: endTop(viewport))
-            } else if let restoredTop = resizeAnchor?.viewportTop(in: self) {
-                move(to: restoredTop)
-            } else {
-                move(to: baselineTop)
+            updating {
+                lastViewport = viewport
+                let widthChanged = viewport.size.width != last.size.width
+                let resizeAnchor =
+                    widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
+                    ? ResizeAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
+                if widthChanged { setViewportWidth(viewport.size.width) }
+                if endJump != nil {
+                    stepEndJump()
+                } else if isAwaitingInitialAlignment {
+                    move(to: initialTargetTop(viewport).top)
+                } else if isFollowingEnd
+                    || (configuration.scrollBehavior.pinsToEnd
+                        && viewport.bottomInset != last.bottomInset
+                        && isNearEnd(top: baselineTop, last))
+                {
+                    move(to: endTop(viewport))
+                } else if let restoredTop = resizeAnchor?.viewportTop(in: self) {
+                    move(to: restoredTop)
+                } else {
+                    move(to: baselineTop)
+                }
+                alignInitialIfPossible()
+                viewportDidMove()
             }
-            alignInitialIfPossible()
-            viewportDidMove()
             return
         }
         let from = baselineTop
@@ -462,29 +484,31 @@ public final class DisplayController {
     }
 
     private func viewportBecameAvailable(_ viewport: DisplayViewport) {
-        lastViewport = viewport
-        let wasAwaiting = isAwaitingInitialAlignment
-        if viewportWidth != viewport.size.width {
-            setViewportWidth(viewport.size.width)
-        }
-        if !isAwaitingInitialAlignment {
-            if !wasAwaiting {
-                let top =
-                    isFollowingEnd
-                    ? endTop(viewport) : detachedPlace.flatMap { offset(for: $0) } ?? detachedTop
-                detachedPlace = nil
-                move(to: top)
+        updating {
+            lastViewport = viewport
+            let wasAwaiting = isAwaitingInitialAlignment
+            if viewportWidth != viewport.size.width {
+                setViewportWidth(viewport.size.width)
             }
-        } else {
-            detachedPlace = nil
-            if !items.isEmpty {
-                move(to: initialTargetTop(viewport).top)
+            if !isAwaitingInitialAlignment {
+                if !wasAwaiting {
+                    let top =
+                        isFollowingEnd
+                        ? endTop(viewport) : detachedPlace.flatMap { offset(for: $0) } ?? detachedTop
+                    detachedPlace = nil
+                    move(to: top)
+                }
             } else {
-                baselineTop = host?.viewportTop ?? 0
-                updateEndVisibility()
+                detachedPlace = nil
+                if !items.isEmpty {
+                    move(to: initialTargetTop(viewport).top)
+                } else {
+                    baselineTop = host?.viewportTop ?? 0
+                    updateEndVisibility()
+                }
             }
+            viewportDidMove()
         }
-        viewportDidMove()
     }
 
     /// Position of the item with `id` in ``items``, or `nil` if there is none.
@@ -498,77 +522,80 @@ public final class DisplayController {
     /// Pass `measuredSizes` when you already know exact item sizes for the current constraint.
     /// Removed items have their cached prepared entries released off the main thread.
     public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
-        let ids = newItems.map(\.id)
-        let oldIndices = itemIndex.indices(of: ids)
-        var matchedPrefix = 0
-        var hasChangedContent = false
-        let versions = newItems.indices.map { n in
-            guard let i = oldIndices[n] else { return nextContentVersion() }
-            if i == matchedPrefix { matchedPrefix += 1 }
-            if items[i].isContentEqual(to: newItems[n]) { return itemVersions[i] }
-            hasChangedContent = true
-            forgetSizes(of: items[i])
-            return nextContentVersion()
-        }
-        beginSelectionEdit { _ in
-            // Only the items between the unchanged prefix and suffix are touched.
-            let (oldCount, newCount) = (items.count, newItems.count)
-            var prefix = 0
-            while prefix < min(oldCount, newCount), oldIndices[prefix] == prefix,
-                versions[prefix] == itemVersions[prefix]
+        updating {
+            let ids = newItems.map(\.id)
+            let oldIndices = itemIndex.indices(of: ids)
+            var matchedPrefix = 0
+            var hasChangedContent = false
+            let versions = newItems.indices.map { n in
+                guard let i = oldIndices[n] else { return nextContentVersion() }
+                if i == matchedPrefix { matchedPrefix += 1 }
+                if items[i].isContentEqual(to: newItems[n]) { return itemVersions[i] }
+                hasChangedContent = true
+                forgetSizes(of: items[i])
+                return nextContentVersion()
+            }
+            beginSelectionEdit { _ in
+                // Only the items between the unchanged prefix and suffix are touched.
+                let (oldCount, newCount) = (items.count, newItems.count)
+                var prefix = 0
+                while prefix < min(oldCount, newCount), oldIndices[prefix] == prefix,
+                    versions[prefix] == itemVersions[prefix]
+                {
+                    prefix += 1
+                }
+                var suffix = 0
+                while suffix < min(oldCount, newCount) - prefix,
+                    oldIndices[newCount - 1 - suffix] == oldCount - 1 - suffix,
+                    versions[newCount - 1 - suffix] == itemVersions[oldCount - 1 - suffix]
+                {
+                    suffix += 1
+                }
+                return PendingSplice(
+                    range: prefix..<(oldCount - suffix),
+                    items: Array(newItems[prefix..<(newCount - suffix)]))
+            }
+            var dropped: [PreparedEntry] = []
+            if matchedPrefix < items.count, !preparedCache.isEmpty || !measuredItemSizes.isEmpty {
+                let newIDs = Set(ids)
+                dropped = preparedCache.removeAll(notIn: newIDs)
+                // Evicted items keep a measured size without a prepared entry.
+                for id in measuredItemSizes.keys where !newIDs.contains(id) {
+                    measuredItemSizes.removeValue(forKey: id)
+                }
+            }
+            var oldItems: [any DisplayItem] = []
+            changeGeometry {
+                let constraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
+                let currentItemWidth = itemWidth
+                // A local: reading the class property per element costs an access check each time.
+                let oldLayout = layout
+                let sizes = ids.indices.map { n in
+                    if let size = measuredSizes[ids[n]], size.height.isFinite { return size }
+                    if let old = oldIndices[n] { return oldLayout.size(at: old) }
+                    return rememberedSize(for: newItems[n], itemWidth: currentItemWidth)
+                        ?? newItems[n].estimatedSize(for: constraint, context: context)
+                }
+                oldItems = items
+                items = newItems
+                expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
+                itemVersions = versions
+                itemIndex.replaceAll(
+                    ids: ids, groups: newItems.map(\.groupID), spans: newItems.map(selectableSpan(for:)))
+                layout.replaceSizes(in: 0..<layout.count, with: sizes)
+            }
+            finishSelectionEdit()
+            let oldCount = oldItems.count
+            releaseOffMain(consume dropped, consume oldItems)
+            if selection != nil, !hasValidSelection { setSelection(nil) }
+            if !isAwaitingInitialAlignment,
+                hasChangedContent || matchedPrefix < oldCount || newItems.count != oldCount
             {
-                prefix += 1
+                backfill = .needsRebuild
+                syncBackfillPause()
             }
-            var suffix = 0
-            while suffix < min(oldCount, newCount) - prefix,
-                oldIndices[newCount - 1 - suffix] == oldCount - 1 - suffix,
-                versions[newCount - 1 - suffix] == itemVersions[oldCount - 1 - suffix]
-            {
-                suffix += 1
-            }
-            return PendingSplice(
-                range: prefix..<(oldCount - suffix), items: Array(newItems[prefix..<(newCount - suffix)]))
+            requestWork()
         }
-        var dropped: [PreparedEntry] = []
-        if matchedPrefix < items.count, !preparedCache.isEmpty || !measuredItemSizes.isEmpty {
-            let newIDs = Set(ids)
-            dropped = preparedCache.removeAll(notIn: newIDs)
-            // Evicted items keep a measured size without a prepared entry.
-            for id in measuredItemSizes.keys where !newIDs.contains(id) {
-                measuredItemSizes.removeValue(forKey: id)
-            }
-        }
-        var oldItems: [any DisplayItem] = []
-        changeGeometry {
-            let constraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
-            let currentItemWidth = itemWidth
-            // A local: reading the class property per element costs an access check each time.
-            let oldLayout = layout
-            let sizes = ids.indices.map { n in
-                if let size = measuredSizes[ids[n]], size.height.isFinite { return size }
-                if let old = oldIndices[n] { return oldLayout.size(at: old) }
-                return rememberedSize(for: newItems[n], itemWidth: currentItemWidth)
-                    ?? newItems[n].estimatedSize(for: constraint, context: context)
-            }
-            oldItems = items
-            items = newItems
-            expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
-            itemVersions = versions
-            itemIndex.replaceAll(
-                ids: ids, groups: newItems.map(\.groupID), spans: newItems.map(selectableSpan(for:)))
-            layout.replaceSizes(in: 0..<layout.count, with: sizes)
-        }
-        finishSelectionEdit()
-        let oldCount = oldItems.count
-        releaseOffMain(consume dropped, consume oldItems)
-        if selection != nil, !hasValidSelection { setSelection(nil) }
-        if !isAwaitingInitialAlignment,
-            hasChangedContent || matchedPrefix < oldCount || newItems.count != oldCount
-        {
-            backfill = .needsRebuild
-            syncBackfillPause()
-        }
-        requestWork()
     }
 
     /// Updates item sizes in ``layout`` while keeping the viewport anchored to the current reading place.
@@ -605,10 +632,12 @@ public final class DisplayController {
         _ range: Range<Int>, with replacement: [any DisplayItem],
         sizes: [String: CGSize] = [:], prepared: [String: any DisplayPreparedItem] = [:]
     ) {
-        splice(range, with: replacement, sizes: sizes, prepared: prepared)
-        if replacement.contains(where: { prepared[$0.id] == nil }) { markBackfillNeeded() }
-        noteActivity()
-        requestWork()
+        updating {
+            splice(range, with: replacement, sizes: sizes, prepared: prepared)
+            if replacement.contains(where: { prepared[$0.id] == nil }) { markBackfillNeeded() }
+            noteActivity()
+            requestWork()
+        }
     }
 
     /// ``replaceItems(_:with:sizes:prepared:)`` without scheduling preparation.
@@ -697,67 +726,72 @@ public final class DisplayController {
         _ updates: [(index: Int, item: any DisplayItem)], sizes: [String: CGSize] = [:],
         prepared: [String: any DisplayPreparedItem] = [:]
     ) {
-        beginSelectionEdit { window in
-            let valid = updates.filter {
-                window.contains($0.index) && $0.index < items.count && items[$0.index].id == $0.item.id
-            }
-            guard let lower = valid.map(\.index).min(), let upper = valid.map(\.index).max() else { return nil }
-            var replacement = Array(items[lower...upper])
-            for update in valid { replacement[update.index - lower] = update.item }
-            return PendingSplice(range: lower..<(upper + 1), items: replacement, prepared: prepared)
-        }
-        var resolvedSizes = sizes
-        var needsPreparation = false
-        let currentConstraint = viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
-        let themeVersion = appearance.themeVersion
-        var discardedEntries: [PreparedEntry] = []
-        var discardedItems: [any DisplayItem] = []
-        changeGeometry(preservesIDs: true) {
-            for (index, item) in updates
-            where items.indices.contains(index) && items[index].id == item.id {
-                let changed = !items[index].isContentEqual(to: item)
-                let preparedContent = prepared[item.id]
-                if changed {
-                    itemVersions[index] = nextContentVersion()
-                    forgetSizes(of: items[index])
-                    // A placeholder still needs expanding whatever its size.
-                    let hasSize = sizes[item.id]?.height.isFinite == true
-                    if preparedContent == nil, !hasSize || item is any ExpandableDisplayItem {
-                        needsPreparation = true
-                    }
-                    discardedItems.append(items[index])
+        updating {
+            beginSelectionEdit { window in
+                let valid = updates.filter {
+                    window.contains($0.index) && $0.index < items.count
+                        && items[$0.index].id == $0.item.id
                 }
-                if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
-                if item is any ExpandableDisplayItem { expandableCount += 1 }
-                items[index] = item
-                if let preparedContent {
-                    if let currentConstraint {
-                        let entry = PreparedEntry(
-                            itemID: item.id,
-                            key: LayoutKey(
-                                contentVersion: itemVersions[index],
-                                constraint: currentConstraint,
-                                themeVersion: themeVersion),
-                            content: preparedContent)
-                        if let replaced = preparedCache.insert(entry) {
-                            discardedEntries.append(replaced)
+                guard let lower = valid.map(\.index).min(), let upper = valid.map(\.index).max()
+                else { return nil }
+                var replacement = Array(items[lower...upper])
+                for update in valid { replacement[update.index - lower] = update.item }
+                return PendingSplice(range: lower..<(upper + 1), items: replacement, prepared: prepared)
+            }
+            var resolvedSizes = sizes
+            var needsPreparation = false
+            let currentConstraint =
+                viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
+            let themeVersion = appearance.themeVersion
+            var discardedEntries: [PreparedEntry] = []
+            var discardedItems: [any DisplayItem] = []
+            changeGeometry(preservesIDs: true) {
+                for (index, item) in updates
+                where items.indices.contains(index) && items[index].id == item.id {
+                    let changed = !items[index].isContentEqual(to: item)
+                    let preparedContent = prepared[item.id]
+                    if changed {
+                        itemVersions[index] = nextContentVersion()
+                        forgetSizes(of: items[index])
+                        // A placeholder still needs expanding whatever its size.
+                        let hasSize = sizes[item.id]?.height.isFinite == true
+                        if preparedContent == nil, !hasSize || item is any ExpandableDisplayItem {
+                            needsPreparation = true
                         }
-                        measuredItemSizes[item.id] = entry.size
+                        discardedItems.append(items[index])
                     }
-                    resolvedSizes[item.id] = preparedContent.size
+                    if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
+                    if item is any ExpandableDisplayItem { expandableCount += 1 }
+                    items[index] = item
+                    if let preparedContent {
+                        if let currentConstraint {
+                            let entry = PreparedEntry(
+                                itemID: item.id,
+                                key: LayoutKey(
+                                    contentVersion: itemVersions[index],
+                                    constraint: currentConstraint,
+                                    themeVersion: themeVersion),
+                                content: preparedContent)
+                            if let replaced = preparedCache.insert(entry) {
+                                discardedEntries.append(replaced)
+                            }
+                            measuredItemSizes[item.id] = entry.size
+                        }
+                        resolvedSizes[item.id] = preparedContent.size
+                    }
+                    if changed { itemIndex.setSelectableSpan(selectableSpan(for: item), at: index) }
                 }
-                if changed { itemIndex.setSelectableSpan(selectableSpan(for: item), at: index) }
+                layout.setSizes(indexed(resolvedSizes))
             }
-            layout.setSizes(indexed(resolvedSizes))
+            finishSelectionEdit()
+            releaseOffMain(consume discardedEntries, consume discardedItems)
+            if !prepared.isEmpty { trimPreparedItems() }
+            if needsPreparation {
+                markBackfillNeeded()
+                requestWork()
+            }
+            noteActivity()
         }
-        finishSelectionEdit()
-        releaseOffMain(consume discardedEntries, consume discardedItems)
-        if !prepared.isEmpty { trimPreparedItems() }
-        if needsPreparation {
-            markBackfillNeeded()
-            requestWork()
-        }
-        noteActivity()
     }
 
     private func nextContentVersion() -> Int {
@@ -818,7 +852,7 @@ public final class DisplayController {
             }
         }
         alignInitialIfPossible()
-        host.setNeedsItemPlacement()
+        requestPlacement()
     }
 
     /// Scrolls to the bottom of the document and resumes end-following when
@@ -1056,7 +1090,7 @@ public final class DisplayController {
         revealTimeoutTask = nil
         move(to: target.top)
         host.setContentVisible(true)
-        host.setNeedsItemPlacement()
+        requestPlacement()
         displayDidShow()
     }
 }

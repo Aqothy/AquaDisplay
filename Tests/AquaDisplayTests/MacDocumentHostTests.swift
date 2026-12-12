@@ -123,6 +123,72 @@
             }
         }
 
+        /// `replaceItems` outside `updating {}` must land its selection edit before synchronous
+        /// placement runs `ensureVisibleItemsReady` (which can splice in an expanded placeholder).
+        @Test func replaceItemsWithVisiblePlaceholderPreservesLandedSelection() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 680, horizontalPadding: 16),
+                laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems([
+                TestTextItem(id: "a", text: "hello world"),
+                TestTextItem(id: "m", text: "middle"),
+                TestTextItem(id: "b", text: "trailing"),
+            ])
+            let (window, _, document) = makeHostedView(controller: controller)
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            withExtendedLifetime(window) {
+                document.needsLayout = true
+                document.layoutSubtreeIfNeeded()
+                controller.setSelection(
+                    DisplaySelection(
+                        anchor: TextPosition(itemID: "a", offset: 8),
+                        focus: TextPosition(itemID: "m", offset: 4)))
+                let placeholder = LazyPlaceholderItem(
+                    id: "m", groupID: "m", sourceText: "middle", expandedParts: ["middle"])
+                controller.replaceItems(
+                    0..<2,
+                    with: [
+                        TestTextItem(id: "a", text: "hi"),
+                        placeholder,
+                    ])
+                // "hello world" (offset 8) shortened to "hi" must land at offset 1, and "m"
+                // expands to "m#0" keeping offset 4 — not resurrecting the stale pre-splice offset 8.
+                #expect(
+                    controller.selection
+                        == DisplaySelection(
+                            anchor: TextPosition(itemID: "a", offset: 1),
+                            focus: TextPosition(itemID: "m#0", offset: 4)))
+                #expect(controller.selectedText() == "i\nmidd")
+            }
+        }
+
+        /// Replacing a visible item on macOS places (and synchronously prepares) it before
+        /// scheduling off-main work, so the visible item is prepared once, not twice.
+        @Test func replaceItemsPreparesVisibleItemOnceOnMacOS() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 680, horizontalPadding: 16),
+                laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems([TestTextItem(id: "a", text: "initial")])
+            let (window, _, document) = makeHostedView(controller: controller)
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            let gate = Gate(isOpen: true)
+            controller.replaceItems(0..<1, with: [GatedItem(id: "b", height: 60, gate: gate)])
+            try await Task.sleep(for: .milliseconds(50))
+            withExtendedLifetime(window) {
+                #expect(gate.runs == 1)
+            }
+        }
+
         @Test func scrollableRegionKeepsSidewaysOffsetAcrossRemounts() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 400, horizontalPadding: 16),

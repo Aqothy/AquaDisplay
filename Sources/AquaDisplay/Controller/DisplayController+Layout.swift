@@ -214,9 +214,9 @@ extension DisplayController {
                 scheduleWork()
                 scheduleBackfill()
             }
-            host?.setNeedsItemPlacement()
+            requestPlacement()
         } else if visualChanged {
-            host?.setNeedsItemPlacement()
+            requestPlacement()
         }
     }
 
@@ -276,7 +276,7 @@ extension DisplayController {
         guard layout.invalidatesItemSizes(whenViewportWidthChangesFrom: oldWidth, to: clamped)
         else {
             adjusting { host?.setDocumentHeight(layout.totalHeight) }
-            host?.setNeedsItemPlacement()
+            requestPlacement()
             return
         }
         measuredItemSizes.removeAll()
@@ -337,7 +337,7 @@ extension DisplayController {
             activity = .idle
             updateFrameUpdates()
             syncBackfillPause()
-            if widthChanged { host?.setNeedsItemPlacement() }
+            if widthChanged { requestPlacement() }
         }
     }
 
@@ -351,7 +351,7 @@ extension DisplayController {
             : .idle
         updateFrameUpdates()
         syncBackfillPause()
-        host?.setNeedsItemPlacement()
+        requestPlacement()
     }
 
     /// Runs the offscreen work a live scroll held back. Hosts without frame ticks call this when
