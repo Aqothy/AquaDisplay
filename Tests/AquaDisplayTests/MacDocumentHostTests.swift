@@ -62,12 +62,13 @@
     @MainActor
     struct MacDocumentHostTests {
         private func makeHostedView(
-            controller: DisplayController, size: NSSize = NSSize(width: 720, height: 480)
+            controller: DisplayController, size: NSSize = NSSize(width: 720, height: 480),
+            scrollView: NSScrollView = NSScrollView()
         ) -> (window: NSWindow, scrollView: NSScrollView, document: DisplayDocumentView) {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-            let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+            scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.hasVerticalScroller = true
             let document = DisplayDocumentView(controller: controller)
             scrollView.documentView = document
@@ -412,6 +413,43 @@
             scrollToVisible()
             #expect(scrollView.contentView.documentVisibleRect.contains(lastFrame))
             #expect(documentFrame(last) == lastFrame)
+            withExtendedLifetime(window) {}
+        }
+
+        /// VoiceOver moves through the scroll view's elements in navigation order. With an item
+        /// taller than the view, the order AppKit works out from frames puts the scroller and the
+        /// next item's controls among the items; ``DisplayView``'s scroll view reads them in order.
+        @Test func voiceOverMovesInReadingOrderPastATallItem() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems(
+                [60, 900, 60, 60].enumerated().map { AccessibleOverlayItem(id: "o\($0)", height: $1) })
+            let (window, scrollView, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 300),
+                scrollView: DisplayDocumentScrollView())
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            document.overlayProvider = RecordingOverlayProvider()
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            let reading = try #require(scrollView.accessibilityChildren()).map { $0 as AnyObject }
+            // As VoiceOver gets it: AppKit's array, whatever the elements' types.
+            let navigation: NSArray = try #require(scrollView.accessibilityChildrenInNavigationOrder() as NSArray?)
+            let order = navigation.map { $0 as AnyObject }
+            #expect(order.elementsEqual(reading, by: ===))
+            let labels = order.map { child -> String in
+                if let element = child as? DisplayAccessibilityElement {
+                    return element.accessibilityValue() as? String ?? ""
+                }
+                return (child as? NSButtonCell)?.title ?? String(describing: type(of: child))
+            }
+            #expect(
+                labels == [
+                    "Message o0", "Copy o0", "Message o1", "Copy o1", "Message o2", "NSScroller",
+                ])
             withExtendedLifetime(window) {}
         }
 

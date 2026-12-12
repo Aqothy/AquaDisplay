@@ -27,6 +27,11 @@
     // Opted into AppKit responsive scrolling (no scrollWheel or draw overrides).
     /// Native AppKit document view for hosting a ``DisplayController`` inside an `NSScrollView`.
     ///
+    /// VoiceOver reads the scroll view's elements in its navigation order, which AppKit works out
+    /// from their frames. ``DisplayView`` returns the reading order instead; a scroll view of your
+    /// own should return its `accessibilityChildren()` from
+    /// `accessibilityChildrenInNavigationOrder()` to do the same.
+    ///
     /// Participates in AppKit responsive scrolling (`isCompatibleWithResponsiveScrolling == true`),
     /// manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
     /// regions, VoiceOver children, Services, Look Up, Share, and cross-item text selection.
@@ -459,6 +464,21 @@
             } else {
                 scroller.removeFromSuperview()
             }
+        }
+    }
+
+    /// The scroll view ``DisplayView`` hosts its document in. VoiceOver moves through a scroll
+    /// view's elements in its navigation order, which AppKit works out from their frames: an item
+    /// taller than the view comes after the items below its middle, and controls on an item come
+    /// before or after its text depending on their sizes. This one gives VoiceOver the document's
+    /// reading order, followed by the scrollers.
+    final class DisplayDocumentScrollView: NSScrollView {
+        override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+            // NSAccessibilityElement doesn't declare the protocol, so a checked cast would drop the
+            // document's elements. The array goes back to AppKit as it is: Swift checks the
+            // elements of an array cast this way only when they're read.
+            // swiftlint:disable:next force_cast
+            (accessibilityChildren() as NSArray?) as! [any NSAccessibilityElementProtocol]?
         }
     }
 
