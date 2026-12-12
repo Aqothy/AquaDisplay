@@ -35,10 +35,10 @@ public struct StyledText: Equatable, Sendable {
     /// with `includeStyleIndex: true`.
     static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
-    public var text = ""
+    public private(set) var text = ""
     /// Total UTF-16 code unit count of ``text``.
     public private(set) var length = 0
-    public var runs: [StyledRun] = []
+    public private(set) var runs: [StyledRun] = []
     /// Optional paragraph descriptors ordered by ascending ``StyledParagraph/start``.
     ///
     /// When empty, the entire text is laid out as a single default paragraph starting at offset `0`.
