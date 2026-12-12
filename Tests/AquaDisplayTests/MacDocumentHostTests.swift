@@ -204,6 +204,65 @@
             #expect(!document.isLiveScrolling)
         }
 
+        /// Thirty 60-point messages, following the end, in a live scroll whose rubber band
+        /// `stretch(to:)` moves the clip bounds as AppKit's does, past the range
+        /// constrainBoundsRect allows.
+        private func makeLiveScrollAtEnd() -> (
+            window: NSWindow, controller: DisplayController, document: DisplayDocumentView,
+            stretch: (CGFloat) -> Void, endLiveScroll: () -> Void
+        ) {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 680, horizontalPadding: 16),
+                laysOutItems: false,
+                scrollBehavior: .bottomPinned)
+            let controller = DisplayController(configuration: config)
+            let items = (0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
+            controller.setItems(
+                items,
+                measuredSizes: Dictionary(
+                    uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 680, height: 60)) }))
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            let clip = scrollView.contentView
+            NotificationCenter.default.post(
+                name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            return (
+                window, controller, document,
+                { top in
+                    clip.scroll(to: NSPoint(x: 0, y: top - clip.contentInsets.top))
+                    scrollView.reflectScrolledClipView(clip)
+                },
+                {
+                    NotificationCenter.default.post(
+                        name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+                }
+            )
+        }
+
+        /// A gesture's rubber band holds the view past an edge, and its next event puts it back as
+        /// far past: content arriving in between keeps the view there, or each line shows twice.
+        @Test func contentChangesKeepTheRubberBandsStretch() {
+            let (window, controller, document, stretch, endLiveScroll) = makeLiveScrollAtEnd()
+            func endTop() -> CGFloat { document.viewport.map { controller.endTop($0) } ?? 0 }
+            withExtendedLifetime(window) {
+                stretch(endTop() + 40)
+                controller.setSizes(["m29": CGSize(width: 680, height: 90)])
+                #expect(controller.follow.isFollowing)
+                #expect(abs(document.viewportTop - (endTop() + 40)) < 0.5)
+                endLiveScroll()
+
+                document.setViewportTop(0)
+                controller.viewportDidChange()
+                NotificationCenter.default.post(
+                    name: NSScrollView.willStartLiveScrollNotification,
+                    object: document.enclosingScrollView)
+                stretch(-30)
+                controller.setSizes(["m29": CGSize(width: 680, height: 120)])
+                #expect(!controller.follow.isFollowing)
+                #expect(abs(document.viewportTop + 30) < 0.5)
+                endLiveScroll()
+            }
+        }
+
         @Test func selectAllAndCopyProducesExactPlainText() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 500, horizontalPadding: 16),

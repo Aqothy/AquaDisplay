@@ -780,8 +780,11 @@ public final class DisplayController {
     ) {
         let follows = isFollowingEnd
         let top = host?.viewportTop ?? detachedTop
+        // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
+        // event puts it as far past that edge again: moving it in between shows each line twice.
+        let stretch = liveStretch(at: top)
         let place: ReadingPlace? =
-            if follows {
+            if follows || stretch != 0 {
                 nil
             } else if let replacingRange {
                 readingPlace(atViewportTop: top, replacingRange: replacingRange)
@@ -796,10 +799,14 @@ public final class DisplayController {
                 stepEndJump()
             } else if isAwaitingInitialAlignment {
                 move(to: initialTargetTop(viewport).top)
+            } else if stretch != 0 {
+                move(to: stretch < 0 ? top : endTop(viewport) + stretch)
             } else if follows {
                 move(to: endTop(viewport))
             } else {
-                move(to: place.flatMap { offset(for: $0) } ?? top)
+                let target = place.flatMap { offset(for: $0) } ?? top
+                // Hosts keep a live scroll's position past an edge, which only a stretch needs.
+                move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
             }
         }
         alignInitialIfPossible()
@@ -856,6 +863,14 @@ public final class DisplayController {
     /// Returns the maximum vertical scroll offset (`max(0, totalHeight - visibleHeight)`) for `viewport`.
     func endTop(_ viewport: DisplayViewport) -> CGFloat {
         max(0, layout.totalHeight - viewport.visibleHeight)
+    }
+
+    /// How far a live scroll holds `top` past the scrollable range: negative above it, and zero
+    /// inside it or when not live scrolling. Under half a pixel is the host aligning to pixels.
+    private func liveStretch(at top: CGFloat) -> CGFloat {
+        guard let host, host.isLiveScrolling, let viewport = host.viewport else { return 0 }
+        let stretch = top - min(max(top, 0), endTop(viewport))
+        return abs(stretch) > 0.5 / max(1, host.scale) ? stretch : 0
     }
 
     private func isNearEnd(top: CGFloat, _ viewport: DisplayViewport) -> Bool {
