@@ -418,6 +418,34 @@ struct DisplayControllerTests {
     /// A drag past the bottom edge autoscrolls to the end, which resumes following; the drag's
     /// later steps extend the selection and must not pause it again, or the view chases the end in
     /// steps and the end's visibility (a jump-to-bottom button) flips every few frames.
+    /// VoiceOver moves to the next listed element, which scrolls it into view. However tall the
+    /// items, the list around the view includes the next and the previous item, so moving on from
+    /// each element reaches every item in turn.
+    @Test func voiceOverListsTheItemsPastTallOnes() {
+        let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 640, horizontalPadding: 16), laysOutItems: false)
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
+        let messages = (0..<6).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
+        controller.setItems(
+            messages,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: messages.map { ($0.id, CGSize(width: 608, height: 1_000)) }))
+        controller.attach(host)
+        var reached = ["m0"]
+        var visible = CGRect(x: 0, y: 0, width: 640, height: 300)
+        while let last = reached.last, reached.count < messages.count {
+            let listed = controller.accessibleItems(around: visible)
+            guard let i = listed.firstIndex(where: { $0.id == last }), i + 1 < listed.count else { break }
+            // Scrolling the next element into view shows its top.
+            reached.append(listed[i + 1].id)
+            visible.origin.y = listed[i + 1].frame.minY
+        }
+        #expect(reached == messages.map(\.id))
+        let atEnd = controller.accessibleItems(around: visible)
+        #expect(atEnd.map(\.id) == ["m3", "m4", "m5"])
+    }
+
     @Test func extendingASelectionKeepsFollowingResumedAtTheEnd() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 640, horizontalPadding: 16), laysOutItems: false,

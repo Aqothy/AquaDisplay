@@ -843,30 +843,45 @@ extension DisplayController {
         public let role: DisplayAccessibilityDescriptor.Role
     }
 
-    /// VoiceOver's items: those in `visible` and a screen beyond either edge, so moving to the next
-    /// element can scroll to it.
+    /// VoiceOver's items: those in `visible` and a screen beyond either edge, and the nearest one
+    /// past each end however tall the items are, so moving to the next or previous element always
+    /// finds one. Reaching an element scrolls it into view, which moves this window along.
     func accessibleItems(around visible: CGRect) -> [AccessibleItem] {
-        accessibleItems(in: visible.insetBy(dx: 0, dy: -visible.height))
+        let indices = layout.indices(overlapping: visible.insetBy(dx: 0, dy: -visible.height))
+        var found = indices.compactMap(accessibleItem(at:))
+        guard let first = indices.min(), let last = indices.max() else { return found }
+        if let before = nearestAccessibleItem(from: first - 1, step: -1) { found.insert(before, at: 0) }
+        if let after = nearestAccessibleItem(from: last + 1, step: 1) { found.append(after) }
+        return found
     }
 
     /// Returns VoiceOver accessibility descriptors for items overlapping `rect` in document
     /// coordinates.
     public func accessibleItems(in rect: CGRect) -> [AccessibleItem] {
-        layout.indices(overlapping: rect).compactMap { i in
-            let item = items[i]
-            let frame = layout.frame(forItemAt: i)
-            if let d = (item as? any AccessibleDisplayItem)?.accessibilityDescriptor(
-                context: context)
-            {
-                return AccessibleItem(
-                    id: item.id, index: i, frame: frame, label: d.label, role: d.role)
-            }
-            if let text = selectableText(ofItemAt: i), !text.isEmpty {
-                return AccessibleItem(
-                    id: item.id, index: i, frame: frame, label: text, role: .staticText)
-            }
-            return nil
+        layout.indices(overlapping: rect).compactMap(accessibleItem(at:))
+    }
+
+    /// The first item VoiceOver reads from `start` on in the direction of `step`, looking at a
+    /// bounded number of items.
+    private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {
+        var i = start
+        for _ in 0..<64 where items.indices.contains(i) {
+            if let item = accessibleItem(at: i) { return item }
+            i += step
         }
+        return nil
+    }
+
+    private func accessibleItem(at i: Int) -> AccessibleItem? {
+        let item = items[i]
+        let frame = layout.frame(forItemAt: i)
+        if let d = (item as? any AccessibleDisplayItem)?.accessibilityDescriptor(context: context) {
+            return AccessibleItem(id: item.id, index: i, frame: frame, label: d.label, role: d.role)
+        }
+        if let text = selectableText(ofItemAt: i), !text.isEmpty {
+            return AccessibleItem(id: item.id, index: i, frame: frame, label: text, role: .staticText)
+        }
+        return nil
     }
 }
 
