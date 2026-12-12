@@ -162,14 +162,14 @@
             }
         }
 
-        /// A click in the scroller's paging area posts `willStartLiveScroll`, but AppKit hands
-        /// the matching `didEndLiveScroll` to the page scroll's animation, which never posts it.
-        /// The live scroll must still end once the click's tracking returns.
         /// Runs the main run loop in its default mode, as the app's event loop does between events.
         private func runDefaultMode(seconds: TimeInterval) {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
         }
 
+        /// A click in the scroller's paging area posts `willStartLiveScroll`, but AppKit hands
+        /// the matching `didEndLiveScroll` to the page scroll's animation, which never posts it.
+        /// The live scroll must still end once the click's tracking returns.
         @Test func scrollerPagingClickEndsLiveScroll() async throws {
             let controller = DisplayController()
             controller.setItems((0..<200).map { TestTextItem(id: "m\($0)", text: "Message \($0)") })
@@ -436,9 +436,7 @@
             document.needsLayout = true
             document.layoutSubtreeIfNeeded()
             let reading = try #require(scrollView.accessibilityChildren()).map { $0 as AnyObject }
-            // As VoiceOver gets it: AppKit's array, whatever the elements' types.
-            let navigation: NSArray = try #require(scrollView.accessibilityChildrenInNavigationOrder() as NSArray?)
-            let order = navigation.map { $0 as AnyObject }
+            let order = try #require(scrollView.accessibilityChildrenInNavigationOrder()).map { $0 as AnyObject }
             #expect(order.elementsEqual(reading, by: ===))
             let labels = order.map { child -> String in
                 if let element = child as? DisplayAccessibilityElement {

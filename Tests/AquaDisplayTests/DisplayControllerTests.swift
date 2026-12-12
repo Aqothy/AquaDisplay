@@ -415,9 +415,6 @@ struct DisplayControllerTests {
         #expect(controller.isFollowing)
     }
 
-    /// A drag past the bottom edge autoscrolls to the end, which resumes following; the drag's
-    /// later steps extend the selection and must not pause it again, or the view chases the end in
-    /// steps and the end's visibility (a jump-to-bottom button) flips every few frames.
     /// VoiceOver moves to the next listed element, which scrolls it into view. However tall the
     /// items, the list around the view includes the next and the previous item, so moving on from
     /// each element reaches every item in turn.
@@ -446,6 +443,9 @@ struct DisplayControllerTests {
         #expect(atEnd.map(\.id) == ["m3", "m4", "m5"])
     }
 
+    /// A drag past the bottom edge autoscrolls to the end, which resumes following; the drag's
+    /// later steps extend the selection and must not pause it again, or the view chases the end in
+    /// steps and the end's visibility (a jump-to-bottom button) flips every few frames.
     @Test func extendingASelectionKeepsFollowingResumedAtTheEnd() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 640, horizontalPadding: 16), laysOutItems: false,

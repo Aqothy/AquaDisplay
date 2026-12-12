@@ -482,11 +482,7 @@
     /// VoiceOver scrolled millions of points away; this one reports the whole document.
     final class DisplayDocumentScrollView: NSScrollView {
         override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
-            // NSAccessibilityElement doesn't declare the protocol, so a checked cast would drop the
-            // document's elements. The array goes back to AppKit as it is: Swift checks the
-            // elements of an array cast this way only when they're read.
-            // swiftlint:disable:next force_cast
-            (accessibilityChildren() as NSArray?) as! [any NSAccessibilityElementProtocol]?
+            accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityElementProtocol }
         }
 
         override func accessibilityContents() -> [Any]? {
@@ -494,7 +490,7 @@
         }
     }
 
-    final class DisplayAccessibilityElement: NSAccessibilityElement {
+    final class DisplayAccessibilityElement: NSAccessibilityElement, NSAccessibilityElementProtocol {
         var onPress: (@MainActor () -> Void)?
         /// The element's frame on screen, worked out when asked so it follows scrolling.
         var screenFrame: (@MainActor () -> NSRect?)?
@@ -503,6 +499,10 @@
         var onScrollToVisible: (@MainActor () -> Void)?
 
         static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+
+        override func accessibilityIdentifier() -> String {
+            super.accessibilityIdentifier() ?? ""
+        }
 
         override func accessibilityFrame() -> NSRect {
             guard let screenFrame else { return super.accessibilityFrame() }
@@ -578,9 +578,8 @@
                 let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
                 if span.intersects(frame) { ordered.append((frame.minY, child)) }
             }
-            // A stable sort keeps each item ahead of the overlays that start at its top.
-            return ordered.enumerated().sorted { ($0.element.y, $0.offset) < ($1.element.y, $1.offset) }
-                .map(\.element.element)
+            // Swift's sort is stable, keeping each item ahead of overlays starting at its top.
+            return ordered.sorted { $0.y < $1.y }.map(\.element)
         }
 
         private func screenFrame(ofItem id: String) -> NSRect? {
