@@ -279,6 +279,47 @@
             }
         }
 
+        /// While a selection drag rests, every tick extends the selection to what lies under the
+        /// pointer, as in browsers and text views: text streamed in under a resting pointer joins
+        /// the selection without moving the mouse.
+        @Test func dragTickSelectsTextStreamedUnderARestingPointer() async throws {
+            let config = DisplayConfiguration(
+                layout: ListLayout(maxWidth: 500, horizontalPadding: 16),
+                laysOutItems: true,
+                scrollBehavior: .default)
+            let controller = DisplayController(configuration: config)
+            controller.setItems([
+                TestTextItem(id: "a", text: "Hello AquaDisplay"),
+                TestTextItem(id: "b", text: "Second line"),
+            ])
+            let (window, _, document) = makeHostedView(controller: controller)
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let anchor = DisplaySelection(caret: TextPosition(itemID: "a", offset: 0))
+            controller.dragAnchor = anchor
+            defer { controller.dragAnchor = nil }
+            controller.setSelection(
+                DisplaySelection(anchor: anchor.anchor, focus: TextPosition(itemID: "b", offset: 11)))
+            // Inside the view, below the last line (window coordinates start at the bottom).
+            let pointer = try #require(
+                NSEvent.mouseEvent(
+                    with: .leftMouseDragged, location: NSPoint(x: 200, y: 40), modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                    clickCount: 1, pressure: 1))
+            let streamed = "Second line, and the words streamed after it"
+            controller.setItems([
+                TestTextItem(id: "a", text: "Hello AquaDisplay"),
+                TestTextItem(id: "b", text: streamed),
+            ])
+            let end = TextPosition(itemID: "b", offset: streamed.utf16.count)
+            for _ in 0..<100 where controller.selection?.focus != end {
+                document.dragTick(anchor, granularity: .character, pointer: pointer)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            withExtendedLifetime(window) { #expect(controller.selection?.focus == end) }
+        }
+
         @Test func selectAllAndCopyProducesExactPlainText() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 500, horizontalPadding: 16),

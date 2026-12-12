@@ -15,7 +15,7 @@
     }
 
     extension DisplayDocumentView {
-        private enum Granularity {
+        enum Granularity {
             case character, word, paragraph
         }
 
@@ -123,10 +123,8 @@
                         currentAnchor, granularity: granularity,
                         to: convert(event.locationInWindow, from: nil))
                 case .periodic:
-                    guard dragged, autoscroll(with: last) else { continue }
-                    extend(
-                        currentAnchor, granularity: granularity,
-                        to: convert(last.locationInWindow, from: nil))
+                    guard dragged else { continue }
+                    dragTick(currentAnchor, granularity: granularity, pointer: last)
                 default:
                     if !dragged, granularity == .character, !down.modifierFlags.contains(.shift) {
                         controller.setSelection(nil)
@@ -140,6 +138,15 @@
                     return
                 }
             }
+        }
+
+        /// One periodic tick of a selection drag, with the pointer where `pointer` left it:
+        /// autoscrolls toward it, then extends the selection to what lies under it whether or not
+        /// that scrolled, as browsers and text views do. Text streamed in under a resting pointer,
+        /// or the view following the end, changes what is there without any autoscroll.
+        func dragTick(_ anchor: DisplaySelection, granularity: Granularity, pointer: NSEvent) {
+            _ = autoscroll(with: pointer)
+            extend(anchor, granularity: granularity, to: convert(pointer.locationInWindow, from: nil))
         }
 
         private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint) {
