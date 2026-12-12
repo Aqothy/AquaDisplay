@@ -82,6 +82,8 @@
         public private(set) var isLiveScrolling = false
         /// Whether the live scroll is a scroller's press, which ends when its tracking returns.
         private var isScrollerTracking = false
+        /// The event AppKit is handling, which tests stand in for: they can't hand AppKit events.
+        var currentEvent: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
         private var isContentVisible = false
         private var isPlacingItems = false
         private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
@@ -233,9 +235,13 @@
             // press in a nested event-tracking loop with its pressed part set, and a default-mode
             // perform runs only once that loop has returned, so it ends the live scroll then.
             // Harmless if AppKit posts the end itself: the perform then finds nothing to end.
+            // A scroller keeps the part it tracked after a knob drag, so a gesture's live scroll,
+            // which AppKit starts as it handles a scroll event, never counts as tracking one.
             let scrollView = notification.object as? NSScrollView
-            isScrollerTracking = [scrollView?.verticalScroller, scrollView?.horizontalScroller]
-                .contains { ($0?.hitPart ?? .noPart) != .noPart }
+            isScrollerTracking =
+                currentEvent()?.type != .scrollWheel
+                && [scrollView?.verticalScroller, scrollView?.horizontalScroller]
+                    .contains { ($0?.hitPart ?? .noPart) != .noPart }
             guard isScrollerTracking else { return }
             perform(#selector(scrollerTrackingDidReturn), with: nil, afterDelay: 0, inModes: [.default])
         }

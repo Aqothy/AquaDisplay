@@ -218,6 +218,33 @@
             }
         }
 
+        /// A scroller that still reports the part it tracked, as AppKit's do after a knob drag.
+        private final class KnobDraggedScroller: NSScroller {
+            override var hitPart: NSScroller.Part { .knobSlot }
+        }
+
+        /// After a drag of the scroller's knob, a trackpad gesture's live scroll still lasts until
+        /// AppKit ends it, keeping its rubber band while content changes.
+        @Test func gestureAfterAKnobDragLastsUntilItsEnd() throws {
+            let controller = DisplayController()
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            scrollView.verticalScroller = KnobDraggedScroller()
+            // AppKit starts a gesture's live scroll as it handles the gesture's first event.
+            let wheel = try #require(
+                CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 4, wheel2: 0,
+                    wheel3: 0
+                ).flatMap(NSEvent.init(cgEvent:)))
+            document.currentEvent = { wheel }
+            NotificationCenter.default.post(
+                name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            runDefaultMode(seconds: 0.05)
+            withExtendedLifetime(window) { #expect(document.isLiveScrolling) }
+            NotificationCenter.default.post(
+                name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+            #expect(!document.isLiveScrolling)
+        }
+
         /// A trackpad gesture's live scroll lasts until AppKit ends it, however long the fingers rest.
         @Test func gestureLiveScrollLastsUntilItsEnd() {
             let controller = DisplayController()
