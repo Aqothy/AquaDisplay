@@ -455,7 +455,8 @@
                 ordered.append((item.frame.minY, element))
             }
             itemElements = kept
-            for view in overlaysView?.subviews ?? [] where !view.isHidden {
+            let span = items.reduce(CGRect.null) { $0.union($1.frame) }
+            for view in overlaysView?.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
                 ordered.append((view.frame.minY, view))
             }
             return ordered.sorted { $0.y < $1.y }.map(\.element)

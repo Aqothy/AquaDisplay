@@ -864,10 +864,9 @@ extension DisplayController {
     /// The first item VoiceOver reads from `start` on in the direction of `step`, looking at a
     /// bounded number of items.
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {
-        var i = start
-        for _ in 0..<64 where items.indices.contains(i) {
+        let end = step > 0 ? min(items.count, start + 64) : max(-1, start - 64)
+        for i in stride(from: start, to: end, by: step) where items.indices.contains(i) {
             if let item = accessibleItem(at: i) { return item }
-            i += step
         }
         return nil
     }
