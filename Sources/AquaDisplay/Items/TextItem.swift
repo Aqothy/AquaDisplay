@@ -12,9 +12,7 @@ import Foundation
 /// When ``backgroundColor`` or a visible border is set, the card fill and border are drawn with a
 /// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
 public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
-    /// Average advance of a character as a fraction of the point size, for estimates.
     private static let estimatedAdvanceRatio: CGFloat = 0.52
-    /// Smallest average advance, in points, an estimate assumes.
     private static let minimumEstimatedAdvance: CGFloat = 6
 
     public let id: String

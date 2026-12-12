@@ -267,11 +267,9 @@ public struct EmptyPreparedItem: DisplayPreparedItem {
     public func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
 }
 
-/// How far tight text painted bounds reach past the typographic bounds, in points.
 private enum TextPaintOutset {
     static let horizontal: CGFloat = 4
     static let vertical: CGFloat = 2
     static let fullWidthVertical: CGFloat = 4
-    /// Text with more lines than this is assumed to start at the left edge.
     static let maxScannedLines = 32
 }

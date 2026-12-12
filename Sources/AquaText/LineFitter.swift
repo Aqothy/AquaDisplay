@@ -5,16 +5,11 @@ import Foundation
 // Greedy line breaking over a paragraph's prepared segments. Mutating methods avoid Swift's dynamic exclusivity
 // checks (`swift_beginAccess`) that nested closures over mutable locals otherwise pay inside the hot loop.
 struct LineFitter {
-    /// A truncated line shapes at most one character per point of width, and at least this many.
     private static let minTruncationSlice = 128
-    /// Characters a truncated line shapes when its width is unbounded.
     private static let unboundedTruncationSlice = 4_096
-    /// Points past the width that a truncated line's slice extends to: segment widths are measured
-    /// apart and can differ slightly from the shaped line, which must still fill the width.
+    // Segment widths are measured independently and can differ slightly from the shaped truncated line.
     private static let truncationWidthSlack = 32.0
-    /// Characters before a line start that Core Text sees as context for its line break.
     private static let breakContextLength = 64
-    /// Characters after a line start that Core Text is given to find the break in.
     private static let breakWindowLength = 2_048
 
     let prepared: PreparedText

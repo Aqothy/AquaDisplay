@@ -27,7 +27,6 @@
             fatalError("init(coder:) has not been implemented")
         }
 
-        /// Height of the bottom strip, around the scroll indicator, that takes touches.
         private static let indicatorStripHeight: CGFloat = 12
 
         // Only the scroll-indicator strip takes touches so the body passes touches to

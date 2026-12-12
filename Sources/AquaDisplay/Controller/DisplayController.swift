@@ -50,14 +50,9 @@ public final class DisplayController {
     @ObservationIgnored public let configuration: DisplayConfiguration
     @ObservationIgnored public private(set) weak var host: (any DisplayViewportHost)?
     @ObservationIgnored public private(set) var items: [any DisplayItem] = []
-    /// Number of items in ``items`` that conform to ``ExpandableDisplayItem``.
     @ObservationIgnored var expandableCount = 0
-    /// Content versions parallel to ``items``: each insertion or content change takes a fresh one
-    /// from ``lastContentVersion``.
     @ObservationIgnored private(set) var itemVersions: [Int] = []
-    /// Last content version handed out. Versions are never reused, so a ``LayoutKey`` names one
-    /// content of an ID even after the ID is removed and added again: results, cached entries, and
-    /// mounted layers from the earlier content can't pass for the new one.
+    /// Monotonic counter so a ``LayoutKey`` never matches a previously removed item with the same ID.
     @ObservationIgnored private var lastContentVersion = 0
     @ObservationIgnored var itemIndex = ItemIndex()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
@@ -67,8 +62,7 @@ public final class DisplayController {
     @ObservationIgnored private var needsWorkAfterUpdate = false
     @ObservationIgnored private var needsPlacementAfterUpdate = false
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
-    /// Where a selection drag started (a caret, word, or paragraph), set by the host for the
-    /// drag's length so item mutations keep it on its text like the selection.
+    // Owned by the controller during a drag so item mutations keep the drag anchor on its text.
     @ObservationIgnored var dragAnchor: DisplaySelection?
     @ObservationIgnored private var baselineTop: CGFloat = 0
     @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
@@ -77,9 +71,7 @@ public final class DisplayController {
     @ObservationIgnored public private(set) var isAwaitingInitialAlignment = true
     @ObservationIgnored private var detachedPlace: ReadingPlace?
     @ObservationIgnored private var detachedTop: CGFloat = 0
-    /// Pending scroll position applied when initial alignment completes, set via ``restoreSavedPlace(_:)``.
     @ObservationIgnored private(set) var pendingRestorePlace: DisplaySavedPlace?
-    /// Active animated end-jump state, or `nil` when no animated jump is in flight.
     @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
@@ -101,20 +93,11 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
-    /// Width items are estimated at before a host reports its viewport.
     static let fallbackViewportWidth: CGFloat = 600
-    /// Screen height that sizes the prepared-item window before a host reports its viewport.
     static let fallbackScreenHeight: CGFloat = 800
-    /// Movement in points that sets the scroll direction work is prefetched in; smaller moves keep
-    /// the last direction, so jitter does not flip it.
     static let scrollDirectionThreshold: CGFloat = 4
-    /// Placeholders expanded per frame once content is showing, so a burst of expansions is spread
-    /// over frames rather than stalling one.
     static let maxExpandedItemsPerFrame = 32
-    /// How long an animated ``jumpToEnd(animated:)`` takes.
     static let endJumpDuration: Duration = .milliseconds(300)
-    /// ``onNearLeadingEdge`` fires within one screen of the top, or this many points on a shorter
-    /// screen.
     static let leadingEdgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
@@ -122,11 +105,8 @@ public final class DisplayController {
     @ObservationIgnored var backfillGeneration = 0
     @ObservationIgnored var lastScheduledTop: CGFloat = 0
     @ObservationIgnored var isScrollingDown = true
-    // Set once there is something to reveal; initial alignment reveals content unconditionally
-    // `revealTimeout` later even if slow items are still preparing.
+    // Initial alignment reveals unconditionally once `revealTimeout` elapses so slow items cannot leave the view blank.
     @ObservationIgnored var revealClockStart: ContinuousClock.Instant?
-    /// How long the first reveal waits for the visible items before it shows what is ready, so a
-    /// slow item cannot leave the view blank.
     static let revealTimeout: Duration = .seconds(1)
     enum Activity: Equatable {
         case idle
@@ -167,8 +147,6 @@ public final class DisplayController {
         if shouldSchedule { Task { @MainActor [weak self] in self?.drainInbox() } }
     }
 
-    /// Saved horizontal scroll offsets (in points) for items with a ``DisplayScrollableRegion``,
-    /// keyed by item ID so horizontal position survives scrolling offscreen and back.
     @ObservationIgnored var scrollableRegionOffsets: [String: CGFloat] = [:]
     /// Active cross-item text selection, or `nil` when nothing is selected. Change it with
     /// ``setSelection(_:)``.
@@ -183,7 +161,6 @@ public final class DisplayController {
     /// Edge-triggered callback fired when the user scrolls within one screen (or at least 240 pt)
     /// of the top edge, suitable for triggering older-page pagination.
     @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
-    /// Callback invoked whenever a user scroll gesture is classified by `ScrollFollowPolicy`.
     @ObservationIgnored var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
     /// Callback invoked right before an ``ExpandableDisplayItem`` is replaced by its expanded
     /// children, allowing callers to update their backing model if needed.
@@ -263,8 +240,6 @@ public final class DisplayController {
         }
     }
 
-    /// Applies the current theme and ``appearanceProvider`` (if any) on top of a platform-resolved
-    /// base appearance.
     func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
         return appearanceProvider?(baseWithTheme) ?? baseWithTheme
@@ -272,7 +247,6 @@ public final class DisplayController {
 
     /// Whether the controller is currently pinned to follow new content at the document end.
     public var isFollowing: Bool { configuration.scrollBehavior.pinsToEnd && follow.isFollowing }
-    /// Whether the controller is inside an internal scroll adjustment or an ``updating(_:)`` batch.
     var isUpdating: Bool { isAdjusting || updateDepth > 0 }
     private var isFollowingEnd: Bool {
         configuration.scrollBehavior.pinsToEnd && (isAwaitingInitialAlignment || follow.isFollowing)
@@ -307,7 +281,6 @@ public final class DisplayController {
         if needsWork { scheduleWork() }
     }
 
-    /// Requests item placement now, or once at the end of the enclosing ``updating(_:)`` batch.
     func requestPlacement() {
         if updateDepth > 0 {
             needsPlacementAfterUpdate = true
@@ -316,7 +289,6 @@ public final class DisplayController {
         }
     }
 
-    /// Schedules preparation now, or once at the end of the enclosing ``updating(_:)`` batch.
     private func requestWork() {
         if updateDepth > 0 {
             needsWorkAfterUpdate = true
@@ -347,7 +319,6 @@ public final class DisplayController {
         advanceActivityQuiescence()
     }
 
-    // Guarantees the initial reveal even if slow items never finish preparing.
     private func startRevealClockIfNeeded() {
         guard revealTimeoutTask == nil else { return }
         let start = revealClockStart ?? .now
@@ -536,7 +507,6 @@ public final class DisplayController {
                 return nextContentVersion()
             }
             beginSelectionEdit { _ in
-                // Only the items between the unchanged prefix and suffix are touched.
                 let (oldCount, newCount) = (items.count, newItems.count)
                 var prefix = 0
                 while prefix < min(oldCount, newCount), oldIndices[prefix] == prefix,
@@ -640,7 +610,6 @@ public final class DisplayController {
         }
     }
 
-    /// ``replaceItems(_:with:sizes:prepared:)`` without scheduling preparation.
     func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
         sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem]
@@ -889,7 +858,6 @@ public final class DisplayController {
             return
         }
         let progress = min(1, jump.start.duration(to: .now) / Self.endJumpDuration)
-        // Cubic ease-out: starts at full speed and settles gently onto the end.
         move(to: endTop(viewport) - jump.distance * pow(1 - progress, 3))
         if progress >= 1 {
             endJump = nil
@@ -977,7 +945,6 @@ public final class DisplayController {
         applyRememberedSizesIfMatching()
     }
 
-    /// Sizes describe the content they were measured with, as does a group's total.
     private func forgetSizes(of item: any DisplayItem) {
         measuredItemSizes.removeValue(forKey: item.id)
         rememberedSizes?.itemSizes.removeValue(forKey: item.id)
@@ -998,7 +965,6 @@ public final class DisplayController {
         if !updates.isEmpty { setSizes(updates) }
     }
 
-    /// ``rememberedSizes`` when they were measured at `width` under the current theme.
     private func rememberedSizes(matching width: CGFloat) -> DisplayMeasuredSizes? {
         guard let remembered = rememberedSizes, width > 0, remembered.width == width,
             remembered.themeVersion == appearance.themeVersion
@@ -1071,8 +1037,6 @@ public final class DisplayController {
         if configuration.scrollBehavior.pinsToEnd { follow.noteEndVisible(visible) }
     }
 
-    // Completes initial scroll alignment and reveals content once the viewport is non-empty and
-    // initial visible items are prepared (or `revealTimeout` has passed).
     func alignInitialIfPossible() {
         guard isAwaitingInitialAlignment, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, !items.isEmpty
@@ -1095,15 +1059,10 @@ public final class DisplayController {
     }
 }
 
-/// Where the reader is in the item at the viewport top before a width change, so the viewport can
-/// return there once the item rewraps.
 private struct ResizeAnchor {
     let itemID: String
-    /// The character at the viewport top, when the item has text.
     let characterOffset: Int?
-    /// How far above that character's line the viewport top is (zero or negative).
     let lineDeltaY: CGFloat
-    /// The viewport top's position within the item as a fraction of its height, for items without text.
     let fraction: CGFloat
 
     @MainActor init?(atViewportTop top: CGFloat, height: CGFloat, in controller: DisplayController) {
@@ -1118,7 +1077,6 @@ private struct ResizeAnchor {
         fraction = frame.height > 0 ? min(1, localY / frame.height) : 0
     }
 
-    /// The viewport top that puts the reader back in place, or `nil` when the item is gone.
     @MainActor func viewportTop(in controller: DisplayController) -> CGFloat? {
         guard let index = controller.itemIndex.index(for: itemID) else { return nil }
         let frame = controller.layout.frame(forItemAt: index)

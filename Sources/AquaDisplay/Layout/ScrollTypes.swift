@@ -157,12 +157,8 @@ public struct DisplayMeasuredSizes: Equatable, Sendable {
     }
 }
 
-/// State machine tracking whether a ``ScrollBehavior/bottomPinned`` controller is following the end
-/// of the document.
 struct FollowState: Equatable, Sendable {
     private(set) var isFollowing: Bool
-    /// Whether scrolling or resizing until the end becomes visible automatically resumes following
-    /// (`false` after an explicit upward reader scroll).
     private(set) var resumesWhenEndBecomesVisible: Bool
 
     init(isFollowing: Bool = true) {
@@ -170,7 +166,6 @@ struct FollowState: Equatable, Sendable {
         self.resumesWhenEndBecomesVisible = isFollowing
     }
 
-    /// Updates state in response to a classified user scroll gesture.
     mutating func note(_ scroll: ScrollFollowPolicy.ReaderScroll) {
         switch scroll {
         case .awayFromEnd:
@@ -182,43 +177,30 @@ struct FollowState: Equatable, Sendable {
         }
     }
 
-    /// Re-enables following when the end becomes visible and ``resumesWhenEndBecomesVisible`` is `true`.
     mutating func noteEndVisible(_ isVisible: Bool) {
         if isVisible, resumesWhenEndBecomesVisible { isFollowing = true }
     }
 
-    /// Temporarily pauses following while content expands in place, resuming automatically once the
-    /// end is visible again.
     mutating func noteExpansion() {
         isFollowing = false
         resumesWhenEndBecomesVisible = true
     }
 
-    /// Immediately resumes following after an explicit jump to the end.
     mutating func noteJumpToEnd() {
         isFollowing = true
         resumesWhenEndBecomesVisible = true
     }
 }
 
-/// Thresholds and classification rules used to distinguish intentional reader scrolling from
-/// sub-point jitter when tracking ``FollowState``.
 enum ScrollFollowPolicy {
-    /// Minimum vertical movement in points required to register as a scroll.
     static let minimumMovement: CGFloat = 0.5
-    /// Distance in points from the document bottom considered "at the end".
     static let nearEndDistance: CGFloat = 24
 
-    /// Direction outcome of a reader-initiated scroll.
     enum ReaderScroll: Equatable, Sendable {
-        /// The reader scrolled away from the end or stopped before reaching it.
         case awayFromEnd
-        /// The reader scrolled downward into the near-end zone.
         case reachedEnd
     }
 
-    /// Classifies a scroll from `from` to `to` (clamped to `0...endTop`), returning `nil` if the
-    /// movement does not exceed ``minimumMovement``.
     static func readerScroll(
         from: CGFloat, to: CGFloat, endTop: CGFloat, isNearBottom: Bool
     ) -> ReaderScroll? {
@@ -231,7 +213,6 @@ enum ScrollFollowPolicy {
 }
 
 extension DisplayMeasuredSizes {
-    /// The size remembered for `item`: its own, or a placeholder's group total.
     func size(for item: any DisplayItem) -> CGSize? {
         itemSizes[item.id] ?? (item is any ExpandableDisplayItem ? groupSizes[item.groupID] : nil)
     }

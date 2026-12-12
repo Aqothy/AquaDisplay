@@ -285,7 +285,6 @@
             }
         }
 
-        /// Clamps `y` to the offsets UIKit keeps `contentOffset.y` within once a gesture ends.
         private func restingOffset(_ y: CGFloat) -> CGFloat {
             let minimum = -adjustedContentInset.top
             let maximum = contentSize.height + adjustedContentInset.bottom - bounds.height
@@ -299,7 +298,6 @@
             var y = top - adjustedContentInset.top
             if !isTracking, !isDecelerating { y = restingOffset(y) }
             let aligned = (y * scale).rounded() / scale
-            // Below any pixel: the offset already shows this top.
             guard abs(contentOffset.y - aligned) > Self.offsetTolerance else { return }
             contentOffset = CGPoint(x: contentOffset.x, y: aligned)
         }

@@ -15,27 +15,20 @@ import Foundation
 // after, and each pair dismisses the edit menu, so the controller predicts from the items about to
 // go in whether the selected text changes and notifies exactly then.
 extension DisplayController {
-    /// What item mutations did to the selection, reported to the host when the outermost
-    /// ``updating(_:)`` batch ends.
     struct SelectionEdit {
-        /// The selection once the current mutation lands, when `lands`.
         var landing: DisplaySelection?
         var lands = false
-        /// The drag anchor once the current mutation lands, when `landsDragAnchor`.
         var dragAnchor: DisplaySelection?
         var landsDragAnchor = false
-        /// Whether the host heard `selectedTextWillChange` and awaits `selectedTextDidChange`.
         var changesText = false
         var redraws = false
     }
 
-    /// A mutation seen as the items in `range` about to be replaced by `items`.
     struct PendingSplice {
         let range: Range<Int>
         let items: [any DisplayItem]
         var prepared: [String: any DisplayPreparedItem] = [:]
 
-        /// Whether the splice replaces any of the items in `window`, or inserts among them.
         func touches(_ window: ClosedRange<Int>) -> Bool {
             range.upperBound > window.lowerBound && range.lowerBound <= window.upperBound
         }
@@ -150,11 +143,8 @@ extension DisplayController {
 
     // MARK: Landing
 
-    /// Changed items: old indices and the new indices that replace them.
     fileprivate typealias Hunk = (old: Range<Int>, new: Range<Int>)
 
-    /// Where a bound lands after the splice, in the new item indices, or `nil` when no text is left
-    /// on its side.
     private func land(_ bound: SelectionBound, isEnd: Bool, _ texts: SpliceTexts) -> SelectionBound? {
         let splice = texts.splice
         let range = splice.range
@@ -183,10 +173,8 @@ extension DisplayController {
         return nil
     }
 
-    /// A bound inside the changed items as a place in their joined text.
     private enum StreamBound {
         case start, end
-        /// At a UTF-8 offset into the text of the item at `index`.
         case at(index: Int, byte: Int)
     }
 
@@ -291,7 +279,6 @@ extension DisplayController {
         texts.new(position.index).map { (position.index, $0.utf16Offset(ofUTF8: position.byte)) }
     }
 
-    /// `position` moved back to the start of the character it falls in.
     private func rounded(_ position: (index: Int, byte: Int), _ texts: SpliceTexts) -> (index: Int, byte: Int) {
         guard let utf8 = texts.new(position.index)?.text.utf8 else { return position }
         var byte = position.byte
@@ -332,9 +319,8 @@ extension DisplayController {
 
     // MARK: Comparing touched text
 
-    /// A run of the touched text: some of an item's text, or the separator between two items.
     fileprivate struct Chunk {
-        /// The item, in its list's indices; `nil` for a separator.
+        // `nil` for a synthetic inter-item newline separator.
         let index: Int?
         let text: Substring
     }
@@ -534,7 +520,6 @@ extension DisplayController {
     }
 }
 
-/// The selection text of the items a splice touches, before and after, read once each.
 @MainActor private final class SpliceTexts {
     unowned let controller: DisplayController
     let splice: DisplayController.PendingSplice
@@ -548,7 +533,6 @@ extension DisplayController {
         newSources = Array(repeating: nil, count: splice.items.count)
     }
 
-    /// Selection text of the item at `index` before the splice.
     func old(_ index: Int) -> DisplayController.SelectionSource? {
         let k = index - splice.range.lowerBound
         guard oldSources.indices.contains(k) else { return controller.source(ofItemAt: index) }
@@ -558,7 +542,6 @@ extension DisplayController {
         return source
     }
 
-    /// Selection text of the item at `index` after the splice.
     func new(_ index: Int) -> DisplayController.SelectionSource? {
         let k = index - splice.range.lowerBound
         guard newSources.indices.contains(k) else {
@@ -587,7 +570,6 @@ extension DisplayController {
         return positions
     }()
 
-    /// Where the item at old `index` sits after the splice, when it stays with the same content.
     func keptIndex(ofOld index: Int) -> Int? {
         let item = controller.items[index]
         guard let k = newPositions[item.id], splice.items[k].isContentEqual(to: item) else { return nil }
@@ -625,14 +607,12 @@ extension DisplayController {
     }
 }
 
-/// Reads the touched items' text, joined as for copying, a chunk at a time from one end.
 @MainActor private struct ChunkReader {
     let texts: SpliceTexts
     let isOld: Bool
     let backward: Bool
     private var next: Int
     private let end: Int
-    /// Where reading stops: at a UTF-8 offset into the text of the item at `index`.
     private let cut: (index: Int, byte: Int)?
     private var needsSeparator = false
     private var held: DisplayController.Chunk?

@@ -66,8 +66,6 @@ public enum TextDiff {
         return min(textDiff, runDiff)
     }
 
-    /// Returns the UTF-16 offset of the first scalar where `a` and `b` differ, or `Int.max` when
-    /// the strings are equal.
     static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
         guard let byte = firstDifferingByte(a, b) else { return Int.max }
         var a = a

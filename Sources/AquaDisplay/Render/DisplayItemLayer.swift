@@ -135,7 +135,6 @@ final class DisplayItemLayer: CALayer {
     // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
     private var tiles: [TileKey: DisplayBandLayer] = [:]
     private var tilePool: [DisplayBandLayer] = []
-    /// Released bands kept for reuse.
     private static let maxPooledBands = 16
     private var paintedRect: CGRect = .zero
     private var colCount = 0
@@ -425,7 +424,6 @@ final class DisplayItemLayer: CALayer {
         shape.borderColor = bg.borderColor.flatMap(appearance.colors.resolve)
     }
 
-    // Below the selection and the bands.
     private func makeShape() -> CALayer {
         let layer = CALayer()
         insertSublayer(layer, at: 0)

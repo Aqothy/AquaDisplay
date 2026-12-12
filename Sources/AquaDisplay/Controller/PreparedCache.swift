@@ -1,10 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// Memory-bounded cache of ``PreparedEntry`` values keyed by item ID.
-///
-/// Tracks retained bytes incrementally and evicts farthest-from-viewport entries so
-/// `Dictionary` lookups never suffer hash-bucket primary clustering.
 struct PreparedCache: Sendable {
     static let byteBudget = 32 * 1024 * 1024
     private static let trimStepBytes = 8 * 1024 * 1024
@@ -54,9 +50,6 @@ struct PreparedCache: Sendable {
         nextTrimBytes = byteBudget
     }
 
-    /// Evicts entries farthest outside `keepRange` until retained bytes drop to 75% of
-    /// ``byteBudget``, keeping `protectedIDs` (such as selection endpoints). Returns evicted
-    /// entries for off-main release.
     mutating func trim(
         protecting protectedIDs: (String?, String?),
         keepRange: ClosedRange<CGFloat>,
@@ -77,7 +70,6 @@ struct PreparedCache: Sendable {
         // clears only low buckets while leaving high buckets packed solid, causing primary
         // clustering that degrades dictionary lookups by ~100x.
         candidates.sort { $0.distance > $1.distance }
-        // Trimming well below the budget leaves room to grow before the next trim.
         let target = (byteBudget * 3) / 4
         var evicted: [PreparedEntry] = []
         for candidate in candidates where bytes > target {
@@ -87,8 +79,6 @@ struct PreparedCache: Sendable {
         return evicted
     }
 
-    /// Keeps only entries in `keptIDs` in O(k) by swapping out the old dictionary whole for
-    /// off-main release (used on detach and memory warnings).
     mutating func dropFar(keeping keptIDs: [String]) -> [String: PreparedEntry] {
         guard !entries.isEmpty else { return [:] }
         let old = entries
@@ -101,7 +91,6 @@ struct PreparedCache: Sendable {
         return old
     }
 
-    /// Moves all cached entries out for off-main teardown during `deinit`.
     mutating func takeAll() -> [String: PreparedEntry] {
         let taken = entries
         entries = [:]

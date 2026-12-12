@@ -98,7 +98,6 @@ public enum TextLayoutEngine {
         return NSRange(location: start, length: max(0, end - start))
     }
 
-    /// Returns whether `unit` is a mandatory line break character (LF, VT, FF, CR, NEL, LS, or PS).
     static func endsLine(_ unit: unichar) -> Bool {
         switch unit {
         case 0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029: true
@@ -169,15 +168,12 @@ public enum TextLayoutEngine {
         return false
     }
 
-    /// Widths from this many points up mean "unbounded", as callers pass huge values for it.
     static let unboundedWidth: CGFloat = 1e9
 
     static func hasFiniteWidth(_ width: CGFloat) -> Bool {
         width.isFinite && width < unboundedWidth
     }
 
-    /// Computes the horizontal origin x-coordinate of a line given its indent, visible width,
-    /// available column width, resolved BiDi direction, and alignment.
     static func lineOriginX(
         indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool,
         alignment: TextAlignment = .natural
@@ -368,10 +364,6 @@ public enum TextLayoutEngine {
         !CTRunGetStatus(run).isDisjoint(with: [.rightToLeft, .nonMonotonic])
     }
 
-    /// Computes layout-space caret x-positions for every UTF-16 offset in `range` on `line`.
-    ///
-    /// Returns an array with `range.count + 1` elements aligned to `indent`. Offsets inside a
-    /// grapheme cluster repeat the cluster's leading caret position.
     static func caretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,
         isRTL: Bool = false
@@ -380,8 +372,6 @@ public enum TextLayoutEngine {
             of: line, range: range, string: string, indent: indent, width: width, isRTL: isRTL)
     }
 
-    /// Enumerates Core Text caret offsets for `line` over `range`, optionally snapping non-cluster
-    /// interior offsets when `string` is supplied.
     static func enumeratedCaretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString? = nil, indent: CGFloat, width: CGFloat,
         isRTL: Bool = false

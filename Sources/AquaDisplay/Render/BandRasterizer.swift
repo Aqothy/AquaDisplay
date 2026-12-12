@@ -60,7 +60,6 @@ struct BandRaster: Sendable {
 
 enum BandRasterizer {
     fileprivate static let pixelFormat = kCVPixelFormatType_32BGRA
-    /// Bytes per pixel and bits per component of ``pixelFormat``.
     fileprivate static let bytesPerPixel = 4
     fileprivate static let bitsPerComponent = 8
 

@@ -30,17 +30,11 @@ struct ShapedLineInfo: Sendable {
 /// Shaping of individual lines for caret geometry, selection rectangles, and links happens lazily
 /// on demand and is shared across layouts in a bounded LRU cache.
 public struct TextLayout: Sendable {
-    /// Expected line counts at a new width are padded by this factor, so rewrapping rarely regrows
-    /// the line array.
     private static let lineCountHeadroom = 1.05
-    /// Selections spanning more lines than this cover the inner lines with one rect.
     private static let maxPerLineSelectionRects = 512
-    /// A selected line break, and the inner band of a long selection, extend the line height divided
-    /// by this past the text. A divisor, not a fraction: `1.0 / 3` is inexact.
+    // A divisor, not a fraction: `1.0 / 3` differs by 1 ulp from `/ 3`.
     private static let lineBreakSelectionDivisor: CGFloat = 3
-    /// A line's selection extends down to the next line when the gap between them is at most this.
     private static let selectionGapTolerance: CGFloat = 4
-    /// Selection rects on one line this close horizontally are merged.
     private static let selectionMergeTolerance: CGFloat = 0.5
 
     // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
@@ -152,7 +146,6 @@ public struct TextLayout: Sendable {
         return low..<end
     }
 
-    /// Returns cached Core Text shaping data (caret offsets and visual runs) for the line at `index`.
     func shapedLine(at index: Int) -> ShapedLineInfo {
         let key = ShapedLineCache.Key(
             preparedID: prepared.cacheID, widthBits: Double(availableWidth).bitPattern,
@@ -331,7 +324,6 @@ extension TextLayout {
         return (offset == line.range.upperBound && line.endsWithNewline) ? offset - 1 : offset
     }
 
-    /// Returns the horizontal caret x-coordinate in layout coordinates for a line-local UTF-16 offset.
     func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange,

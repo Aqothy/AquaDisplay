@@ -4,11 +4,8 @@ import Foundation
 // to a shift log instead of rehashing every ID after the edit; lookups replay the (bounded) log.
 // The span tree is rebuilt on the first query after a change: only selection reads it, while
 // splices and streaming updates would otherwise pay an O(n) rebuild each.
-/// ID → index, group-start, and selectable-span bookkeeping for a ``DisplayController``'s items.
 struct ItemIndex: ~Copyable, Sendable {
-    /// Splices logged before the position index is rebuilt instead of patched.
     static let maxLoggedEdits = 128
-    /// Removed IDs beyond which, with duplicate IDs or scattered groups, rebuilding beats scanning for them.
     static let maxScannedRemovals = 16
 
     private struct Edit: Sendable { let start, removed, added: Int }
@@ -27,7 +24,6 @@ struct ItemIndex: ~Copyable, Sendable {
 
     var count: Int { ids.count }
 
-    /// Moves the contents out, leaving an empty index (to release large lists off the main thread).
     mutating func take() -> ItemIndex {
         let taken = self
         self = ItemIndex()
@@ -39,7 +35,6 @@ struct ItemIndex: ~Copyable, Sendable {
         return resolve(entry)
     }
 
-    /// Current index of each of `ids`, in one pass.
     func indices(of ids: [String]) -> [Int?] {
         var result: [Int?] = []
         result.reserveCapacity(ids.count)
@@ -52,7 +47,6 @@ struct ItemIndex: ~Copyable, Sendable {
         return resolve(entry)
     }
 
-    /// End (exclusive) of the contiguous run of `groups[start]` beginning at `start`.
     func groupEnd(from start: Int) -> Int {
         var end = start + 1
         while end < groups.count, groups[end] == groups[start] { end += 1 }
@@ -64,7 +58,6 @@ struct ItemIndex: ~Copyable, Sendable {
     // `spans[index]` is `1 + utf16Length` for selectable items (1 accounts for the inter-item break).
     @inline(__always) func hasSelectableText(at index: Int) -> Bool { spans[index] > 1 }
 
-    /// Sum of selectable spans over `range`, O(log n) once the span tree is current.
     mutating func selectableSpan(in range: Range<Int>) -> Int {
         if !isSpanTreeCurrent { rebuildSpanTree() }
         return prefix(range.upperBound) - prefix(range.lowerBound)

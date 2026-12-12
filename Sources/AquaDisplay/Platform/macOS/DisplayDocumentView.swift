@@ -87,9 +87,8 @@
         private var displayLink: CADisplayLink?
         private var needsFrames = false
         public private(set) var isLiveScrolling = false
-        /// Whether the live scroll is a scroller's press, which ends when its tracking returns.
         private var isScrollerTracking = false
-        /// The event AppKit is handling, which tests stand in for: they can't hand AppKit events.
+        // Overridable by tests because synthetic events cannot set NSApplication.currentEvent.
         var currentEvent: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
         private var isContentVisible = false
         private var isPlacingItems = false
@@ -492,10 +491,7 @@
 
     final class DisplayAccessibilityElement: NSAccessibilityElement, NSAccessibilityElementProtocol {
         var onPress: (@MainActor () -> Void)?
-        /// The element's frame on screen, worked out when asked so it follows scrolling.
         var screenFrame: (@MainActor () -> NSRect?)?
-        /// Scrolls the element's item into view. VoiceOver asks as it moves to an element off
-        /// screen, as it does for table rows; AppKit doesn't scroll custom elements itself.
         var onScrollToVisible: (@MainActor () -> Void)?
 
         static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
@@ -578,7 +574,6 @@
                 let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
                 if span.intersects(frame) { ordered.append((frame.minY, child)) }
             }
-            // Swift's sort is stable, keeping each item ahead of overlays starting at its top.
             return ordered.sorted { $0.y < $1.y }.map(\.element)
         }
 
@@ -592,10 +587,8 @@
                 let visible = enclosingScrollView?.contentView.documentVisibleRect
             else { return }
             var frame = controller.layout.frame(forItemAt: index)
-            // An item taller than the view shows its top, where reading starts.
             frame.size.height = min(frame.height, visible.height)
             guard !visible.contains(frame), scrollToVisible(frame) else { return }
-            // The window of listed elements moved with the view.
             if let parent = NSAccessibility.unignoredAncestor(of: self) {
                 NSAccessibility.post(element: parent, notification: .layoutChanged)
             }

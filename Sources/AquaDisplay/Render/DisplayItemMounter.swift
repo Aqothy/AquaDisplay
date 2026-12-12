@@ -19,21 +19,12 @@ extension DisplayItemMounterDelegate {
 
 @MainActor
 final class DisplayItemMounter {
-    /// Items are mounted and drawn over the visible rect and this many screens in the scroll
-    /// direction...
     private static let drawnScreensAhead: CGFloat = 1.5
-    /// ...and this many behind.
     private static let drawnScreensBehind: CGFloat = 0.5
-    /// Items already prepared are drawn up to this many screens beyond the visible rect.
     private static let preparedDrawScreens: CGFloat = 3
-    /// Newly prepared items this many screens from the visible rect trigger placement.
     private static let preparedPlacementScreens: CGFloat = 2
-    /// Mounted items stay mounted while within this many screens of the drawn rect, so scrolling
-    /// back and forth does not remount them.
     private static let keptScreensBeyondDrawn: CGFloat = 1
-    /// Items are placed again after the viewport moves this fraction of a screen.
     private static let placementStepScreens: CGFloat = 1.0 / 8
-    /// Unmounted layers kept for reuse.
     private static let maxPooledLayers = 48
 
     let container: CALayer

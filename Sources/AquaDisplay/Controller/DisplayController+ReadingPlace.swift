@@ -11,13 +11,9 @@ struct ReadingPlace: Equatable, Sendable {
     /// anchor starts below the top, as across a gap between items.
     let offsetIntoItem: CGFloat
     let groupID: String
-    /// Distance in points from the start of ``groupID`` to the viewport top.
     let offsetIntoGroup: CGFloat
-    // Copied slices (or empty when the anchor cannot be removed) so holding a ReadingPlace never
-    // shares the item index's arrays and triggers COW during splices.
-    /// Fallback item IDs above ``anchorID``, checked nearest-first if ``anchorID`` is removed.
+    // Copied slices so holding a ReadingPlace never shares ItemIndex's arrays and triggers COW on splice.
     var idsAbove: [String] = []
-    /// Groups parallel to ``idsAbove``.
     var groupsAbove: [String] = []
 }
 
@@ -34,7 +30,6 @@ extension DisplayController {
             replacingRange: replacingRange)
     }
 
-    /// The height of the viewport an anchor must be visible in.
     var anchoredHeight: CGFloat { (host?.viewport ?? lastViewport)?.visibleHeight ?? 0 }
 
     func offset(for place: ReadingPlace) -> CGFloat? { itemIndex.offset(for: place, in: layout) }

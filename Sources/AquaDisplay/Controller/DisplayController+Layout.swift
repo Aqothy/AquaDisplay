@@ -73,12 +73,9 @@ extension DisplayController {
         max(1, viewportWidth > 0 ? viewportWidth : ((host?.viewport ?? lastViewport)?.size.width ?? 1))
     }
 
-    /// Prepared items are kept from this many screens above the viewport top...
     static let keptScreensAbove: CGFloat = 3
-    /// ...to this many screens below it, the viewport's own screen included.
     static let keptScreensBelow: CGFloat = 4
 
-    /// The document band, for a viewport top at `top`, whose prepared items are kept.
     private func keptBand(from top: CGFloat, screen: CGFloat) -> ClosedRange<CGFloat> {
         (top - Self.keptScreensAbove * screen)...(top + Self.keptScreensBelow * screen)
     }
@@ -134,14 +131,10 @@ extension DisplayController {
         preparedCache[id]
     }
 
-    /// Returns the cached ``PreparedEntry`` for the item at `index`, or `nil` if not currently cached.
     func preparedEntry(forItemAt index: Int) -> PreparedEntry? {
         preparedCache[items[index].id]
     }
 
-    /// Synchronously expands and prepares any unready items overlapping `visible`.
-    ///
-    /// Called by platform hosts right before placing layers so fast jumps never flash blank frames.
     func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         let indices = layout.indices(overlapping: visible)
@@ -206,7 +199,6 @@ extension DisplayController {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
         guard !jobs.isEmpty else { return }
-        // Adds to the current generation's scheduled work rather than replacing it.
         let gen = urgentGeneration
         Task { await queue.submit(urgent: jobs, generation: gen) }
     }
@@ -236,10 +228,6 @@ extension DisplayController {
         setAppearance(appearance.replacingTheme(theme, version: version))
     }
 
-    /// Handles platform typography environment changes (such as Dynamic Type or Bold Text).
-    ///
-    /// Calls ``onEnvironmentChange`` if set, or increments ``DisplayAppearance/themeVersion`` to
-    /// re-measure items automatically.
     func environmentDidChange() {
         if let onEnvironmentChange {
             onEnvironmentChange()
@@ -248,11 +236,7 @@ extension DisplayController {
         setAppearance(appearance.with(themeVersion: appearance.themeVersion + 1))
     }
 
-    /// Screens the viewport moves from where work was last scheduled before far prepared items are
-    /// trimmed.
     static let trimDistanceScreens: CGFloat = 2
-    /// Screens the viewport moves from where work was last scheduled before it is scheduled again;
-    /// also the height change, while the first screen is awaited, that reschedules it.
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
     func viewportDidMove() {
@@ -264,7 +248,6 @@ extension DisplayController {
         if moved > Self.rescheduleDistanceScreens * viewport.visibleHeight { scheduleWork() }
     }
 
-    /// Applies a new viewport width, re-preparing visible items when the item constraint changes.
     func setViewportWidth(_ newViewportWidth: CGFloat) {
         let clamped = max(0, newViewportWidth)
         guard clamped != viewportWidth else { return }
@@ -303,16 +286,10 @@ extension DisplayController {
         scheduleWork()
     }
 
-    /// Whether the host is in a live resize, when every width step would leave offscreen work
-    /// stale: placement draws only the visible bands and backfill waits for ``liveResizeDidEnd()``.
     var isLiveResizing: Bool { host?.inLiveResize ?? false }
     var isLiveScrolling: Bool { host?.isLiveScrolling ?? false }
-    /// Whether the viewport width is actively changing (either an OS live resize or width steps
-    /// since the last display frame). Placement draws only visible bands while true.
     var isResizing: Bool { isLiveResizing || activity.widthChanged }
 
-    /// Records viewport motion, width change, nested scroll, or app-driven item updates so
-    /// offscreen backfill yields until a display frame completes with no new changes.
     func noteActivity(widthChanged: Bool = false) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         if widthChanged { backfill = .needsRebuild }
@@ -329,8 +306,6 @@ extension DisplayController {
         if wasIdle { updateFrameUpdates() }
     }
 
-    /// Advances display-frame quiescence: resumes offscreen work once no OS gesture is active and
-    /// ``DisplayController/quietFramesToResume`` ticks pass with no new changes.
     func advanceActivityQuiescence() {
         guard !isLiveResizing, !isLiveScrolling else { return }
         switch activity {
@@ -413,13 +388,9 @@ extension DisplayController {
         }
     }
 
-    /// Urgent work covers the viewport and this many screens in the scroll direction...
     static let urgentScreensAhead: CGFloat = 2
-    /// ...and this many behind it.
     static let urgentScreensBehind: CGFloat = 0.5
 
-    /// Submits urgent off-main preparation and expansion jobs for items in and near the viewport,
-    /// biased toward the active scroll direction.
     func scheduleWork() {
         guard configuration.laysOutItems, itemWidth > 0,
             let viewport = host?.viewport ?? lastViewport
@@ -545,8 +516,6 @@ extension DisplayController {
             priority: priority)
     }
 
-    /// Drains the inbox and held results on the next display frame, or the next main-actor turn
-    /// for a host without frame ticks.
     func scheduleInboxDrain() {
         if host?.deliversFrameTicks == true {
             guard !hasPendingInboxDrain else { return }
@@ -557,7 +526,7 @@ extension DisplayController {
         }
     }
 
-    /// Results held back while paused skip ``updating(_:)``, which would make the host place items.
+    // Skips `updating(_:)` when all results are held back so paused frames don't trigger placement.
     func drainInbox() {
         let (results, hasMore) = takeResults()
         guard !results.isEmpty else { return }
@@ -568,7 +537,6 @@ extension DisplayController {
         let source: any ExpandableDisplayItem
         let sourceVersion: Int
         let items: [any DisplayItem]
-        /// Prepared content parallel to `items`, when it fits the current constraint and theme.
         let prepared: [any DisplayPreparedItem]?
         let isBackfill: Bool
     }

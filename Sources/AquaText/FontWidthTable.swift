@@ -88,10 +88,8 @@ final class FontWidthTable: @unchecked Sendable {
         }
     }
 
-    /// The character codes the ASCII width, glyph and kerning tables cover.
     static let asciiCount = 128
 
-    /// Index of the pair `first`, `second` (each below ``asciiCount``) in ``asciiKern``.
     @inline(__always) static func kernIndex(_ first: Int, _ second: Int) -> Int {
         first &* asciiCount &+ second
     }

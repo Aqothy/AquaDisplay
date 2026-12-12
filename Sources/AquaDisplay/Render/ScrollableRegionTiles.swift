@@ -4,11 +4,8 @@ import QuartzCore
 // the visible columns and redrawn only after a quarter band of horizontal scrolling.
 @MainActor
 final class ScrollableRegionTiles {
-    /// Horizontal scrolling within the drawn span that redraws the bands.
     private static let redrawStep = DisplayItemLayer.bandWidth / 4
-    /// Hidden scroller views a host keeps for reuse.
     static let maxPooledScrollers = 8
-    /// Programmatic horizontal scrolls smaller than this many points are skipped.
     static let minimumScrollChange: CGFloat = 0.5
 
     let layer = DisplayItemLayer()

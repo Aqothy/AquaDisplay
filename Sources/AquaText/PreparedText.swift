@@ -105,14 +105,11 @@ public final class PreparedText: Sendable {
         public let styled: StyledParagraph
         /// UTF-16 range of this paragraph in ``PreparedText/text``.
         public let range: Range<Int>
-        /// Index range into ``PreparedText/runs`` covering runs that overlap this paragraph.
         let runSlice: Range<Int>
-        /// Whether `.natural` alignment resolved to right-to-left for this paragraph.
         package let isRTL: Bool
         let defaultMetrics: LineFontMetrics
         let extraMetrics: [LineFontMetrics]
         let content: Content
-        /// Whether this paragraph qualified for the zero-Core-Text pure ASCII fast path.
         let isPureASCII: Bool
         let hasInlineDecorations: Bool
         let hasBiDiUnits: Bool
@@ -155,7 +152,6 @@ public final class PreparedText: Sendable {
     /// Pre-scanned lines when constructed via ``init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:)``, or `nil` for prose.
     public let codeLines: [CodeLine]?
     let codeFontTable: FontWidthTable?
-    /// Tab stop interval in points for monospaced code blocks (`0` for prose or default stops).
     let codeTabInterval: CGFloat
     let hasComplexBiDi: Bool
     /// Approximate heap memory retained by this prepared text, in bytes.
@@ -384,7 +380,6 @@ public final class PreparedText: Sendable {
             }
         }
 
-        /// The width table for `font`, from `cache` (one prepared text's fonts) when it has it.
         static func table(
             for font: CTFont, cache: inout [(font: CTFont, table: FontWidthTable)]
         ) -> FontWidthTable {
@@ -544,7 +539,6 @@ public final class PreparedText: Sendable {
 
     // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
     private final class TokenizerPool: Sendable {
-        /// Idle tokenizers kept, about one per concurrent preparer.
         private static let capacity = 8
         private struct Idle: @unchecked Sendable { let tokenizer: CFStringTokenizer }
         private let idle = Mutex<[Idle]>([])

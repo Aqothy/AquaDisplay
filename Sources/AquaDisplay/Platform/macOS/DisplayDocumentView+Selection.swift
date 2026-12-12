@@ -19,15 +19,10 @@
             case character, word, paragraph
         }
 
-        /// Arrow keys scroll this many points, as browsers scroll a line.
         private static let lineScrollDistance: CGFloat = 40
-        /// Page keys scroll this fraction of the visible height, keeping some text in view.
         private static let pageScrollFraction: CGFloat = 0.9
-        /// Visible height assumed for paging before a viewport is known.
         private static let fallbackPageHeight: CGFloat = 400
-        /// A press becomes a drag once the pointer moves this many points.
         private static let dragThreshold: CGFloat = 3
-        /// Delay and period of the events that autoscroll while a drag rests past an edge.
         private static let autoscrollDelay: TimeInterval = 0.1
         private static let autoscrollPeriod: TimeInterval = 0.05
 

@@ -4,10 +4,7 @@ import Foundation
 
 /// Core Graphics renderer for ``TextLayout``.
 public enum TextRenderer {
-    /// Untabbed ASCII code lines longer than this are drawn in horizontal slices.
     private static let slicedLineMinimumLength = 256
-    /// Columns drawn past each side of the clip, as points and as a multiple of the advance,
-    /// whichever is more, so glyphs overhanging the edge are drawn whole.
     private static let sliceMarginPoints: CGFloat = 64
     private static let sliceMarginAdvances: CGFloat = 8
 

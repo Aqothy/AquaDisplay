@@ -139,7 +139,6 @@ extension DisplayController {
         return (p0.index, p0.offset) <= (p1.index, p1.offset) ? (p0, p1) : (p1, p0)
     }
 
-    /// Whether ``selection`` resolves to a non-empty range in the current layout.
     var hasValidSelection: Bool {
         orderedSelection().map { $0.start != $0.end } ?? false
     }
@@ -224,12 +223,8 @@ extension DisplayController {
         return copied.text
     }
 
-    /// Expanding a placeholder to read its text can be costly, so once a range holds this many,
-    /// they are expanded in parallel.
     private static let parallelPlaceholderThreshold = 4
 
-    /// Applies `transform` to each selectable unexpanded placeholder in `range`, keyed by index,
-    /// leaving out `nil` results.
     private func mapPlaceholders<R: Sendable>(
         in range: ClosedRange<Int>, _ transform: @Sendable (Int, any ExpandableDisplayItem) -> R?
     ) -> [Int: R] {
@@ -238,7 +233,6 @@ extension DisplayController {
         for i in range where itemIndex.isSelectable(at: i) {
             if let placeholder = items[i] as? any ExpandableDisplayItem { placeholders.append((i, placeholder)) }
         }
-        // Assigning `nil` leaves an index out.
         var byIndex: [Int: R] = [:]
         if placeholders.count >= Self.parallelPlaceholderThreshold {
             let results = concurrentMap(placeholders) { transform($0.index, $0.item) }
@@ -333,11 +327,9 @@ extension DisplayController {
         return result
     }
 
-    /// The text an item contributes to selections.
     struct SelectionSource {
         let text: String
-        /// An unexpanded placeholder's pre-expansion length: an offset at or past it is the end of
-        /// the rendered text.
+        // Pre-expansion length of an unexpanded placeholder; offsets at or past it map to `text`'s end.
         var renderedLength: Int?
 
         init(text: String) { self.text = text }
@@ -349,28 +341,22 @@ extension DisplayController {
                 ?? rendered.utf16.count
         }
 
-        /// An item offset as a UTF-16 offset into `text`: a placeholder's full length is the end of
-        /// its rendered text.
         private func clamped(_ offset: Int, _ count: Int) -> Int {
             renderedLength.map { offset >= $0 ? count : min(max(0, offset), count) } ?? min(max(0, offset), count)
         }
 
-        /// The UTF-8 offset of an item offset.
         func utf8Offset(of offset: Int) -> Int {
             let utf16 = text.utf16
             let index = utf16.index(utf16.startIndex, offsetBy: clamped(offset, utf16.count))
             return text.utf8.distance(from: text.startIndex, to: index)
         }
 
-        /// The item offset of a UTF-8 offset; the end of a placeholder's text is its full length.
         func utf16Offset(ofUTF8 byte: Int) -> Int {
             let index = text.utf8.index(text.startIndex, offsetBy: byte)
             if index == text.endIndex, let renderedLength { return renderedLength }
             return text.utf16.distance(from: text.startIndex, to: index)
         }
 
-        /// The selected slice from `from` (the selection's first item) to `to` (its last item), or
-        /// `nil` when the bounds cross.
         func part(from: Int?, to: Int?) -> Substring? {
             if from == nil, to == nil { return text[...] }
             let utf16 = text.utf16
@@ -383,7 +369,6 @@ extension DisplayController {
         }
     }
 
-    /// Selection text of the item at `index`, rendering an unexpanded placeholder when asked.
     func selectionSource(ofItemAt index: Int, rendersPlaceholder: Bool = true) -> SelectionSource? {
         if rendersPlaceholder, let placeholder = items[index] as? any ExpandableDisplayItem,
             let rendered = placeholder.renderedSelectableText(context: context)
@@ -400,7 +385,6 @@ extension DisplayController {
         }
     }
 
-    /// Position at the end of the last selectable item in the layout, or `nil` if none exist.
     var lastTextPosition: TextPosition? {
         for i in stride(from: items.count - 1, through: 0, by: -1) where itemIndex.isSelectable(at: i) {
             if let len = selectableLength(ofItemAt: i) {
@@ -720,8 +704,6 @@ extension DisplayController {
             dx: frame.minX - (hasRegion ? scrollX(position.itemID) : 0), dy: frame.minY)
     }
 
-    /// Returns whether `a` strictly precedes `b` in document order, or `nil` if either item ID is
-    /// missing from ``layout``.
     func isBefore(_ a: TextPosition, _ b: TextPosition) -> Bool? {
         guard let f = itemIndex.index(for: a.itemID), let s = itemIndex.index(for: b.itemID) else {
             return nil
@@ -772,14 +754,10 @@ extension DisplayController {
         }
     }
 
-    /// Returns the single grapheme-cluster selection covering `position`, or `nil` if the item is
-    /// not selectable.
     func characterRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { TextLayoutEngine.clusterRange(in: $0, at: $1) }
     }
 
-    /// Returns the paragraph selection covering `position` (excluding any trailing newline), or
-    /// `nil` if the item is not selectable.
     func paragraphRange(around position: TextPosition) -> DisplaySelection? {
         guard let i = itemIndex.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
@@ -812,7 +790,6 @@ extension DisplayController {
         return selectableText(of: item, at: index, context: context)
     }
 
-    /// The text of selectable `item` at `index`: its prepared text when that is current, else its own.
     private func selectableText(
         of item: any SelectableDisplayItem, at index: Int, context: DisplayContext
     ) -> String? {
@@ -827,8 +804,6 @@ extension DisplayController {
             ?? item.selectableUTF16Length(context: context)
     }
 
-    /// The cached prepared form of the item at `index`, whose ID is `id`, when it was prepared from
-    /// the current content.
     private func currentSelectablePrepared(id: String, at index: Int) -> (any SelectablePreparedItem)? {
         guard let entry = preparedCache[id], entry.key.contentVersion == itemVersions[index] else { return nil }
         return entry.content as? any SelectablePreparedItem
@@ -861,8 +836,6 @@ extension DisplayController {
         layout.indices(overlapping: rect).compactMap(accessibleItem(at:))
     }
 
-    /// The first item VoiceOver reads from `start` on in the direction of `step`, looking at a
-    /// bounded number of items.
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {
         let end = step > 0 ? min(items.count, start + 64) : max(-1, start - 64)
         for i in stride(from: start, to: end, by: step) where items.indices.contains(i) {
@@ -884,11 +857,9 @@ extension DisplayController {
     }
 }
 
-/// Selected text joined as ``CopyBreak`` describes.
 private struct CopiedText: Sendable {
     private(set) var text = ""
     private var hasPart = false
-    /// Whether the last appended part owes a blank line (`.paragraph`) before the next part.
     private var owesBlankLine = false
 
     init(capacity: Int = 0) {
