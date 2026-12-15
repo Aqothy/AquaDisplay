@@ -227,7 +227,9 @@ struct BandPlacementTests {
         #expect(bands.allSatisfy { $0.isCurrent && $0.contents != nil })
         let expectedBounds = after.content.paintedBounds(
             in: CGSize(width: 400, height: after.height))
-        #expect(bands.map(\.frame) == DisplayItemLayer.bandFrames(in: expectedBounds))
+        #expect(expectedBounds.width <= DisplayItemLayer.bandWidth)
+        #expect(expectedBounds.height <= DisplayItemLayer.bandHeight)
+        #expect(bands.map(\.frame) == [expectedBounds])
     }
 
     @Test func bandTakesNewerBitmapOnlyAndIgnoresPreReleaseBitmaps() {

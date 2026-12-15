@@ -52,7 +52,7 @@ extension DisplayController {
         if isCurrent, let index {
             measuredItemSizes[entry.itemID] = entry.size
             if layout.size(at: index) != entry.size {
-                setSizes([entry.itemID: entry.size])
+                if entry.size.height.isFinite { setSizes([(index, entry.size)]) }
             } else {
                 requestPlacement()
             }
@@ -165,24 +165,26 @@ extension DisplayController {
     }
 
     private func prepareNow(_ indices: [Int]) {
-        let requests = indices.compactMap { i -> LayoutQueue.PrepareRequest? in
+        var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
+        for i in indices {
             let item = items[i]
             guard !(item is any ExpandableDisplayItem),
                 preparedCache[item.id]?.key != currentKey(forItemAt: i)
-            else { return nil }
-            return prepareRequest(forItemAt: i)
+            else { continue }
+            targets.append((i, prepareRequest(forItemAt: i)))
         }
-        guard !requests.isEmpty else { return }
-        var sizes: [String: CGSize] = [:]
-        sizes.reserveCapacity(requests.count)
+        guard !targets.isEmpty else { return }
+        let prepared = concurrentMap(targets) { $0.request.prepare() }
+        var updates: [(index: Int, size: CGSize)] = []
+        updates.reserveCapacity(prepared.count)
         var discarded: [PreparedEntry] = []
-        for entry in concurrentMap(requests, { $0.prepare() }) {
+        for (target, entry) in zip(targets, prepared) {
             if let old = preparedCache.insert(entry) { discarded.append(old) }
             measuredItemSizes[entry.itemID] = entry.size
-            sizes[entry.itemID] = entry.size
+            if entry.size.height.isFinite { updates.append((target.index, entry.size)) }
         }
         releaseOffMain(consume discarded)
-        setSizes(sizes)
+        setSizes(updates)
         trimPreparedItems()
     }
 
@@ -272,6 +274,7 @@ extension DisplayController {
             return
         }
         measuredItemSizes.removeAll()
+        if isLiveResizing { liveResizeChangedWidth = true }
         noteActivity(widthChanged: true)
         if configuration.laysOutItems, !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport
@@ -287,8 +290,9 @@ extension DisplayController {
     }
 
     var isLiveResizing: Bool { host?.inLiveResize ?? false }
+    var isLiveWidthResizing: Bool { isLiveResizing && liveResizeChangedWidth }
     var isLiveScrolling: Bool { host?.isLiveScrolling ?? false }
-    var isResizing: Bool { isLiveResizing || activity.widthChanged }
+    var isResizing: Bool { isLiveWidthResizing || activity.widthChanged }
 
     func noteActivity(widthChanged: Bool = false) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
@@ -307,7 +311,8 @@ extension DisplayController {
     }
 
     func advanceActivityQuiescence() {
-        guard !isLiveResizing, !isLiveScrolling else { return }
+        if !isLiveResizing { liveResizeChangedWidth = false }
+        guard !isLiveWidthResizing, !isLiveScrolling else { return }
         switch activity {
         case .idle:
             updateFrameUpdates()
@@ -329,20 +334,22 @@ extension DisplayController {
     /// ``DisplayViewportHost/inLiveResize`` turns false.
     public func liveResizeDidEnd() {
         guard !isLiveResizing else { return }
+        let wasWidthResizing = liveResizeChangedWidth || activity.widthChanged
+        liveResizeChangedWidth = false
         activity =
             isLiveScrolling
             ? .active(quietFramesRemaining: Self.quietFramesToResume, widthChanged: false)
             : .idle
         updateFrameUpdates()
         syncBackfillPause()
-        requestPlacement()
+        if wasWidthResizing { requestPlacement() }
     }
 
     /// Runs the offscreen work a live scroll held back. Hosts without frame ticks call this when
     /// ``DisplayViewportHost/isLiveScrolling`` turns false.
     public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
-        if !isLiveResizing, !activity.widthChanged { activity = .idle }
+        if !isLiveWidthResizing, !activity.widthChanged { activity = .idle }
         updateFrameUpdates()
         syncBackfillPause()
     }
@@ -354,7 +361,7 @@ extension DisplayController {
 
     /// Any selection, a caret included: the pause is resynced only when a selection comes or goes.
     var shouldPauseBackfill: Bool {
-        selection != nil || isLiveResizing || isLiveScrolling || activity != .idle
+        selection != nil || isLiveWidthResizing || isLiveScrolling || activity != .idle
     }
 
     /// A gesture can end without telling the controller: a touch that never drags sets
@@ -364,7 +371,7 @@ extension DisplayController {
     /// end.
     func setBackfillPaused(_ paused: Bool) {
         queue.setBackfillPaused(paused)
-        if paused, isLiveResizing || isLiveScrolling { updateFrameUpdates() }
+        if paused, isLiveWidthResizing || isLiveScrolling { updateFrameUpdates() }
     }
 
     func syncBackfillPause() {
@@ -575,7 +582,7 @@ extension DisplayController {
         deferredBackfillResults.append(contentsOf: newlyDeferred)
         // For a gesture the host didn't report, pausing stops jobs whose results would wait too,
         // and keeps frames coming to resume when it ends.
-        if !newlyDeferred.isEmpty, isLiveResizing || isLiveScrolling { setBackfillPaused(true) }
+        if !newlyDeferred.isEmpty, isLiveWidthResizing || isLiveScrolling { setBackfillPaused(true) }
         if hasMore {
             if !isAwaitingInitialAlignment, host?.deliversFrameTicks == true {
                 hasPendingInboxDrain = true
@@ -589,7 +596,8 @@ extension DisplayController {
 
     private func apply(_ results: [LayoutInbox.Item], hasMore: Bool) {
         var newlyExpanded: [ExpandedBatchItem] = []
-        var sizes: [String: CGSize] = [:]
+        var sizeUpdates: [(index: Int, size: CGSize)] = []
+        sizeUpdates.reserveCapacity(results.count)
         var heightDeltaSum: CGFloat = 0
         var discarded: [any DisplayPreparedItem] = []
         let expectedConstraint = layout.constraint(forViewportWidth: viewportWidth)
@@ -616,7 +624,7 @@ extension DisplayController {
                     discarded.append(entry.content)
                     continue
                 }
-                sizes[entry.itemID] = entry.size
+                if entry.size.height.isFinite { sizeUpdates.append((i, entry.size)) }
                 measuredItemSizes[entry.itemID] = entry.size
                 heightDeltaSum += abs(entry.size.height - layout.size(at: i).height)
                 if isBackfill && preparedCache.isAtBudget && !isNearViewport(itemAt: i) {
@@ -626,7 +634,7 @@ extension DisplayController {
                 }
             }
         }
-        setSizes(sizes)
+        setSizes(sizeUpdates)
         if !newlyExpanded.isEmpty {
             applyExpandedItems(newlyExpanded, shouldSchedule: isAwaitingInitialAlignment)
         }

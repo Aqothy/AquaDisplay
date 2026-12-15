@@ -103,27 +103,6 @@ final class DisplayItemLayer: CALayer {
     // Keep CAShapeLayer backing textures under Metal's 16,384 px limit even at 3x scale.
     static let maxSelectionLayerDimension: CGFloat = 4096
 
-    static func bandFrames(in bounds: CGRect) -> [CGRect] {
-        guard !bounds.isNull, !bounds.isInfinite,
-            bounds.width.isFinite, bounds.height.isFinite,
-            bounds.width > 0, bounds.height > 0
-        else { return [] }
-        let rows = Int(ceil(bounds.height / bandHeight))
-        let cols = Int(ceil(bounds.width / bandWidth))
-        var frames: [CGRect] = []
-        frames.reserveCapacity(rows * cols)
-        for row in 0..<rows {
-            let top = bounds.minY + CGFloat(row) * bandHeight
-            let h = min(bandHeight, bounds.maxY - top)
-            for col in 0..<cols {
-                let left = bounds.minX + CGFloat(col) * bandWidth
-                frames.append(
-                    CGRect(x: left, y: top, width: min(bandWidth, bounds.maxX - left), height: h))
-            }
-        }
-        return frames
-    }
-
     private struct TileKey: Hashable {
         let col: Int
         let row: Int

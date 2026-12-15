@@ -95,6 +95,7 @@ struct PreparedCache: Sendable {
         let taken = entries
         entries = [:]
         bytes = 0
+        nextTrimBytes = byteBudget
         return taken
     }
 }

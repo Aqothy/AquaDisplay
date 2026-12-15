@@ -239,7 +239,9 @@ extension SelectableDisplayItem {
     public var copyBreak: CopyBreak { .line }
 
     public func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
+        guard !range.isEmpty else { return "" }
         let utf16 = text.utf16
+        if range.lowerBound == 0, range.upperBound == utf16.count { return text }
         return String(
             text[
                 utf16.index(

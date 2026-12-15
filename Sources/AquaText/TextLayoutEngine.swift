@@ -368,23 +368,15 @@ public enum TextLayoutEngine {
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,
         isRTL: Bool = false
     ) -> [CGFloat] {
-        enumeratedCaretOffsets(
-            of: line, range: range, string: string, indent: indent, width: width, isRTL: isRTL)
-    }
-
-    static func enumeratedCaretOffsets(
-        of line: CTLine, range: Range<Int>, string: NSString? = nil, indent: CGFloat, width: CGFloat,
-        isRTL: Bool = false
-    ) -> [CGFloat] {
         var offsets = [CGFloat](repeating: .nan, count: range.count + 1)
         let start = range.lowerBound
-        let strLen = string?.length ?? 0
+        let strLen = string.length
         CTLineEnumerateCaretOffsets(line) { offset, index, leadingEdge, _ in
             let targetIndex = leadingEdge ? index : index + 1
             let position = targetIndex - start
             guard offsets.indices.contains(position) else { return }
             guard leadingEdge || offsets[position].isNaN else { return }
-            if let string, targetIndex < strLen, !startsCluster(string, at: targetIndex) { return }
+            if targetIndex < strLen, !startsCluster(string, at: targetIndex) { return }
             offsets[position] = indent + CGFloat(offset)
         }
         var last = isRTL ? indent + width : indent

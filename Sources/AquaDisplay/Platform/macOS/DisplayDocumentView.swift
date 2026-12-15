@@ -86,6 +86,8 @@
         private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
         private var needsFrames = false
+        private(set) var isWindowOccluded = false
+        var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
         public private(set) var isLiveScrolling = false
         private var isScrollerTracking = false
         // Overridable by tests because synthetic events cannot set NSApplication.currentEvent.
@@ -153,16 +155,12 @@
             guard window != nil, let clip else {
                 isLiveScrolling = false
                 isScrollerTracking = false
+                isWindowOccluded = false
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil
-                mounter.releaseOffscreen(keeping: .null)
-                for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
-                scrollableRegionPool.removeAll()
-                overlayHost.drainPool()
+                releaseSurfaces(keeping: .null)
                 accessibilityElementsByID.removeAll()
-                DisplayBandLayer.discardRetiredSurfaces()
-                BandRasterizer.drainSurfacePool()
                 return
             }
             clip.postsBoundsChangedNotifications = true
@@ -188,12 +186,16 @@
                         self, selector: #selector(windowKeyStateDidChange), name: name,
                         object: window)
                 }
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(windowOcclusionStateDidChange),
+                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
             }
             displayLink?.invalidate()
             let link = displayLink(target: self, selector: #selector(frameDidTick(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
             _ = Self.registerServicesSendTypes
+            isWindowOccluded = false
             controller.attach(self)
             updateFrameLink()
         }
@@ -230,6 +232,34 @@
             updateSelectionColor()
             mounter.invalidate()
             placeItemsIfNeeded()
+        }
+
+        @objc private func windowOcclusionStateDidChange() {
+            guard let window, let clip else { return }
+            let occluded = !window.occlusionState.contains(.visible)
+            guard occluded != isWindowOccluded else { return }
+            isWindowOccluded = occluded
+            updateFrameLink()
+            if occluded {
+                releaseSurfaces(keeping: clip.documentVisibleRect)
+            } else {
+                placeItemsIfNeeded()
+            }
+        }
+
+        private func releaseSurfaces(keeping visible: CGRect) {
+            mounter.releaseOffscreen(keeping: visible)
+            for scroller in scrollableRegions.values {
+                let localVisible =
+                    visible.isNull
+                    ? .null : visible.offsetBy(dx: -scroller.frame.minX, dy: -scroller.frame.minY)
+                scroller.releaseOffscreenBands(keeping: localVisible)
+            }
+            for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
+            scrollableRegionPool.removeAll()
+            overlayHost.drainPool()
+            DisplayBandLayer.discardRetiredSurfaces()
+            BandRasterizer.drainSurfacePool()
         }
 
         @objc private func liveScrollWillStart(_ notification: Notification) {
@@ -366,15 +396,15 @@
         }
 
         private func updateFrameLink() {
-            displayLink?.isPaused = !needsFrames
+            displayLink?.isPaused = !needsFrames || isWindowOccluded
         }
 
         @objc private func frameDidTick(_ link: CADisplayLink) {
-            if needsFrames { controller.frameDidTick() }
+            if needsFrames, !isWindowOccluded { controller.frameDidTick() }
         }
 
         private func placeItemsIfNeeded() {
-            guard !controller.isUpdating else {
+            guard !isWindowOccluded, !controller.isUpdating else {
                 needsLayout = true
                 return
             }

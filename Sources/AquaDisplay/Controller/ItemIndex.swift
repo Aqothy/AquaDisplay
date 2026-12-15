@@ -36,6 +36,7 @@ struct ItemIndex: ~Copyable, Sendable {
     }
 
     func indices(of ids: [String]) -> [Int?] {
+        guard !indices.isEmpty else { return [Int?](repeating: nil, count: ids.count) }
         var result: [Int?] = []
         result.reserveCapacity(ids.count)
         for id in ids { result.append(index(for: id)) }
@@ -213,16 +214,16 @@ struct ItemIndex: ~Copyable, Sendable {
         hasScatteredGroups = false
         var lastGroup: String?
         for i in ids.indices {
-            if indices[ids[i]] == nil {
-                indices[ids[i]] = Entry(index: i, epoch: 0)
-            } else {
+            let id = ids[i]
+            if let existing = indices.updateValue(Entry(index: i, epoch: 0), forKey: id) {
+                indices[id] = existing
                 hasDuplicateIDs = true
             }
-            if groups[i] != lastGroup {
-                lastGroup = groups[i]
-                if groupStarts[groups[i]] == nil {
-                    groupStarts[groups[i]] = Entry(index: i, epoch: 0)
-                } else {
+            let group = groups[i]
+            if group != lastGroup {
+                lastGroup = group
+                if let existing = groupStarts.updateValue(Entry(index: i, epoch: 0), forKey: group) {
+                    groupStarts[group] = existing
                     hasScatteredGroups = true
                 }
             }

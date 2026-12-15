@@ -1208,4 +1208,35 @@ struct DisplayControllerTests {
         #expect(ctx.itemIDs == ["s3"])
         #expect(ctx.groupIDs == ["g3"])
     }
+
+    @Test func verticalOnlyLiveResizeKeepsOverdrawAndDoesNotRebuildBackfill() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 300)))
+        host.deliversFrameTicks = true
+        let items: [any DisplayItem] = (0..<25).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
+        controller.setItems(items)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(host.isContentVisible)
+
+        let genBefore = controller.backfillGeneration
+        host.inLiveResize = true
+        host.viewport = DisplayViewport(size: CGSize(width: 500, height: 420))
+        controller.viewportDidChange()
+        #expect(!controller.isResizing)
+        #expect(controller.backfillGeneration == genBefore)
+
+        // Switching to a width change during the same live resize engages width-resize mode.
+        host.viewport = DisplayViewport(size: CGSize(width: 420, height: 420))
+        controller.viewportDidChange()
+        #expect(controller.isResizing)
+        host.inLiveResize = false
+        controller.liveResizeDidEnd()
+        #expect(!controller.isResizing)
+    }
 }

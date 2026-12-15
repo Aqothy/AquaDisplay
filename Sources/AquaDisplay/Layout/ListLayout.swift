@@ -68,6 +68,14 @@ public struct ListLayout: DisplayLayout, Sendable {
     }
 
     public mutating func setSizes(_ updates: [(index: Int, size: CGSize)]) {
+        guard !updates.isEmpty else { return }
+        // Batch updates touching a large fraction of items are faster as one linear rebuild than
+        // many scattered O(log n) Fenwick updates.
+        if updates.count * 8 >= heights.count {
+            for update in updates { heights[update.index] = Self.clamped(update.size.height) }
+            rebuildTree()
+            return
+        }
         for update in updates { setHeight(Self.clamped(update.size.height), at: update.index) }
     }
 

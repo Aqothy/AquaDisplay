@@ -391,4 +391,26 @@ struct TextEngineAndRendererTests {
             #expect(abs(actual - expected) < 0.01, "Kerning mismatch for \(name)")
         }
     }
+
+    @Test func overwideNonASCIIRunAcrossMultipleWindowsMatchesCoreText() {
+        let samples = [
+            String(repeating: "a", count: 6_000) + "👍🏽",
+            "intro " + String(repeating: "a", count: 4_500) + "👍🏽 trailing words",
+            String(repeating: "مرحبا", count: 900) + "\n" + String(repeating: "x", count: 2_500) + "é",
+        ]
+        for text in samples {
+            let st = StyledText(text, font: .system(size: 15))
+            let prepared = PreparedText(st)
+            let layout = prepared.fit(width: 300)
+            #expect(layout.lines.first?.range.lowerBound == 0)
+            #expect(layout.lines.last?.range.upperBound == st.length)
+            for (prev, next) in zip(layout.lines, layout.lines.dropFirst()) {
+                #expect(prev.range.upperBound == next.range.lowerBound)
+            }
+            let capped = PreparedText(st, options: TextLayoutOptions(maximumNumberOfLines: 3)).fit(
+                width: 300)
+            #expect(capped.lines.count == 3)
+            #expect(capped.isTruncated)
+        }
+    }
 }

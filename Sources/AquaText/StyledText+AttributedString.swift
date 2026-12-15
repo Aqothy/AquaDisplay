@@ -64,6 +64,16 @@ extension StyledText {
         guard totalLength > 0 else { return }
 
         let nsString = attributedString.string as NSString
+        var colorCache: [ObjectIdentifier: (object: AnyObject, color: TextColor?)] = [:]
+        func cachedColor(_ value: Any?) -> TextColor? {
+            guard let value else { return nil }
+            let obj = value as AnyObject
+            let id = ObjectIdentifier(obj)
+            if let hit = colorCache[id] { return hit.color }
+            let resolved = Self.extractColor(value)
+            colorCache[id] = (obj, resolved)
+            return resolved
+        }
         var runCursor = 0
         attributedString.enumerateAttributes(
             in: NSRange(location: 0, length: totalLength), options: []
@@ -91,8 +101,8 @@ extension StyledText {
             }
 
             let foreground =
-                Self.extractColor(attrs[Self.ctForegroundColorKey])
-                ?? Self.extractColor(attrs[Self.nsForegroundColorKey])
+                cachedColor(attrs[Self.ctForegroundColorKey])
+                ?? cachedColor(attrs[Self.nsForegroundColorKey])
                 ?? defaultColor
 
             let isUnderlined = Self.nonZeroInt(attrs[Self.underlineStyleKey])
@@ -111,7 +121,7 @@ extension StyledText {
                 color: foreground, isUnderlined: isUnderlined, isStruck: isStruck, linkIndex: linkIndex,
                 tracking: tracking, baselineOffset: baselineOffset)
             // An attributed background fills its run exactly, as text views draw it.
-            if let background = Self.extractColor(attrs[Self.nsBackgroundColorKey]), background != .clear {
+            if let background = cachedColor(attrs[Self.nsBackgroundColorKey]), background != .clear {
                 style.backgroundColor = background
                 style.backgroundCornerRadius = 0
                 style.backgroundInsets = .zero

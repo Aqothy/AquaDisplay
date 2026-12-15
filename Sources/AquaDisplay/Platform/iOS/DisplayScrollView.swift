@@ -478,11 +478,7 @@
         private func sceneResizingDidChange(_ resizing: Bool) {
             guard resizing != lastObservedLiveResize else { return }
             lastObservedLiveResize = resizing
-            if resizing {
-                controller.noteActivity(widthChanged: true)
-            } else {
-                controller.liveResizeDidEnd()
-            }
+            if !resizing { controller.liveResizeDidEnd() }
         }
 
         private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionScroller) {

@@ -106,6 +106,15 @@
 
         var scrollX: CGFloat { contentView.bounds.origin.x }
 
+        func releaseOffscreenBands(keeping visible: CGRect) {
+            let minX = max(0, contentView.bounds.minX)
+            let width = max(frame.width, contentView.bounds.width)
+            body.tiles.releaseOffscreen(
+                keeping: visible.isNull
+                    ? .null
+                    : CGRect(x: minX, y: visible.minY, width: width, height: visible.height))
+        }
+
         func resetForReuse() {
             itemID = nil
             onReaderScroll = nil

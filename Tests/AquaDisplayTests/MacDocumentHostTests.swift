@@ -667,6 +667,55 @@
             #expect(providerB.created.count == 1)
             #expect(container.subviews.count == 1)
         }
+
+        @Test func windowOcclusionReleasesOffscreenBandsWhileKeepingVisibleBands() async throws {
+            let controller = DisplayController(
+                configuration: DisplayConfiguration(
+                    scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+            let items: [any DisplayItem] = (0..<40).map {
+                TextItem(id: "r\($0)", text: "Row \($0): " + String(repeating: "word ", count: 15))
+            }
+            controller.setItems(items)
+            let size = NSSize(width: 400, height: 200)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+            let document = DisplayDocumentView(controller: controller)
+            scrollView.documentView = document
+            window.contentView = scrollView
+            window.layoutIfNeeded()
+            for _ in 0..<100 where controller.isAwaitingInitialAlignment {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            withExtendedLifetime(window) {
+                document.needsLayout = true
+                document.layoutSubtreeIfNeeded()
+                let itemsLayer = document.subviews.first?.layer
+                let visibleCount = (itemsLayer?.sublayers ?? []).count {
+                    $0.frame.intersects(scrollView.contentView.documentVisibleRect)
+                }
+                let mountedBefore = itemsLayer?.sublayers?.count ?? 0
+                #expect(visibleCount > 0)
+                #expect(mountedBefore > visibleCount)
+
+                // A window that is not ordered on screen reports an occluded state (`.visible` absent).
+                controller.setNeedsFrameUpdates(true)
+                #expect(!document.isDisplayLinkPaused)
+                #expect(!window.occlusionState.contains(.visible))
+                NotificationCenter.default.post(
+                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
+                #expect(document.isWindowOccluded)
+                #expect(document.isDisplayLinkPaused)
+                let mountedAfter = itemsLayer?.sublayers?.count ?? 0
+                #expect(mountedAfter == visibleCount)
+
+                // Placement requests while occluded do not re-allocate offscreen bands.
+                document.setNeedsItemPlacement()
+                #expect((itemsLayer?.sublayers?.count ?? 0) == visibleCount)
+                controller.setNeedsFrameUpdates(false)
+            }
+        }
     }
 
     @MainActor

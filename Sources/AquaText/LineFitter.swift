@@ -262,7 +262,7 @@ struct LineFitter {
                 }
                 scanEnd = start + offset
                 if scanEnd < paragraphLength, offset > 0,
-                    (0xD800...0xDBFF).contains(basePtr[offset - 1])
+                    UTF16.isLeadSurrogate(basePtr[offset - 1])
                 {
                     scanEnd += 1
                 }
@@ -296,7 +296,7 @@ struct LineFitter {
                     var cut = chunkEnd
                     while cut > chunkStart + 2_048, units[cut - 1] != 0x20 { cut -= 1 }
                     if cut > chunkStart + 2_048 { chunkEnd = cut }
-                    if units[chunkEnd - 1] >= 0xD800 && units[chunkEnd - 1] <= 0xDBFF {
+                    if UTF16.isLeadSurrogate(units[chunkEnd - 1]) {
                         chunkEnd += 1
                     }
                 }
@@ -383,15 +383,9 @@ struct LineFitter {
                     lineW = res.totW
                     k = segIdx + 1
                 } else {
-                    let res = coreTextBreak(para, from: lineStart, maxWidth: availW)
-                    emit(
-                        lineStart, res.end, visibleWidth: res.visW, metrics: res.metrics,
-                        isHardBreak: res.hitHardBreak)
-                    lineStart = res.end
-                    while segIdx < count && Int(segments[segIdx].end) <= res.end { segIdx += 1 }
-                    breaksInside =
-                        segIdx < count
-                        && (segIdx == 0 || lineStart > Int(segments[segIdx - 1].end))
+                    breakOverwideCoreText(
+                        para, segments: segments, lineStart: &lineStart, segIdx: &segIdx)
+                    breaksInside = false
                     continue
                 }
             }
@@ -512,40 +506,70 @@ struct LineFitter {
         return (end, tot, vis, m, true)
     }
 
-    private mutating func coreTextBreak(
-        _ para: PreparedText.Paragraph, from start: Int, maxWidth: Double
-    ) -> (end: Int, visW: Double, metrics: LineFontMetrics, hitHardBreak: Bool) {
+    // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide non-ASCII segment
+    // so long unbroken tokens stay O(N) instead of O(N * lines).
+    private mutating func breakOverwideCoreText(
+        _ para: PreparedText.Paragraph, segments: [PreparedSegment],
+        lineStart: inout Int, segIdx: inout Int
+    ) {
         let units = paragraphUnits()
         let pLen = para.range.count
-        var contextStart = max(0, start - Self.breakContextLength)
-        for k in stride(from: start - 1, through: contextStart, by: -1)
-        where TextLayoutEngine.endsLine(units[k]) {
-            contextStart = k + 1
-            break
+        let segCount = segments.count
+
+        while segIdx < segCount && !reachedLineLimit {
+            let start = lineStart
+            var contextStart = max(0, start - Self.breakContextLength)
+            for k in stride(from: start - 1, through: contextStart, by: -1)
+            where TextLayoutEngine.endsLine(units[k]) {
+                contextStart = k + 1
+                break
+            }
+            while contextStart < start && UTF16.isTrailSurrogate(units[contextStart]) {
+                contextStart += 1
+            }
+            var windowEnd = min(pLen, start + Self.breakWindowLength)
+            var hitWindowHardBreak = false
+            for k in start..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
+                windowEnd = units[k] == 0x0D && k + 1 < pLen && units[k + 1] == 0x0A ? k + 2 : k + 1
+                hitWindowHardBreak = true
+                break
+            }
+            if windowEnd < pLen && UTF16.isLeadSurrogate(units[windowEnd - 1]) { windowEnd += 1 }
+            let direction = baseDirection
+            let typesetter = CTTypesetterCreateWithAttributedString(
+                StyledText.attributedSlice(
+                    of: ns, range: (base + contextStart)..<(base + windowEnd),
+                    runs: prepared.runs, baseWritingDirection: direction))
+            let reuseLimit =
+                (windowEnd < pLen && !hitWindowHardBreak)
+                ? windowEnd - Self.breakContextLength : windowEnd
+            var emittedInWindow = 0
+
+            while lineStart < windowEnd && !reachedLineLimit {
+                let localStart = lineStart - contextStart
+                let count = max(
+                    1,
+                    min(
+                        CTTypesetterSuggestLineBreak(typesetter, localStart, availableWidth),
+                        windowEnd - lineStart))
+                if emittedInWindow > 0 && lineStart + count > reuseLimit { break }
+                let line = CTTypesetterCreateLine(
+                    typesetter, CFRange(location: localStart, length: count))
+                let end = lineStart + count
+                emit(
+                    lineStart, end, visibleWidth: Self.visibleWidth(of: line),
+                    metrics: Self.metrics(of: line),
+                    isHardBreak: TextLayoutEngine.endsLine(units[end - 1]))
+                emittedInWindow += 1
+                lineStart = end
+                while segIdx < segCount && Int(segments[segIdx].end) <= end { segIdx += 1 }
+                let stillInside =
+                    segIdx < segCount
+                    && (segIdx == 0 || lineStart > Int(segments[segIdx - 1].end))
+                if !stillInside { return }
+                if baseDirection != direction { break }
+            }
         }
-        while contextStart < start && UTF16.isTrailSurrogate(units[contextStart]) {
-            contextStart += 1
-        }
-        var windowEnd = min(pLen, start + Self.breakWindowLength)
-        for k in start..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
-            windowEnd = units[k] == 0x0D && k + 1 < pLen && units[k + 1] == 0x0A ? k + 2 : k + 1
-            break
-        }
-        if windowEnd < pLen && UTF16.isLeadSurrogate(units[windowEnd - 1]) { windowEnd += 1 }
-        let typesetter = CTTypesetterCreateWithAttributedString(
-            StyledText.attributedSlice(
-                of: ns, range: (base + contextStart)..<(base + windowEnd),
-                runs: prepared.runs, baseWritingDirection: baseDirection))
-        let localStart = start - contextStart
-        let count = max(
-            1,
-            min(CTTypesetterSuggestLineBreak(typesetter, localStart, maxWidth), windowEnd - start))
-        let line = CTTypesetterCreateLine(typesetter, CFRange(location: localStart, length: count))
-        let end = start + count
-        return (
-            end, Self.visibleWidth(of: line), Self.metrics(of: line),
-            TextLayoutEngine.endsLine(units[end - 1])
-        )
     }
 
     static func visibleWidth(of line: CTLine) -> Double {
