@@ -195,7 +195,8 @@ public final class PreparedText: Sendable {
                 && $0.codeLines == nil ? $0 : nil
         }
         let sharedPrefix =
-            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) } ?? 0
+            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text, aUTF16Length: $0.length) }
+            ?? 0
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
         // Width tables hold single-glyph advances, so fonts with ASCII ligatures are measured by
@@ -259,10 +260,30 @@ public final class PreparedText: Sendable {
                 }
             }
         } else {
-            let ns = styled.text as NSString
+            var fullNS: NSString? =
+                reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
             var reusableTokenizer: CFStringTokenizer?
             buildAll { sp, pRange, runSlice in
-                Self.prepareParagraph(
+                // On streaming appends into a large non-ASCII document, stepping backwards from
+                // `endIndex` avoids bridging the entire string to `NSString` (which rebuilds
+                // Swift's `_StringBreadcrumbs` from byte 0 on every tick).
+                if fullNS == nil, styled.length - pRange.lowerBound < pRange.lowerBound,
+                    let para = Self.prepareTrailingParagraphFromUTF8(
+                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
+                        text: styled.text, textLength: styled.length, options: options,
+                        reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
+                {
+                    return para
+                }
+                let ns: NSString
+                if let existing = fullNS {
+                    ns = existing
+                } else {
+                    let bridged = styled.text as NSString
+                    fullNS = bridged
+                    ns = bridged
+                }
+                return Self.prepareParagraph(
                     styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                     nsString: ns, options: options,
                     reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
@@ -407,6 +428,64 @@ public final class PreparedText: Sendable {
             indices[metrics] = idx
             return idx
         }
+    }
+
+    private static func prepareTrailingParagraphFromUTF8(
+        styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
+        text: String, textLength: Int, options: TextLayoutOptions,
+        reusableTokenizer: inout CFStringTokenizer?,
+        fontTableCache: inout [(font: CTFont, table: FontWidthTable)]
+    ) -> Paragraph? {
+        let result = text.utf8.withContiguousStorageIfAvailable { bytes -> Paragraph? in
+            func utf8Offset(utf16FromEnd: Int) -> Int? {
+                var idx = bytes.count
+                var rem = utf16FromEnd
+                while rem > 0, idx > 0 {
+                    idx -= 1
+                    let b = bytes[idx]
+                    if b < 0x80 {
+                        rem -= 1
+                    } else if b >= 0xF0 {
+                        rem -= 2
+                    } else if b >= 0xC0 {
+                        rem -= 1
+                    }
+                }
+                return rem == 0 ? idx : nil
+            }
+            guard let byteStart = utf8Offset(utf16FromEnd: textLength - range.lowerBound),
+                let byteEnd = utf8Offset(utf16FromEnd: textLength - range.upperBound),
+                byteStart <= byteEnd
+            else { return nil }
+            let slice = UnsafeBufferPointer(rebasing: bytes[byteStart..<byteEnd])
+            let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
+            if options.wraps, !fonts.hasTabs, !fonts.hasCustomShaping,
+                !fonts.tables.contains(where: \.hasASCIILigatures),
+                isPurePrintableASCIIOrLF(slice)
+            {
+                return preparePureASCIIParagraph(
+                    styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
+                    units: slice, fonts: fonts)
+            }
+            let pStart = range.lowerBound
+            let pLen = range.count
+            let localRuns = allRuns[runSlice].map { r in
+                StyledRun(
+                    range: max(0, r.range.lowerBound - pStart)..<min(pLen, r.range.upperBound - pStart),
+                    font: r.font, style: r.style, tabInterval: r.tabInterval)
+            }
+            let localNS = String(decoding: slice, as: UTF8.self) as NSString
+            let local = prepareParagraph(
+                styled: styled, range: 0..<pLen, runSlice: localRuns.indices, allRuns: localRuns,
+                nsString: localNS, options: options,
+                reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
+            return Paragraph(
+                styled: local.styled, range: range, runSlice: runSlice, isRTL: local.isRTL,
+                defaultMetrics: local.defaultMetrics, extraMetrics: local.extraMetrics,
+                content: local.content, isPureASCII: local.isPureASCII,
+                hasInlineDecorations: local.hasInlineDecorations, hasBiDiUnits: local.hasBiDiUnits)
+        }
+        return result.flatMap { $0 }
     }
 
     private static func prepareParagraph(

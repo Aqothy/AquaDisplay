@@ -471,10 +471,14 @@ struct LineFitter {
         let pStart = para.range.lowerBound
         let pLen = para.range.count
         let visEnd = PreparedText.visibleEnd(in: units, from: start, to: end)
-        var rIdx = para.runSlice.lowerBound
-        while rIdx + 1 < para.runSlice.upperBound, pStart + start >= runs[rIdx].range.upperBound {
-            rIdx += 1
+        let target = pStart + start
+        var lo = para.runSlice.lowerBound
+        var hi = para.runSlice.upperBound - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if runs[mid].range.upperBound <= target { lo = mid + 1 } else { hi = mid }
         }
+        var rIdx = lo
         var table = FontWidthTable.table(for: runs[rIdx].font)
         var tot: Double = 0
         var vis: Double = 0

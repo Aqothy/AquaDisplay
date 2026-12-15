@@ -1,6 +1,7 @@
 public import CoreGraphics
 public import CoreText
 public import Foundation
+import Synchronization
 
 /// A contiguous UTF-16 range inside a ``StyledText`` sharing one font, style, and tab interval.
 public struct StyledRun: Equatable, Sendable {
@@ -235,6 +236,18 @@ public struct StyledText: Equatable, Sendable {
     private nonisolated(unsafe) static let rtlParagraphStyle: CTParagraphStyle = makeParagraphStyle(
         tabInterval: 0, baseWritingDirection: .rightToLeft)
 
+    private struct TabStyleKey: Hashable {
+        let intervalBits: UInt64
+        let direction: Int8
+    }
+
+    private struct CachedParagraphStyle: @unchecked Sendable {
+        let style: CTParagraphStyle
+    }
+
+    private static let maxCachedTabStyles = 32
+    private static let tabStyleCache = Mutex<[TabStyleKey: CachedParagraphStyle]>([:])
+
     static func paragraphStyle(
         tabInterval: CGFloat, baseWritingDirection: CTWritingDirection?
     ) -> CTParagraphStyle? {
@@ -246,8 +259,17 @@ public struct StyledText: Equatable, Sendable {
             default: return makeParagraphStyle(tabInterval: 0, baseWritingDirection: dir)
             }
         }
-        return makeParagraphStyle(
+        let key = TabStyleKey(
+            intervalBits: Double(tabInterval).bitPattern,
+            direction: (baseWritingDirection ?? .natural).rawValue)
+        if let hit = tabStyleCache.withLock({ $0[key] }) { return hit.style }
+        let style = makeParagraphStyle(
             tabInterval: tabInterval, baseWritingDirection: baseWritingDirection)
+        tabStyleCache.withLock { cache in
+            if cache.count >= maxCachedTabStyles { cache.removeAll(keepingCapacity: true) }
+            cache[key] = CachedParagraphStyle(style: style)
+        }
+        return style
     }
 
     private static func makeParagraphStyle(

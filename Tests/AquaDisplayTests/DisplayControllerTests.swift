@@ -1239,4 +1239,58 @@ struct DisplayControllerTests {
         controller.liveResizeDidEnd()
         #expect(!controller.isResizing)
     }
+
+    @Test func backfillBelowKeptBandUpdatesHeightWithoutRePlacing() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 200)))
+        // 80 tall items: items near the bottom are well past `keptScreensBelow` (4 screens = 800 pt).
+        let items: [any DisplayItem] = (0..<80).map {
+            TestTextItem(id: "r\($0)", text: "Row \($0) " + String(repeating: "word ", count: 25))
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        let revealDeadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < revealDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(host.isContentVisible)
+
+        let placementsAfterReveal = host.placementRequests
+        let heightBefore = host.documentHeight
+        controller.setSizes(["r79": CGSize(width: 500, height: 240)])
+        #expect(host.documentHeight != heightBefore)
+        #expect(host.placementRequests == placementsAfterReveal)
+    }
+
+    @Test func updateItemsFarApartWithSelectAllNotifiesOnceAndUpdatesSelection() {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 300)))
+        controller.attach(host)
+        let items: [any DisplayItem] = (0..<200).map { TestTextItem(id: "r\($0)", text: "row \($0) end") }
+        controller.setItems(items)
+        controller.selectAll()
+
+        let ref = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false),
+            appearance: .testAppearance)
+        ref.setItems(items)
+        ref.selectAll()
+
+        let newFirst = TestTextItem(id: "r0", text: "row 0 updated end")
+        let newLast = TestTextItem(id: "r199", text: "row 199 updated end")
+        ref.updateItems([(0, newFirst)])
+        ref.updateItems([(199, newLast)])
+
+        let willBefore = host.selectedTextWillChangeCount
+        let didBefore = host.selectedTextDidChangeCount
+        controller.updateItems([(0, newFirst), (199, newLast)])
+        #expect(host.selectedTextWillChangeCount == willBefore + 1)
+        #expect(host.selectedTextDidChangeCount == didBefore + 1)
+        #expect(controller.selection == ref.selection)
+        #expect(controller.selectedText() == ref.selectedText())
+    }
 }

@@ -47,8 +47,8 @@ extension PreparedText {
                     width = visibleX
                 } else {
                     let measured = Self.measureNonASCIICodeLine(
-                        code: code, byteRange: lineByteStart..<contentEndByte, table: table,
-                        tabInterval: tabInterval)
+                        bytes: UnsafeBufferPointer(rebasing: bytes[lineByteStart..<contentEndByte]),
+                        table: table, tabInterval: tabInterval)
                     width = CGFloat(measured.width)
                     if measured.hasBiDi { anyBiDi = true }
                 }
@@ -154,16 +154,14 @@ extension PreparedText {
     }
 
     private static func measureNonASCIICodeLine(
-        code: String, byteRange: Range<Int>, table: FontWidthTable, tabInterval: CGFloat
+        bytes: UnsafeBufferPointer<UInt8>, table: FontWidthTable, tabInterval: CGFloat
     ) -> (width: Double, hasBiDi: Bool) {
-        let utf8 = code.utf8
-        let start = utf8.index(utf8.startIndex, offsetBy: byteRange.lowerBound)
-        let text = code[start..<utf8.index(start, offsetBy: byteRange.count)]
+        let text = String(decoding: bytes, as: UTF8.self)
         let run = StyledRun(
             range: 0..<text.utf16.count, font: TextFont(font: table.font), style: TextRunStyle(),
             tabInterval: tabInterval)
         let line = CTLineCreateWithAttributedString(
-            StyledText.attributedSlice(of: String(text) as NSString, range: run.range, runs: [run]))
+            StyledText.attributedSlice(of: text as NSString, range: run.range, runs: [run]))
         let hasBiDi = (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).contains(
             where: TextLayoutEngine.needsCoreTextCarets)
         return (LineFitter.visibleWidth(of: line), hasBiDi)

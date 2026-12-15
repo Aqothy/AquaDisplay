@@ -688,7 +688,7 @@
             for _ in 0..<100 where controller.isAwaitingInitialAlignment {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            withExtendedLifetime(window) {
+            try withExtendedLifetime(window) {
                 document.needsLayout = true
                 document.layoutSubtreeIfNeeded()
                 let itemsLayer = document.subviews.first?.layer
@@ -714,6 +714,18 @@
                 document.setNeedsItemPlacement()
                 #expect((itemsLayer?.sublayers?.count ?? 0) == visibleCount)
                 controller.setNeedsFrameUpdates(false)
+
+                // Memory pressure releases offscreen bands and far prepared entries while keeping visible bands.
+                document.releaseOffscreenMemory()
+                #expect((itemsLayer?.sublayers?.count ?? 0) == visibleCount)
+
+                // Selection rect helpers match full-scan `currentSelectionRects()`.
+                controller.selectAll()
+                let allRects = controller.currentSelectionRects()
+                let firstRect = try #require(allRects.first)
+                #expect(document.selectionAnchorRect == firstRect)
+                #expect(controller.hasSelectionRect(near: CGPoint(x: firstRect.midX, y: firstRect.midY)))
+                #expect(!controller.hasSelectionRect(near: CGPoint(x: -50, y: -50)))
             }
         }
     }

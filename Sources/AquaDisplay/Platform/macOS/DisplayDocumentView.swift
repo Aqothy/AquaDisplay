@@ -85,6 +85,7 @@
         private var scrollableRegionPool: [DisplayScrollableRegionView] = []
         private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
+        private var memoryPressureSource: (any DispatchSourceMemoryPressure)?
         private var needsFrames = false
         private(set) var isWindowOccluded = false
         var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
@@ -159,6 +160,8 @@
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil
+                memoryPressureSource?.cancel()
+                memoryPressureSource = nil
                 releaseSurfaces(keeping: .null)
                 accessibilityElementsByID.removeAll()
                 return
@@ -194,6 +197,20 @@
             let link = displayLink(target: self, selector: #selector(frameDidTick(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
+            memoryPressureSource?.cancel()
+            let pressure = DispatchSource.makeMemoryPressureSource(
+                eventMask: [.warning, .critical], queue: .main)
+            pressure.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        pressure.cancel()
+                        return
+                    }
+                    self.releaseOffscreenMemory()
+                }
+            }
+            pressure.resume()
+            memoryPressureSource = pressure
             _ = Self.registerServicesSendTypes
             isWindowOccluded = false
             controller.attach(self)
@@ -245,6 +262,12 @@
             } else {
                 placeItemsIfNeeded()
             }
+        }
+
+        func releaseOffscreenMemory() {
+            guard let clip else { return }
+            releaseSurfaces(keeping: clip.documentVisibleRect)
+            controller.dropFarPreparedItems(from: viewportTop, screen: clip.bounds.height)
         }
 
         private func releaseSurfaces(keeping visible: CGRect) {

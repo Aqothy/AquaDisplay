@@ -437,11 +437,7 @@
         }
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {
-            currentSelectionRects().contains { $0.insetBy(dx: -2, dy: -2).contains(point) }
-        }
-
-        private func currentSelectionRects() -> [CGRect] {
-            controller.currentSelectionRects(scrollX: regionScrollX)
+            controller.hasSelectionRect(near: point, scrollX: regionScrollX)
         }
     }
 
@@ -464,7 +460,7 @@
 
     extension DisplayDocumentView: @MainActor NSViewContentSelectionInfo {
         public var selectionAnchorRect: NSRect {
-            currentSelectionRects().first ?? .null
+            controller.firstSelectionRect(scrollX: regionScrollX) ?? .null
         }
     }
 

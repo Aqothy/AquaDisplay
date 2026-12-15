@@ -555,31 +555,74 @@ extension DisplayController {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
         else { return [] }
+        let startBound = (index: first, offset: start.offset)
+        let endBound = (index: last, offset: end.offset)
         var result: [CGRect] = []
         for i in first...last where itemIndex.isSelectable(at: i) {
-            guard let entry = preparedCache[items[i].id],
-                let s = entry.content as? any SelectablePreparedItem,
-                let len = selectableLength(ofItemAt: i)
-            else { continue }
-            let (from, to) = (
-                i == first ? min(max(0, start.offset), len) : 0,
-                i == last ? min(max(0, end.offset), len) : len
-            )
-            guard from < to else { continue }
-            let frame = layout.frame(forItemAt: i)
-            let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
-            let clip = region.map { $0.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
-            let dx = frame.minX - (region != nil ? scrollX(items[i].id) : 0)
-            for rect in s.selectionRects(for: from..<to) {
-                var shifted = rect.offsetBy(dx: dx, dy: frame.minY)
-                if let clip {
-                    shifted = shifted.intersection(clip)
-                    guard !shifted.isNull, shifted.width > 0 else { continue }
-                }
-                result.append(shifted)
-            }
+            result.append(
+                contentsOf: selectionRects(
+                    inItemAt: i, start: startBound, end: endBound, scrollX: scrollX))
         }
         return result
+    }
+
+    private func selectionRects(
+        inItemAt index: Int, start: (index: Int, offset: Int), end: (index: Int, offset: Int),
+        scrollX: (String) -> CGFloat
+    ) -> [CGRect] {
+        guard let entry = preparedCache[items[index].id],
+            let s = entry.content as? any SelectablePreparedItem,
+            let len = selectableLength(ofItemAt: index)
+        else { return [] }
+        let (from, to) = (
+            index == start.index ? min(max(0, start.offset), len) : 0,
+            index == end.index ? min(max(0, end.offset), len) : len
+        )
+        guard from < to else { return [] }
+        let frame = layout.frame(forItemAt: index)
+        let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
+        let clip = region.map { $0.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
+        let dx = frame.minX - (region != nil ? scrollX(items[index].id) : 0)
+        var result: [CGRect] = []
+        for rect in s.selectionRects(for: from..<to) {
+            var shifted = rect.offsetBy(dx: dx, dy: frame.minY)
+            if let clip {
+                shifted = shifted.intersection(clip)
+                guard !shifted.isNull, shifted.width > 0 else { continue }
+            }
+            result.append(shifted)
+        }
+        return result
+    }
+
+    func hasSelectionRect(
+        near point: CGPoint, tolerance: CGFloat = 2, scrollX: (String) -> CGFloat = { _ in 0 }
+    ) -> Bool {
+        guard let ends = orderedSelection(), ends.start != ends.end else { return false }
+        let probe = CGRect(
+            x: point.x - tolerance, y: point.y - tolerance,
+            width: tolerance * 2, height: tolerance * 2)
+        for i in layout.indices(overlapping: probe)
+        where i >= ends.start.index && i <= ends.end.index && itemIndex.isSelectable(at: i) {
+            if selectionRects(inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX)
+                .contains(where: { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) })
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    func firstSelectionRect(scrollX: (String) -> CGFloat = { _ in 0 }) -> CGRect? {
+        guard let ends = orderedSelection(), ends.start != ends.end else { return nil }
+        for i in ends.start.index...ends.end.index where itemIndex.isSelectable(at: i) {
+            if let rect = selectionRects(
+                inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX
+            ).first {
+                return rect
+            }
+        }
+        return nil
     }
 
     /// Returns coalesced column-width selection bands tagged with `isStart` and `isEnd` handle

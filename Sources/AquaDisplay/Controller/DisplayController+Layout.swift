@@ -748,7 +748,8 @@ extension DisplayController {
     }
 
     func checkWarm() {
-        guard configuration.laysOutItems, !items.isEmpty, !isAwaitingInitialAlignment,
+        guard onVisibleItemsReady != nil, configuration.laysOutItems, !items.isEmpty,
+            !isAwaitingInitialAlignment,
             let viewport = host?.viewport ?? lastViewport, isPrepared(top: viewportTop, viewport)
         else { return }
         onVisibleItemsReady?()

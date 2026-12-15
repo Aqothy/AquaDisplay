@@ -57,41 +57,47 @@ public enum TextRenderer {
                 continue
             }
 
-            // Horizontally slice very wide untabbed ASCII code lines (e.g. minified JSON)
-            // so only the visible columns are shaped and drawn by Core Text.
-            if let byteRange = line.fastASCIIByteRange, !line.hasTabs, byteRange.count > Self.slicedLineMinimumLength,
-                let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0
+            // Horizontally slice very wide ASCII code lines (e.g. minified JSON or wide TSV)
+            // so only the visible columns are shaped and drawn.
+            if let byteRange = line.fastASCIIByteRange, byteRange.count > Self.slicedLineMinimumLength,
+                let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0,
+                !line.hasTabs || prepared.codeTabInterval > 0
             {
                 let adv = table.uniformASCIIAdvance
                 let margin = max(Self.sliceMarginPoints, adv * Self.sliceMarginAdvances)
-                let rawFirst = floor((local.minX - line.x - margin) / adv)
-                let rawLast = ceil((local.maxX - line.x + margin) / adv)
-                let maxCol = Double(byteRange.count)
-                let firstCol =
-                    rawFirst.isFinite ? Int(min(maxCol, max(0, rawFirst))) : (rawFirst < 0 ? 0 : byteRange.count)
-                let lastCol =
-                    rawLast.isFinite ? Int(min(maxCol, max(0, rawLast))) : (rawLast > 0 ? byteRange.count : 0)
-                guard firstCol < lastCol else { continue }
-                let sliceRange =
-                    (line.range.lowerBound + firstCol)..<(line.range.lowerBound + lastCol)
-                let attr = StyledText.attributedSlice(
-                    of: ns, range: sliceRange, runs: runs, colors: colors)
-                let ctLine = CTLineCreateWithAttributedString(attr)
-                context.saveGState()
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity
-                context.textPosition = CGPoint(
-                    x: line.x + CGFloat(firstCol) * adv, y: -line.baseline)
-                CTLineDraw(ctLine, context)
-                context.restoreGState()
-                continue
+                if let slice = Self.visibleASCIICodeSlice(
+                    in: prepared.text, byteRange: byteRange, hasTabs: line.hasTabs, advance: adv,
+                    tabInterval: prepared.codeTabInterval,
+                    clipMinX: local.minX - line.x - margin, clipMaxX: local.maxX - line.x + margin)
+                {
+                    guard slice.firstCol < slice.lastCol else { continue }
+                    let sliceRange =
+                        (line.range.lowerBound + slice.firstCol)..<(line.range.lowerBound + slice.lastCol)
+                    if sliceRange.count <= 2_048,
+                        drawFastASCIIProseLine(
+                            ns: ns, range: sliceRange, originX: line.x + slice.firstX,
+                            tabOriginX: line.x, baseline: line.baseline, runs: runs, colors: colors,
+                            tableFor: tableFor, in: context)
+                    {
+                        continue
+                    }
+                    if !slice.containsTabs {
+                        let attr = StyledText.attributedSlice(
+                            of: ns, range: sliceRange, runs: runs, colors: colors)
+                        drawCTLine(
+                            CTLineCreateWithAttributedString(attr),
+                            x: line.x + slice.firstX, baseline: line.baseline, in: context)
+                        continue
+                    }
+                }
             }
 
             if let paraModel, !paraModel.hasBiDiUnits, !line.bidiIsRTL,
-                !line.hasTabs, !line.isTruncated, !line.isJustified,
+                !line.isTruncated, !line.isJustified,
                 !line.range.isEmpty, line.range.count <= 1_024,
                 drawFastASCIIProseLine(
-                    ns: ns, line: line, runs: runs, colors: colors, tableFor: tableFor,
+                    ns: ns, range: line.range, originX: line.x, tabOriginX: line.x,
+                    baseline: line.baseline, runs: runs, colors: colors, tableFor: tableFor,
                     in: context)
             {
                 continue
@@ -112,12 +118,7 @@ public enum TextRenderer {
             }
 
             // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically to Core Text.
-            context.saveGState()
-            context.scaleBy(x: 1, y: -1)
-            context.textMatrix = .identity
-            context.textPosition = CGPoint(x: line.x, y: -line.baseline)
-            CTLineDraw(ctLine, context)
-            context.restoreGState()
+            drawCTLine(ctLine, x: line.x, baseline: line.baseline, in: context)
 
             if !inlineDecorations.isEmpty {
                 for dec in inlineDecorations where !dec.isBehindText && dec.rect.intersects(local) {
@@ -148,17 +149,105 @@ public enum TextRenderer {
         return sawAny
     }
 
+    private static func drawCTLine(
+        _ ctLine: CTLine, x: CGFloat, baseline: CGFloat, in context: CGContext
+    ) {
+        context.saveGState()
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: x, y: -baseline)
+        CTLineDraw(ctLine, context)
+        context.restoreGState()
+    }
+
+    private struct ASCIICodeSlice {
+        let firstCol: Int
+        let lastCol: Int
+        let firstX: CGFloat
+        let containsTabs: Bool
+    }
+
+    private static func visibleASCIICodeSlice(
+        in text: String, byteRange: Range<Int>, hasTabs: Bool, advance: CGFloat,
+        tabInterval: CGFloat, clipMinX: CGFloat, clipMaxX: CGFloat
+    ) -> ASCIICodeSlice? {
+        if !hasTabs {
+            let rawFirst = floor(clipMinX / advance)
+            let rawLast = ceil(clipMaxX / advance)
+            let maxCol = Double(byteRange.count)
+            let firstCol =
+                rawFirst.isFinite
+                ? Int(min(maxCol, max(0, rawFirst))) : (rawFirst < 0 ? 0 : byteRange.count)
+            let lastCol =
+                rawLast.isFinite
+                ? Int(min(maxCol, max(0, rawLast))) : (rawLast > 0 ? byteRange.count : 0)
+            return ASCIICodeSlice(
+                firstCol: firstCol, lastCol: lastCol,
+                firstX: CGFloat(firstCol) * advance, containsTabs: false)
+        }
+        guard clipMinX.isFinite, clipMaxX.isFinite else { return nil }
+        let result = text.utf8.withContiguousStorageIfAvailable { bytes -> ASCIICodeSlice? in
+            guard let base = bytes.baseAddress else { return nil }
+            let (startByte, endByte) = (byteRange.lowerBound, byteRange.upperBound)
+            var (pos, colX, firstX, lastCol) = (startByte, CGFloat(0), CGFloat(0), 0)
+            var firstCol: Int?
+            var containsTabs = false
+            while pos < endByte && colX <= clipMaxX {
+                let tabPtr = memchr(base + pos, 0x09, endByte - pos)
+                let segEnd = tabPtr.map { UnsafeRawPointer($0) - UnsafeRawPointer(base) } ?? endByte
+                let segLen = segEnd - pos
+                if segLen > 0 {
+                    let segEndX = colX + CGFloat(segLen) * advance
+                    if segEndX >= clipMinX {
+                        let lo = max(0, Int(floor((clipMinX - colX) / advance)))
+                        let hi = min(segLen, Int(ceil((clipMaxX - colX) / advance)))
+                        if lo < hi {
+                            if firstCol == nil {
+                                firstCol = (pos - startByte) + lo
+                                firstX = colX + CGFloat(lo) * advance
+                            }
+                            lastCol = (pos - startByte) + hi
+                        }
+                    }
+                    colX = segEndX
+                    if colX > clipMaxX { break }
+                }
+                guard segEnd < endByte else { break }
+                let nextX = FontWidthTable.nextTabX(
+                    after: colX, tabInterval: tabInterval, fallbackAdvance: advance)
+                if nextX >= clipMinX {
+                    let tabCol = segEnd - startByte
+                    if firstCol == nil {
+                        firstCol = tabCol
+                        firstX = colX
+                    }
+                    lastCol = tabCol + 1
+                    containsTabs = true
+                }
+                colX = nextX
+                pos = segEnd + 1
+            }
+            guard let firstCol else {
+                return ASCIICodeSlice(firstCol: 0, lastCol: 0, firstX: 0, containsTabs: false)
+            }
+            return ASCIICodeSlice(
+                firstCol: firstCol, lastCol: lastCol, firstX: firstX, containsTabs: containsTabs)
+        }
+        return result.flatMap { $0 }
+    }
+
     // Pure-ASCII lines without ligatures draw their glyphs straight from the width table: the same glyphs and
     // positions as CTLineDraw without shaping the line (1.6-2.3x faster bands on E-cores).
     private static func drawFastASCIIProseLine(
-        ns: NSString, line: TextLine, runs: [StyledRun], colors: any TextColorResolving,
+        ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
+        runs: [StyledRun], colors: any TextColorResolving,
         tableFor: (CTFont) -> FontWidthTable, in context: CGContext
     ) -> Bool {
-        var lineEnd = line.range.upperBound
-        while lineEnd > line.range.lowerBound && ns.character(at: lineEnd - 1) == 0x0A {
+        var lineEnd = range.upperBound
+        while lineEnd > range.lowerBound && ns.character(at: lineEnd - 1) == 0x0A {
             lineEnd -= 1
         }
-        let lineStart = line.range.lowerBound
+        let lineStart = range.lowerBound
         let len = lineEnd - lineStart
         guard len > 0 else { return true }
 
@@ -179,6 +268,7 @@ public enum TextRenderer {
             let table: FontWidthTable
             let color: CGColor?
         }
+        let lineTabInterval = runs[lo].tabInterval
         var drawRuns: [DrawRun] = []
         var rIdx = lo
         while rIdx < runs.count, runs[rIdx].range.lowerBound < lineEnd {
@@ -194,6 +284,12 @@ public enum TextRenderer {
             let color = colors.resolve(run.style.color)
             for i in s..<e {
                 let u = units[i]
+                if u == 0x09 {
+                    guard lineTabInterval > 0, run.tabInterval == lineTabInterval else {
+                        return false
+                    }
+                    continue
+                }
                 if u < 0x20 || u >= 0x7F { return false }
                 if u > 0x20, tbl.asciiGlyphs[Int(u)] == 0 { return false }
                 // SF Pro raises ':' vertically between digits via GPOS calt (e.g. "12:34").
@@ -211,8 +307,8 @@ public enum TextRenderer {
         context.saveGState()
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
-        var x = line.x
-        let negBaseline = -line.baseline
+        var x = originX
+        let negBaseline = -baseline
         var glyphs: [CGGlyph] = []
         var positions: [CGPoint] = []
         glyphs.reserveCapacity(len)
@@ -223,13 +319,23 @@ public enum TextRenderer {
             let tbl = dr.table
             for i in dr.start..<dr.end {
                 let b = Int(units[i])
+                if b == 0x09 {
+                    x =
+                        tabOriginX
+                        + FontWidthTable.nextTabX(
+                            after: x - tabOriginX, tabInterval: lineTabInterval, fallbackAdvance: 0)
+                    continue
+                }
                 if dr.color != nil, b > 0x20, tbl.asciiGlyphs[b] != 0 {
                     glyphs.append(tbl.asciiGlyphs[b])
                     positions.append(CGPoint(x: x, y: negBaseline))
                 }
                 var adv = CGFloat(tbl.asciiWidths[b])
                 if tbl.hasASCIIKerning, i + 1 < dr.end {
-                    adv += CGFloat(tbl.asciiKern[FontWidthTable.kernIndex(b, Int(units[i + 1]))])
+                    let next = Int(units[i + 1])
+                    if next >= 0x20 {
+                        adv += CGFloat(tbl.asciiKern[FontWidthTable.kernIndex(b, next)])
+                    }
                 }
                 x += adv
             }

@@ -413,4 +413,118 @@ struct TextEngineAndRendererTests {
             #expect(capped.isTruncated)
         }
     }
+
+    @Test func streamingNonASCIITrailingParagraphMatchesFreshPreparedText() {
+        func paragraphs(of text: String) -> [StyledParagraph] {
+            var paras: [StyledParagraph] = [StyledParagraph(start: 0)]
+            let ns = text as NSString
+            for i in 0..<(ns.length - 1) where ns.character(at: i) == 0x0A {
+                paras.append(StyledParagraph(start: i + 1))
+            }
+            return paras
+        }
+        let prefix =
+            "“Intro” with smart quotes and café —\n"
+            + (0..<200).map { "Paragraph \($0) with plain text." }.joined(separator: "\n") + "\n"
+        var base = StyledText(prefix + "tail", font: .system(size: 15))
+        base.paragraphs = paragraphs(of: base.text)
+        let prev = PreparedText(base)
+        for suffix in [
+            " appended ASCII words",
+            " appended café 👍🏽 مرحبا",
+            "\nnew ASCII paragraph",
+            "\nnew café paragraph 🎉",
+        ] {
+            var next = StyledText(prefix + "tail" + suffix, font: .system(size: 15))
+            next.paragraphs = paragraphs(of: next.text)
+            let incremental = PreparedText(next, previous: prev).fit(width: 320)
+            let fresh = PreparedText(next).fit(width: 320)
+            #expect(incremental.lines.map(\.range) == fresh.lines.map(\.range))
+            #expect(incremental.size == fresh.size)
+        }
+    }
+
+    @Test func tabbedColoredCodeAndWideTabbedSlicesMatchCoreText() throws {
+        let font = TextFont.monospaced(size: 13)
+        let tabInterval: CGFloat = 32
+        let colors = TextTestFonts.blackColors
+        func drawRef(_ layout: TextLayout, origin: CGPoint, width: Int, height: Int) throws -> CGContext {
+            let ctx = try #require(TextTestRender.bitmapContext(width: width, height: height))
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.translateBy(x: origin.x, y: origin.y)
+            let ns = layout.prepared.text as NSString
+            for line in layout.lines {
+                let attr = StyledText.attributedSlice(
+                    of: ns, range: line.range, runs: layout.prepared.runs, colors: colors)
+                let ct = CTLineCreateWithAttributedString(attr)
+                ctx.saveGState()
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.textMatrix = .identity
+                ctx.textPosition = CGPoint(x: line.x, y: -line.baseline)
+                CTLineDraw(ct, ctx)
+                ctx.restoreGState()
+            }
+            return ctx
+        }
+
+        let shortCode = "\tlet x = 1\n\t\treturn x + 2\t// end"
+        let spans = [
+            TextColorSpan(range: 1..<4, color: .secondary),
+            TextColorSpan(range: 13..<19, color: .tertiary),
+        ]
+        let shortLayout = PreparedText(
+            code: shortCode, font: font, tabInterval: tabInterval, colorSpans: spans
+        ).fit(width: 400)
+        TextTestRender.assertPixelParity(
+            try TextTestRender.drawTopDown(
+                shortLayout, origin: .zero, width: 400, height: 60, scale: 1, colors: colors),
+            try drawRef(shortLayout, origin: .zero, width: 400, height: 60))
+
+        let wideCode = "\t\t" + String(repeating: "abcd\t", count: 80) + "END"
+        let wideLayout = PreparedText(code: wideCode, font: font, tabInterval: tabInterval).fit(
+            width: .infinity)
+        for x: CGFloat in [0, 200, 1_200, 2_400] {
+            let origin = CGPoint(x: -x, y: 0)
+            TextTestRender.assertPixelParity(
+                try TextTestRender.drawTopDown(
+                    wideLayout, origin: origin, width: 320, height: 40, scale: 1, colors: colors),
+                try drawRef(wideLayout, origin: origin, width: 320, height: 40))
+        }
+
+        // Mixed tab intervals on one line must fall back to Core Text identically.
+        var mixed = StyledText()
+        mixed.append("prefix ", font: font, tabInterval: 0)
+        mixed.append("\tindented", font: font, tabInterval: tabInterval)
+        let mixedLayout = PreparedText(mixed).fit(width: 400)
+        TextTestRender.assertPixelParity(
+            try TextTestRender.drawTopDown(
+                mixedLayout, origin: .zero, width: 400, height: 40, scale: 1, colors: colors),
+            try drawRef(mixedLayout, origin: .zero, width: 400, height: 40))
+    }
+
+    @Test func bridgedNSStringCodeAndMultiRunOverwideASCIIMatchFresh() {
+        let raw = (0..<40).map { "let v\($0) = \"日本語\($0)\"" }.joined(separator: "\n")
+        let units = Array(raw.utf16)
+        let bridged = NSString(characters: units, length: units.count) as String
+        let font = TextFont.monospaced(size: 13)
+        let nativeLayout = PreparedText(code: raw, font: font, tabInterval: 32).fit(width: .infinity)
+        let bridgedLayout = PreparedText(code: bridged, font: font, tabInterval: 32).fit(
+            width: .infinity)
+        #expect(bridgedLayout.size == nativeLayout.size)
+        #expect(bridgedLayout.lines.map(\.width) == nativeLayout.lines.map(\.width))
+
+        var styled = StyledText()
+        let bodyFont = TextFont.system(size: 15)
+        for i in 0..<400 {
+            let color: TextColor = i.isMultiple(of: 2) ? .primary : .secondary
+            styled.append("abcdef", font: bodyFont, style: TextRunStyle(color: color))
+        }
+        let layout = PreparedText(styled).fit(width: 180)
+        #expect(layout.lines.first?.range.lowerBound == 0)
+        #expect(layout.lines.last?.range.upperBound == styled.length)
+        for (prev, next) in zip(layout.lines, layout.lines.dropFirst()) {
+            #expect(prev.range.upperBound == next.range.lowerBound)
+        }
+    }
 }

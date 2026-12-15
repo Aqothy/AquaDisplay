@@ -20,7 +20,7 @@ public enum TextDiff {
             ? Int.max
             : firstDifferingUTF16(
                 before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
-                newRuns: after.prepared.runs)
+                newRuns: after.prepared.runs, aUTF16Length: before.prepared.length)
         let shared = min(before.lines.count, after.lines.count)
         let margin: CGFloat = 2
         for index in 0..<shared {
@@ -39,9 +39,10 @@ public enum TextDiff {
     }
 
     private static func firstDifferingUTF16(
-        _ a: String, _ b: String, oldRuns: [StyledRun], newRuns: [StyledRun]
+        _ a: String, _ b: String, oldRuns: [StyledRun], newRuns: [StyledRun],
+        aUTF16Length: Int? = nil
     ) -> Int {
-        let textDiff = firstDifferingUTF16(a, b)
+        let textDiff = firstDifferingUTF16(a, b, aUTF16Length: aUTF16Length)
         var runDiff = Int.max
         let sharedRuns = min(oldRuns.count, newRuns.count)
         for i in 0..<sharedRuns {
@@ -66,16 +67,34 @@ public enum TextDiff {
         return min(textDiff, runDiff)
     }
 
-    static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
+    static func firstDifferingUTF16(_ a: String, _ b: String, aUTF16Length: Int? = nil) -> Int {
         guard let byte = firstDifferingByte(a, b) else { return Int.max }
         var a = a
-        let scalarStart = a.withUTF8 { bytes in
+        return a.withUTF8 { bytes in
             var start = byte
             while start > 0, start < bytes.count, UTF8.isContinuation(bytes[start]) { start -= 1 }
-            return start
+            if let total = aUTF16Length {
+                if start == bytes.count { return total }
+                if bytes.count - start < start {
+                    return total - utf16Length(of: bytes[start..<bytes.count])
+                }
+            }
+            return utf16Length(of: bytes[..<start])
         }
-        return a.utf16.distance(
-            from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: scalarStart))
+    }
+
+    private static func utf16Length(of bytes: Slice<UnsafeBufferPointer<UInt8>>) -> Int {
+        var count = 0
+        for b in bytes {
+            if b < 0x80 {
+                count += 1
+            } else if b >= 0xF0 {
+                count += 2
+            } else if b >= 0xC0 {
+                count += 1
+            }
+        }
+        return count
     }
 
     /// Returns the UTF-8 byte offset of the first byte where `a` and `b` differ, or `nil` when

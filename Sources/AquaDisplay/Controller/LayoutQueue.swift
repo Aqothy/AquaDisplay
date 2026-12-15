@@ -65,11 +65,15 @@ actor LayoutQueue {
     private var running: [String: WorkKey] = [:]
     private var runningBackfillCount = 0
     private let concurrency: Int
-    private let deliver: @Sendable (Result, Bool) -> Void
+    private let deliver: @Sendable (Result, Bool, Bool) -> Void
 
-    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
+    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool, Bool) -> Void) {
         self.concurrency = max(1, concurrency)
         self.deliver = deliver
+    }
+
+    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
+        self.init(concurrency: concurrency) { result, isBackfill, _ in deliver(result, isBackfill) }
     }
 
     nonisolated func setBackfillPaused(_ paused: Bool) {
@@ -177,7 +181,7 @@ actor LayoutQueue {
         pump()
         // Before delivering: draining the last result of a wave reads it to start the next one.
         updateBackfillIdle()
-        deliver(result, isBackfill)
+        deliver(result, isBackfill, runningBackfillCount == 0)
     }
 
     private nonisolated static func perform(_ work: Work) -> Result {
