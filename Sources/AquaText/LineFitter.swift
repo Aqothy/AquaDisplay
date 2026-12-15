@@ -513,7 +513,20 @@ struct LineFitter {
         {
             return result
         }
-        return scan { Int(ns.character(at: $0)) }
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 256) { buf in
+            guard let base = buf.baseAddress else { return scan { Int(ns.character(at: $0)) } }
+            var chunkStart = Int.max
+            var chunkEnd = Int.min
+            return scan { idx in
+                if idx < chunkStart || idx >= chunkEnd {
+                    let len = min(buf.count, pStart + pLen - idx)
+                    ns.getCharacters(base, range: NSRange(location: idx, length: len))
+                    chunkStart = idx
+                    chunkEnd = idx + len
+                }
+                return Int(buf[idx - chunkStart])
+            }
+        }
     }
 
     // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide non-ASCII segment
