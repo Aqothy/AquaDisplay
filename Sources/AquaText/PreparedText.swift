@@ -262,18 +262,15 @@ public final class PreparedText: Sendable {
         } else {
             var fullNS: NSString? =
                 reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
-            var tailCursor: (utf16: Int, utf8: Int)?
             var reusableTokenizer: CFStringTokenizer?
             buildAll { sp, pRange, runSlice in
                 // On streaming appends into a large non-ASCII document, stepping backwards from
                 // `endIndex` avoids bridging the entire string to `NSString` (which rebuilds
-                // Swift's `_StringBreadcrumbs` from byte 0 on every tick). A running cursor keeps
-                // multi-paragraph appends O(tail) instead of rescanning from the end per paragraph.
+                // Swift's `_StringBreadcrumbs` from byte 0 on every tick).
                 if fullNS == nil, styled.length - pRange.lowerBound < pRange.lowerBound,
                     let para = Self.prepareTrailingParagraphFromUTF8(
                         styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                         text: styled.text, textLength: styled.length, options: options,
-                        tailCursor: &tailCursor,
                         reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
                 {
                     return para
@@ -438,35 +435,13 @@ public final class PreparedText: Sendable {
     private static func prepareTrailingParagraphFromUTF8(
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
         text: String, textLength: Int, options: TextLayoutOptions,
-        tailCursor: inout (utf16: Int, utf8: Int)?,
         reusableTokenizer: inout CFStringTokenizer?,
         fontTableCache: inout [(font: CTFont, table: FontWidthTable)]
     ) -> Paragraph? {
         let result = text.utf8.withContiguousStorageIfAvailable { bytes -> Paragraph? in
-            func utf8Offset(forUTF16 target: Int) -> Int? {
-                if let cur = tailCursor, target >= cur.utf16 {
-                    var idx = cur.utf8
-                    var u16 = cur.utf16
-                    while u16 < target, idx < bytes.count {
-                        let b = bytes[idx]
-                        if b < 0x80 {
-                            idx += 1
-                            u16 += 1
-                        } else if b < 0xE0 {
-                            idx += 2
-                            u16 += 1
-                        } else if b < 0xF0 {
-                            idx += 3
-                            u16 += 1
-                        } else {
-                            idx += 4
-                            u16 += 2
-                        }
-                    }
-                    return u16 == target && idx <= bytes.count ? idx : nil
-                }
+            func utf8Offset(utf16FromEnd: Int) -> Int? {
                 var idx = bytes.count
-                var rem = textLength - target
+                var rem = utf16FromEnd
                 while rem > 0, idx > 0 {
                     idx -= 1
                     let b = bytes[idx]
@@ -480,11 +455,10 @@ public final class PreparedText: Sendable {
                 }
                 return rem == 0 ? idx : nil
             }
-            guard let byteStart = utf8Offset(forUTF16: range.lowerBound) else { return nil }
-            tailCursor = (range.lowerBound, byteStart)
-            guard let byteEnd = utf8Offset(forUTF16: range.upperBound), byteStart <= byteEnd
+            guard let byteStart = utf8Offset(utf16FromEnd: textLength - range.lowerBound),
+                let byteEnd = utf8Offset(utf16FromEnd: textLength - range.upperBound),
+                byteStart <= byteEnd
             else { return nil }
-            tailCursor = (range.upperBound, byteEnd)
             let slice = UnsafeBufferPointer(rebasing: bytes[byteStart..<byteEnd])
             let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
             if options.wraps, !fonts.hasTabs, !fonts.hasCustomShaping,
