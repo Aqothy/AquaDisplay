@@ -158,15 +158,10 @@ extension StyledText {
             parsedParagraphs.append(para)
             prevSpacingAfter = info.spacingAfter
 
-            while cursor < totalLength {
-                let u = nsString.character(at: cursor)
-                cursor += 1
-                if u == 0x0D {
-                    if cursor < totalLength, nsString.character(at: cursor) == 0x0A { cursor += 1 }
-                    break
-                }
-                if u == 0x0A || u == 0x2029 { break }
-            }
+            var paraEnd = 0
+            nsString.getParagraphStart(
+                nil, end: &paraEnd, contentsEnd: nil, for: NSRange(location: cursor, length: 0))
+            cursor = paraEnd
         }
         if hasCustomParagraph { paragraphs = parsedParagraphs }
     }
