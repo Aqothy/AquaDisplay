@@ -629,12 +629,13 @@ extension DisplayController {
     /// flags for UIKit's `UITextInput` selection rects.
     ///
     /// Bands break only at non-selectable items, so UIKit receives one rect per break rather than
-    /// per line on giant selections.
+    /// per line on giant selections. Pass `firstOnly: true` to stop at the first rectangle.
     ///
     /// On multi-column layouts (such as ``WaterfallLayout``), falls back to exact per-item
     /// ``selectionRects(from:to:scrollX:)``.
     func columnSelectionRects(
-        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
+        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 },
+        firstOnly: Bool = false
     ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
@@ -643,6 +644,18 @@ extension DisplayController {
         let lastFrame = layout.frame(forItemAt: last)
         let isSingleColumn = layout is ListLayout || first == last
         guard isSingleColumn else {
+            if firstOnly {
+                let startBound = (index: first, offset: start.offset)
+                let endBound = (index: last, offset: end.offset)
+                for i in first...last where itemIndex.isSelectable(at: i) {
+                    if let rect = selectionRects(
+                        inItemAt: i, start: startBound, end: endBound, scrollX: scrollX
+                    ).first {
+                        return [(rect: rect, isStart: i == first, isEnd: i == last)]
+                    }
+                }
+                return []
+            }
             let rects = selectionRects(from: start, to: end, scrollX: scrollX)
             let startLen = selectableLength(ofItemAt: first) ?? 0
             let hasStart =
@@ -686,6 +699,7 @@ extension DisplayController {
                     CGRect(x: x0, y: from.caret.minY, width: x1 - x0, height: from.caret.height),
                     true, false
                 ))
+            if firstOnly { return result }
         }
         let bandsBottom = to?.caret.minY ?? lastFrame.maxY
         var top = from?.caret.maxY ?? firstFrame.minY
@@ -701,9 +715,11 @@ extension DisplayController {
         for i in first...last where !itemIndex.isSelectable(at: i) {
             let itemFrame = layout.frame(forItemAt: i)
             band(to: min(itemFrame.minY, bandsBottom))
+            if firstOnly, !result.isEmpty { return result }
             top = max(top, itemFrame.maxY)
         }
         band(to: bandsBottom)
+        if firstOnly, !result.isEmpty { return result }
         if let to {
             let (x0, x1) = to.rtl ? (to.x, right) : (left, to.x)
             result.append(

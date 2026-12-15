@@ -59,7 +59,7 @@ actor LayoutQueue {
     private var backfillStack: [Job] = []
     // Mutated synchronously on MainActor so rapid pause/resume toggles cannot reorder across actor hops.
     private let backfillPausedBox = Mutex<Bool>(false)
-    private let backfillIdleBox = Mutex<Bool>(true)
+    private let backfillIdleBox = Mutex<(idle: Bool, pendingGeneration: Int)>((true, 0))
     private var latestUrgentGeneration = 0
     private var latestBackfillGeneration = 0
     private var running: [String: WorkKey] = [:]
@@ -80,8 +80,11 @@ actor LayoutQueue {
         backfillPausedBox.withLock { $0 = paused }
     }
 
-    nonisolated func markBackfillPending() {
-        backfillIdleBox.withLock { $0 = false }
+    nonisolated func markBackfillPending(generation: Int) {
+        backfillIdleBox.withLock { state in
+            if generation > state.pendingGeneration { state.pendingGeneration = generation }
+            state.idle = false
+        }
     }
 
     nonisolated var isBackfillPaused: Bool {
@@ -89,7 +92,7 @@ actor LayoutQueue {
     }
 
     nonisolated var isBackfillIdle: Bool {
-        backfillIdleBox.withLock { $0 }
+        backfillIdleBox.withLock { $0.idle }
     }
 
     private static func workKey(for work: Work) -> WorkKey {
@@ -143,8 +146,11 @@ actor LayoutQueue {
     }
 
     private func updateBackfillIdle() {
-        let idle = backfillStack.isEmpty && runningBackfillCount == 0
-        backfillIdleBox.withLock { $0 = idle }
+        let queueEmpty = backfillStack.isEmpty && runningBackfillCount == 0
+        let latest = latestBackfillGeneration
+        backfillIdleBox.withLock { state in
+            state.idle = queueEmpty && latest >= state.pendingGeneration
+        }
     }
 
     private func pump() {

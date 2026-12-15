@@ -83,7 +83,8 @@ final class FontWidthTable: @unchecked Sendable {
 
     func storeSparseWord(_ entry: SparseWordEntry, for key: [UInt16]) {
         sparseWords.withLock { cache in
-            guard cache.count < Self.maxSparseWords, cache[key] == nil else { return }
+            guard cache[key] == nil else { return }
+            if cache.count >= Self.maxSparseWords { cache.removeAll(keepingCapacity: true) }
             cache[key] = entry
         }
     }

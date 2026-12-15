@@ -50,7 +50,7 @@ public enum TextDiff {
             let y = newRuns[i]
             if x != y {
                 if x.style == y.style && x.tabInterval == y.tabInterval
-                    && CFEqual(x.font.font, y.font.font)
+                    && x.font == y.font
                     && x.range.lowerBound == y.range.lowerBound
                 {
                     runDiff = min(x.range.upperBound, y.range.upperBound)

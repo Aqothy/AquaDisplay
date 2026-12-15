@@ -9,7 +9,7 @@ extension PreparedText {
 
     static func scanCodeLines(
         code: String, table: FontWidthTable, tabInterval: CGFloat
-    ) -> (lines: [CodeLine], hasBiDi: Bool) {
+    ) -> (lines: [CodeLine], hasBiDi: Bool, text: String) {
         var lines: [CodeLine] = []
         var totalUTF16 = 0
         var anyBiDi = false
@@ -121,7 +121,7 @@ extension PreparedText {
 
         var contiguous = code
         contiguous.withUTF8(scanBytes)
-        return (lines, anyBiDi)
+        return (lines, anyBiDi, contiguous)
     }
 
     func fitCode(_ codeLines: [CodeLine], table: FontWidthTable, width: CGFloat) -> TextLayout {

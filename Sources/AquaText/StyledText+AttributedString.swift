@@ -75,6 +75,7 @@ extension StyledText {
             return resolved
         }
         var runCursor = 0
+        var sawParagraphStyle = false
         attributedString.enumerateAttributes(
             in: NSRange(location: 0, length: totalLength), options: []
         ) { attrs, range, _ in
@@ -115,7 +116,9 @@ extension StyledText {
                 Self.nonZeroCGFloat(attrs[Self.ctBaselineOffsetKey])
                 ?? Self.nonZeroCGFloat(attrs[Self.nsBaselineOffsetKey])
                 ?? 0
-            let tabInterval = Self.extractParagraphInfo(attrs[Self.paragraphStyleKey]).tabInterval
+            let rawParaStyle = attrs[Self.paragraphStyleKey]
+            if rawParaStyle != nil { sawParagraphStyle = true }
+            let tabInterval = Self.extractParagraphInfo(rawParaStyle).tabInterval
 
             var style = TextRunStyle(
                 color: foreground, isUnderlined: isUnderlined, isStruck: isStruck, linkIndex: linkIndex,
@@ -130,6 +133,7 @@ extension StyledText {
                 nsString.substring(with: adjusted), font: font, style: style, tabInterval: tabInterval)
         }
 
+        guard sawParagraphStyle else { return }
         var parsedParagraphs: [StyledParagraph] = []
         var hasCustomParagraph = false
         var prevSpacingAfter: CGFloat = 0

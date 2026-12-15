@@ -527,4 +527,74 @@ struct TextEngineAndRendererTests {
             #expect(prev.range.upperBound == next.range.lowerBound)
         }
     }
+
+    @Test func tabbedCodeHitTestCaretAndBridgedNSStringMatchExpectedGeometry() throws {
+        let font = TextFont.monospaced(size: 13)
+        let tabInterval: CGFloat = 32
+        let raw = "\t\tabc\tdef\t"
+        let units = Array(raw.utf16)
+        let bridged = NSString(characters: units, length: units.count) as String
+        for sample in [raw, bridged] {
+            let layout = PreparedText(code: sample, font: font, tabInterval: tabInterval).fit(
+                width: .infinity)
+            let adv = try #require(layout.prepared.codeFontTable).uniformASCIIAdvance
+            // Verify every caret X matches tab-stop arithmetic and round-trips through offset(closestTo:).
+            var expectedX: CGFloat = 0
+            for (i, byte) in raw.utf8.enumerated() {
+                let caret = try #require(layout.caretRect(for: i))
+                #expect(abs(caret.minX - expectedX) < 0.01)
+                #expect(layout.offset(closestTo: CGPoint(x: expectedX, y: caret.midY)) == i)
+                expectedX =
+                    byte == 0x09
+                    ? FontWidthTable.nextTabX(
+                        after: expectedX, tabInterval: tabInterval, fallbackAdvance: adv)
+                    : expectedX + adv
+            }
+            let endCaret = try #require(layout.caretRect(for: raw.utf16.count))
+            #expect(abs(endCaret.minX - expectedX) < 0.01)
+            #expect(layout.offset(closestTo: CGPoint(x: -50, y: 4)) == 0)
+            #expect(layout.offset(closestTo: CGPoint(x: CGFloat.nan, y: 4)) == 0)
+            #expect(layout.offset(closestTo: CGPoint(x: CGFloat.infinity, y: 4)) == raw.utf16.count)
+            #expect(layout.offset(closestTo: CGPoint(x: -CGFloat.infinity, y: 4)) == 0)
+        }
+    }
+
+    @Test func setTabIntervalBinarySearchAndMultiParagraphTrailingAppend() {
+        let body = TextFont.system(size: 15)
+        let bold = body.with(bold: true, italic: false)
+        var styled = StyledText()
+        // 5 runs: [0..4), [4..8), [8..12), [12..16), [16..20)
+        for i in 0..<5 {
+            styled.append("r\(i)__", font: i.isMultiple(of: 2) ? body : bold)
+        }
+        // Partial overlap at start/end must only modify completely contained runs [4..8) and [8..12).
+        styled.setTabInterval(24, in: NSRange(location: 2, length: 12))
+        #expect(styled.runs.map(\.tabInterval) == [0, 24, 24, 0, 0])
+        // Out-of-range and empty ranges must be no-ops.
+        styled.setTabInterval(48, in: NSRange(location: 100, length: 10))
+        styled.setTabInterval(48, in: NSRange(location: 0, length: 0))
+        #expect(styled.runs.map(\.tabInterval) == [0, 24, 24, 0, 0])
+
+        // Multi-paragraph trailing append on >4 KB non-ASCII document matches fresh PreparedText.
+        var base = StyledText("“Intro” café\n" + String(repeating: "Line of prose text.\n", count: 260), font: body)
+        var paras: [StyledParagraph] = [StyledParagraph(start: 0)]
+        let baseNS = base.text as NSString
+        for i in 0..<baseNS.length where baseNS.character(at: i) == 0x0A && i + 1 < baseNS.length {
+            paras.append(StyledParagraph(start: i + 1))
+        }
+        base.paragraphs = paras
+        let prev = PreparedText(base)
+
+        var grown = base
+        var grownParas = paras
+        for k in 0..<6 {
+            grownParas.append(StyledParagraph(start: grown.length))
+            grown.append("Appended \(k) “quote” 👍🏽\n", font: k.isMultiple(of: 2) ? body : bold)
+        }
+        grown.paragraphs = grownParas
+        let incremental = PreparedText(grown, previous: prev).fit(width: 320)
+        let fresh = PreparedText(grown).fit(width: 320)
+        #expect(incremental.lines.map(\.range) == fresh.lines.map(\.range))
+        #expect(incremental.size == fresh.size)
+    }
 }

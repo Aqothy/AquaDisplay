@@ -137,6 +137,8 @@ private final class BandSurfacePool: @unchecked Sendable {
 
     private struct Entry {
         let surface: IOSurface
+        let width: Int
+        let height: Int
         let colorSpaceKey: ColorSpaceKey
         let bytes: Int
     }
@@ -166,7 +168,7 @@ private final class BandSurfacePool: @unchecked Sendable {
         let hit: IOSurface? = state.withLock { st in
             guard
                 let index = st.entries.lastIndex(where: {
-                    $0.surface.width == width && $0.surface.height == height
+                    $0.width == width && $0.height == height
                         && $0.colorSpaceKey == key
                         && !$0.surface.isInUse
                 })
@@ -204,7 +206,10 @@ private final class BandSurfacePool: @unchecked Sendable {
                     continue
                 }
                 st.entries.append(
-                    Entry(surface: bitmap.surface, colorSpaceKey: bitmap.colorSpaceKey, bytes: bytes))
+                    Entry(
+                        surface: bitmap.surface, width: bitmap.surface.width,
+                        height: bitmap.surface.height, colorSpaceKey: bitmap.colorSpaceKey,
+                        bytes: bytes))
                 st.totalBytes += bytes
             }
             var dropCount = 0

@@ -42,7 +42,6 @@ struct LineFitter {
     private var hasBiDiUnits = false
     private var isFirstLine = true
     private var bidiIsRTL = false
-    private var units: [UInt16]?
 
     init(prepared: PreparedText, width: CGFloat, expectedLineCount: Int) {
         self.prepared = prepared
@@ -75,8 +74,7 @@ struct LineFitter {
         hasInlineDecorations = para.hasInlineDecorations
         hasBiDiUnits = para.hasBiDiUnits
         isFirstLine = true
-        units = nil
-        bidiIsRTL = hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(ns, startingAt: base)
+        bidiIsRTL = para.isRTL
         switch para.content {
         case .segments(let segments): fitSegments(segments, of: para)
         case .coreTextHardLines(let hardLines): fit(hardLines)
@@ -91,14 +89,6 @@ struct LineFitter {
 
     private var baseDirection: CTWritingDirection? {
         hasBiDiUnits ? (bidiIsRTL ? .rightToLeft : .leftToRight) : nil
-    }
-
-    private mutating func paragraphUnits() -> [UInt16] {
-        if let units { return units }
-        var buf = [UInt16](repeating: 0, count: paragraphLength)
-        ns.getCharacters(&buf, range: NSRange(location: base, length: paragraphLength))
-        units = buf
-        return buf
     }
 
     private mutating func emit(
@@ -130,7 +120,7 @@ struct LineFitter {
         y += lineHeight
         isFirstLine = false
         if isHardBreak, hasBiDiUnits, end < paragraphLength,
-            TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
+            TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: base + end - 1))
         {
             bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
         }
@@ -192,7 +182,7 @@ struct LineFitter {
         y += lineHeight
         isFirstLine = false
         if lineEndsWithNewline, hasBiDiUnits, end < paragraphLength,
-            TextLayoutEngine.isBiDiParagraphSeparator(paragraphUnits()[end - 1])
+            TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: base + end - 1))
         {
             bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
         }
@@ -287,16 +277,15 @@ struct LineFitter {
                 if reachedLineLimit { return }
                 continue
             }
-            let units = paragraphUnits()
             let direction = baseDirection
             var chunkStart = start
             while chunkStart < hardEnd {
                 var chunkEnd = min(hardEnd, chunkStart + 4_096)
                 if chunkEnd < hardEnd {
                     var cut = chunkEnd
-                    while cut > chunkStart + 2_048, units[cut - 1] != 0x20 { cut -= 1 }
+                    while cut > chunkStart + 2_048, ns.character(at: base + cut - 1) != 0x20 { cut -= 1 }
                     if cut > chunkStart + 2_048 { chunkEnd = cut }
-                    if UTF16.isLeadSurrogate(units[chunkEnd - 1]) {
+                    if UTF16.isLeadSurrogate(ns.character(at: base + chunkEnd - 1)) {
                         chunkEnd += 1
                     }
                 }
@@ -319,7 +308,7 @@ struct LineFitter {
                     emit(
                         segStart, segEnd, visibleWidth: Self.visibleWidth(of: line),
                         metrics: Self.metrics(of: line),
-                        isHardBreak: TextLayoutEngine.endsLine(units[segEnd - 1]))
+                        isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + segEnd - 1)))
                     if reachedLineLimit { return }
                     local += count
                 }
@@ -463,14 +452,12 @@ struct LineFitter {
         }
     }
 
-    private mutating func breakOverwideASCII(
+    private func breakOverwideASCII(
         _ para: PreparedText.Paragraph, from start: Int, to end: Int, maxWidth: Double
     ) -> (end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool) {
-        let units = paragraphUnits()
         let runs = prepared.runs
         let pStart = para.range.lowerBound
         let pLen = para.range.count
-        let visEnd = PreparedText.visibleEnd(in: units, from: start, to: end)
         let target = pStart + start
         var lo = para.runSlice.lowerBound
         var hi = para.runSlice.upperBound - 1
@@ -478,36 +465,55 @@ struct LineFitter {
             let mid = (lo + hi) / 2
             if runs[mid].range.upperBound <= target { lo = mid + 1 } else { hi = mid }
         }
-        var rIdx = lo
-        var table = FontWidthTable.table(for: runs[rIdx].font)
-        var tot: Double = 0
-        var vis: Double = 0
-        var m = LineFontMetrics.zero
-        var i = start
-        while i < end {
-            let globalI = pStart + i
-            if globalI >= runs[rIdx].range.upperBound, rIdx + 1 < para.runSlice.upperBound {
-                while rIdx + 1 < para.runSlice.upperBound, globalI >= runs[rIdx].range.upperBound {
-                    rIdx += 1
+        func scan(_ unitAt: (Int) -> Int) -> (
+            end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool
+        ) {
+            var visEnd = end
+            while visEnd > start {
+                let u = unitAt(pStart + visEnd - 1)
+                if u == 0x20 || u == 0x0A { visEnd -= 1 } else { break }
+            }
+            var rIdx = lo
+            var table = FontWidthTable.table(for: runs[rIdx].font)
+            var tot: Double = 0
+            var vis: Double = 0
+            var m = LineFontMetrics.zero
+            var i = start
+            while i < end {
+                let globalI = pStart + i
+                if globalI >= runs[rIdx].range.upperBound, rIdx + 1 < para.runSlice.upperBound {
+                    while rIdx + 1 < para.runSlice.upperBound,
+                        globalI >= runs[rIdx].range.upperBound
+                    {
+                        rIdx += 1
+                    }
+                    table = FontWidthTable.table(for: runs[rIdx].font)
                 }
-                table = FontWidthTable.table(for: runs[rIdx].font)
+                let u = unitAt(globalI)
+                m.formMax(table.baseMetrics)
+                var w = Double(table.asciiWidths[u])
+                if table.hasASCIIKerning, globalI + 1 < runs[rIdx].range.upperBound, i + 1 < pLen {
+                    w += Double(table.asciiKern[FontWidthTable.kernIndex(u, unitAt(globalI + 1))])
+                }
+                if tot + w > maxWidth {
+                    // Spaces only trail a segment, and Core Text lets them overhang the line.
+                    if i >= visEnd { return (end, tot, vis, m, false) }
+                    return i > start ? (i, tot, vis, m, false) : (i + 1, w, w, m, false)
+                }
+                tot += w
+                if i < visEnd { vis = tot }
+                i += 1
             }
-            let u = Int(units[i])
-            m.formMax(table.baseMetrics)
-            var w = Double(table.asciiWidths[u])
-            if table.hasASCIIKerning, globalI + 1 < runs[rIdx].range.upperBound, i + 1 < pLen {
-                w += Double(table.asciiKern[FontWidthTable.kernIndex(u, Int(units[i + 1]))])
-            }
-            if tot + w > maxWidth {
-                // Spaces only trail a segment, and Core Text lets them overhang the line.
-                if i >= visEnd { return (end, tot, vis, m, false) }
-                return i > start ? (i, tot, vis, m, false) : (i + 1, w, w, m, false)
-            }
-            tot += w
-            if i < visEnd { vis = tot }
-            i += 1
+            return (end, tot, vis, m, true)
         }
-        return (end, tot, vis, m, true)
+        if prepared.text.utf8.count == prepared.length,
+            let result = prepared.text.utf8.withContiguousStorageIfAvailable({ bytes in
+                scan { Int(bytes[$0]) }
+            })
+        {
+            return result
+        }
+        return scan { Int(ns.character(at: $0)) }
     }
 
     // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide non-ASCII segment
@@ -516,7 +522,6 @@ struct LineFitter {
         _ para: PreparedText.Paragraph, segments: [PreparedSegment],
         lineStart: inout Int, segIdx: inout Int
     ) {
-        let units = paragraphUnits()
         let pLen = para.range.count
         let segCount = segments.count
 
@@ -524,21 +529,24 @@ struct LineFitter {
             let start = lineStart
             var contextStart = max(0, start - Self.breakContextLength)
             for k in stride(from: start - 1, through: contextStart, by: -1)
-            where TextLayoutEngine.endsLine(units[k]) {
+            where TextLayoutEngine.endsLine(ns.character(at: base + k)) {
                 contextStart = k + 1
                 break
             }
-            while contextStart < start && UTF16.isTrailSurrogate(units[contextStart]) {
+            while contextStart < start && UTF16.isTrailSurrogate(ns.character(at: base + contextStart)) {
                 contextStart += 1
             }
             var windowEnd = min(pLen, start + Self.breakWindowLength)
             var hitWindowHardBreak = false
-            for k in start..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
-                windowEnd = units[k] == 0x0D && k + 1 < pLen && units[k + 1] == 0x0A ? k + 2 : k + 1
-                hitWindowHardBreak = true
-                break
+            for k in start..<windowEnd {
+                let u = ns.character(at: base + k)
+                if TextLayoutEngine.endsLine(u) {
+                    windowEnd = u == 0x0D && k + 1 < pLen && ns.character(at: base + k + 1) == 0x0A ? k + 2 : k + 1
+                    hitWindowHardBreak = true
+                    break
+                }
             }
-            if windowEnd < pLen && UTF16.isLeadSurrogate(units[windowEnd - 1]) { windowEnd += 1 }
+            if windowEnd < pLen && UTF16.isLeadSurrogate(ns.character(at: base + windowEnd - 1)) { windowEnd += 1 }
             let direction = baseDirection
             let typesetter = CTTypesetterCreateWithAttributedString(
                 StyledText.attributedSlice(
@@ -563,7 +571,7 @@ struct LineFitter {
                 emit(
                     lineStart, end, visibleWidth: Self.visibleWidth(of: line),
                     metrics: Self.metrics(of: line),
-                    isHardBreak: TextLayoutEngine.endsLine(units[end - 1]))
+                    isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + end - 1)))
                 emittedInWindow += 1
                 lineStart = end
                 while segIdx < segCount && Int(segments[segIdx].end) <= end { segIdx += 1 }

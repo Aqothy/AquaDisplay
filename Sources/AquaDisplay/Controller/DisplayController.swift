@@ -358,9 +358,9 @@ public final class DisplayController {
     /// queued background work.
     public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
-        if endJump != nil, let viewport = host.viewport {
+        if endJump != nil {
             endJump = nil
-            move(to: endTop(viewport))
+            if let viewport = host.viewport { move(to: endTop(viewport)) }
         }
         detachedTop = host.viewport != nil ? host.viewportTop : baselineTop
         detachedPlace = readingPlace(atViewportTop: detachedTop)
@@ -485,6 +485,7 @@ public final class DisplayController {
                     updateEndVisibility()
                 }
             }
+            if !isAwaitingInitialAlignment, backfill == .needsRebuild { scheduleBackfill() }
             viewportDidMove()
         }
     }
@@ -572,6 +573,11 @@ public final class DisplayController {
             }
             finishSelectionEdit()
             let oldCount = oldItems.count
+            if matchedPrefix < oldCount, !scrollableRegionOffsets.isEmpty {
+                scrollableRegionOffsets = scrollableRegionOffsets.filter {
+                    itemIndex.index(for: $0.key) != nil
+                }
+            }
             releaseOffMain(consume dropped, consume oldItems)
             if selection != nil, !hasValidSelection { setSelection(nil) }
             if !isAwaitingInitialAlignment,
@@ -599,15 +605,29 @@ public final class DisplayController {
         }
     }
 
-    private func areUpdatesBelowKeptBand(_ updates: [(index: Int, size: CGSize)]) -> Bool {
+    private func keptBandBottom() -> CGFloat? {
         guard !isAwaitingInitialAlignment, !isFollowingEnd, endJump == nil,
             let viewport = host?.viewport,
             layout is ListLayout || layout is WaterfallLayout
-        else { return false }
-        let keepBottom =
-            viewportTop + viewport.visibleHeight + Self.keptScreensBelow * viewport.visibleHeight
+        else { return nil }
+        return viewportTop + viewport.visibleHeight + Self.keptScreensBelow * viewport.visibleHeight
+    }
+
+    private func areUpdatesBelowKeptBand(_ updates: [(index: Int, size: CGSize)]) -> Bool {
+        guard let keepBottom = keptBandBottom() else { return false }
         for update in updates where layout.frame(forItemAt: update.index).minY <= keepBottom {
             return false
+        }
+        return true
+    }
+
+    private func areItemUpdatesBelowKeptBand(
+        _ updates: [(index: Int, item: any DisplayItem)]
+    ) -> Bool {
+        guard let keepBottom = keptBandBottom() else { return false }
+        for (index, item) in updates
+        where items.indices.contains(index) && items[index].id == item.id {
+            if layout.frame(forItemAt: index).minY <= keepBottom { return false }
         }
         return true
     }
@@ -698,6 +718,7 @@ public final class DisplayController {
             for id in old.keys where !kept.contains(id) {
                 if let dropped = preparedCache.remove(id) { discardedEntries.append(dropped) }
                 measuredItemSizes.removeValue(forKey: id)
+                scrollableRegionOffsets.removeValue(forKey: id)
             }
         }
         var removedExpandables = 0
@@ -741,7 +762,10 @@ public final class DisplayController {
             var discardedEntries: [PreparedEntry] = []
             var discardedItems: [any DisplayItem] = []
 
-            changeGeometry(preservesIDs: true) {
+            let skipPlacement =
+                areItemUpdatesBelowKeptBand(updates)
+                && (sizes.isEmpty || areUpdatesBelowKeptBand(indexed(sizes)))
+            changeGeometry(preservesIDs: true, skipsPlacementIfViewportUnchanged: skipPlacement) {
                 let tracksSelection = selection != nil || dragAnchor != nil
                 let batches =
                     tracksSelection
@@ -1124,7 +1148,7 @@ public final class DisplayController {
 
     func alignInitialIfPossible() {
         guard isAwaitingInitialAlignment, let host, let viewport = host.viewport,
-            viewport.visibleHeight > 0, !items.isEmpty
+            viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
         guard isInitialScreenReady(viewport) else { return startRevealClockIfNeeded() }
         let target = initialTargetTop(viewport)

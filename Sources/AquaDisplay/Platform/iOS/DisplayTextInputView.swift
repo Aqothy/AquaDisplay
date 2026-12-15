@@ -206,7 +206,7 @@
         func firstRect(for range: UITextRange) -> CGRect {
             guard let range = range as? DisplayTextRange, let controller else { return .null }
             return controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, scrollX: scrollX
+                from: range.from.position, to: range.to.position, scrollX: scrollX, firstOnly: true
             ).first?.rect
                 ?? controller.caretRect(for: range.from.position, scrollX: scrollX)
                 ?? .null

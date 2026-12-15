@@ -1293,4 +1293,141 @@ struct DisplayControllerTests {
         #expect(controller.selection == ref.selection)
         #expect(controller.selectedText() == ref.selectedText())
     }
+
+    @Test func multiWaveNonExpandableBackfillAndScrollableOffsetPruning() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        host.deliversFrameTicks = true
+        let count = DisplayController.backfillBatchSize * 2 + 17
+        let items: [any DisplayItem] = (0..<count).map {
+            TestTextItem(id: "n\($0)", text: "Row \($0) multi-wave content")
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if controller.hasPendingInboxDrain { controller.frameDidTick() }
+            if host.isContentVisible, case .idle = controller.backfill,
+                controller.queue.isBackfillIdle, !controller.hasPendingInboxDrain
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.measuredItemSizes.count == count)
+
+        // Scrollable region offsets are pruned for removed IDs and kept for surviving IDs.
+        controller.scrollableRegionOffsets["n0"] = 42
+        controller.scrollableRegionOffsets["n1"] = 84
+        controller.replaceItems(1..<2, with: [])
+        #expect(controller.scrollableRegionOffsets["n0"] == 42)
+        #expect(controller.scrollableRegionOffsets["n1"] == nil)
+        controller.setItems([TestTextItem(id: "n2", text: "Only n2")])
+        #expect(controller.scrollableRegionOffsets["n0"] == nil)
+    }
+
+    @Test func updateItemsBelowKeptBandSkipsPlacementUnlessSizesHitVisibleItem() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        let items: [any DisplayItem] = (0..<200).map {
+            TestTextItem(id: "u\($0)", text: "Row \($0)")
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isContentVisible, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let placementsBefore = host.placementRequests
+        controller.updateItems([(199, TestTextItem(id: "u199", text: "Updated tail"))])
+        #expect(host.placementRequests == placementsBefore)
+
+        // If `sizes` includes a visible item, placement must NOT be skipped.
+        controller.updateItems(
+            [(199, TestTextItem(id: "u199", text: "Updated tail 2"))],
+            sizes: ["u0": CGSize(width: 400, height: 120)])
+        #expect(host.placementRequests > placementsBefore)
+    }
+
+    @Test func firstColumnSelectionRectMatchesColumnSelectionRectsFirst() {
+        for layout in [ListLayout() as any DisplayLayout, WaterfallLayout(columns: .fixed(2))] {
+            let controller = DisplayController(
+                configuration: DisplayConfiguration(layout: layout, laysOutItems: false),
+                appearance: .testAppearance)
+            controller.setViewportWidth(500)
+            let items: [any DisplayItem] = (0..<20).map {
+                TestTextItem(id: "c\($0)", text: "Card \($0) selectable content here")
+            }
+            controller.setItems(items)
+            for (i, item) in items.enumerated() {
+                let key = controller.currentKey(forItemAt: i)
+                controller.storePreparedItem(
+                    PreparedEntry(
+                        itemID: item.id, key: key,
+                        content: item.prepare(for: key.constraint, context: controller.context, previous: nil)))
+            }
+            let start = TextPosition(itemID: "c2", offset: 3)
+            let end = TextPosition(itemID: "c15", offset: 10)
+            #expect(
+                controller.columnSelectionRects(from: start, to: end, firstOnly: true).first?.rect
+                    == controller.columnSelectionRects(from: start, to: end).first?.rect)
+        }
+    }
+
+    @Test func reattachBeforeLayoutRestartsBackfillAndDetachWithNilViewportClearsEndJump() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let hostA = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        let items: [any DisplayItem] = (0..<80).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
+        controller.setItems(items)
+        controller.attach(hostA)
+        let revealDeadline = ContinuousClock.now + .seconds(5)
+        while !hostA.isContentVisible, ContinuousClock.now < revealDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Start an animated endJump, collapse hostA's viewport to nil, and detach.
+        controller.jumpToEnd(animated: true)
+        hostA.viewport = nil
+        controller.detach(hostA)
+
+        // Re-attach a new host whose viewport is initially nil (pre-layout), then assign the same width.
+        let hostB = FakeDisplayHost(viewport: nil)
+        hostB.deliversFrameTicks = true
+        controller.attach(hostB)
+        #expect(!hostB.needsFrameUpdates)  // endJump was cleared on detach, not leaked onto hostB.
+        hostB.viewport = DisplayViewport(size: CGSize(width: 400, height: 300))
+        controller.viewportDidChange()
+        let settleDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < settleDeadline {
+            if hostB.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
+            if controller.measuredItemSizes.count == items.count { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(controller.measuredItemSizes.count == items.count)
+    }
+
+    @Test func narrowViewportWithZeroItemWidthDoesNotStartRevealTimeout() {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: ListLayout(horizontalPadding: 20),
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        controller.setItems([TestTextItem(id: "a", text: "Hello")])
+        // Width 30 <= 2 * 20 horizontal padding -> itemWidth == 0.
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 30, height: 300)))
+        controller.attach(host)
+        #expect(controller.itemWidth == 0)
+        #expect(controller.isAwaitingInitialAlignment)
+        #expect(controller.revealClockStart == nil)
+    }
 }

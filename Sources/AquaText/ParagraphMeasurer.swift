@@ -17,6 +17,7 @@ struct ParagraphMeasurer {
     private let runSlice: Range<Int>
     private let tables: [FontWidthTable]
     private var asciiRun = 0
+    private var clusterRun = 0
 
     init(
         units: [UInt16], text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
@@ -177,7 +178,7 @@ struct ParagraphMeasurer {
         let cfText = text as CFString
         var map: [Int] = []  // Paragraph unit per batch unit, -1 for separators.
         map.reserveCapacity(batchLen)
-        var runIdx = runSlice.lowerBound
+        var runIdx = runSlice.lowerBound + (batch.first?.tableIndex ?? 0)
 
         CFAttributedStringBeginEditing(attributed)
         for item in batch {
@@ -249,7 +250,10 @@ struct ParagraphMeasurer {
     // A cluster start Core Text gave no glyph takes its run's font metrics so lines of only such units keep height.
     // Advances across each composed cluster in one step so giant ZWJ/combining-mark clusters stay O(N).
     private mutating func fillClusterMetrics(_ range: Range<Int>) {
-        var runIndex = runSlice.lowerBound
+        var runIndex = runSlice.lowerBound + clusterRun
+        if start + range.lowerBound < runs[runIndex].range.lowerBound {
+            runIndex = runSlice.lowerBound
+        }
         var unit = range.lowerBound
         while unit < range.upperBound {
             guard metrics[unit].isZero && units[unit] != 0x2060 else {
@@ -265,6 +269,7 @@ struct ParagraphMeasurer {
             }
             unit = max(unit + 1, min(range.upperBound, NSMaxRange(cluster) - start))
         }
+        clusterRun = runIndex - runSlice.lowerBound
     }
 
     private mutating func accumulate(

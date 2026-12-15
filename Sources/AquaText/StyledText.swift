@@ -21,7 +21,7 @@ public struct StyledRun: Equatable, Sendable {
 
     public static func == (lhs: StyledRun, rhs: StyledRun) -> Bool {
         lhs.range == rhs.range && lhs.style == rhs.style && lhs.tabInterval == rhs.tabInterval
-            && CFEqual(lhs.font.font, rhs.font.font)
+            && lhs.font == rhs.font
     }
 }
 
@@ -91,7 +91,7 @@ public struct StyledText: Equatable, Sendable {
             runs[lastIndex].range.upperBound == start,
             runs[lastIndex].style == style,
             runs[lastIndex].tabInterval == tabInterval,
-            CFEqual(runs[lastIndex].font.font, font.font)
+            runs[lastIndex].font == font
         {
             runs[lastIndex].range = runs[lastIndex].range.lowerBound..<length
         } else {
@@ -103,12 +103,19 @@ public struct StyledText: Equatable, Sendable {
 
     /// Sets ``StyledRun/tabInterval`` on every run completely contained within `range` (UTF-16).
     public mutating func setTabInterval(_ interval: CGFloat, in range: NSRange) {
-        guard range.length > 0 else { return }
+        guard range.length > 0, !runs.isEmpty else { return }
         let lo = range.location
         let hi = NSMaxRange(range)
-        for index in runs.indices
-        where runs[index].range.lowerBound >= lo && runs[index].range.upperBound <= hi {
-            runs[index].tabInterval = interval
+        var low = 0
+        var high = runs.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if runs[mid].range.lowerBound < lo { low = mid + 1 } else { high = mid }
+        }
+        var index = low
+        while index < runs.count, runs[index].range.lowerBound < hi {
+            if runs[index].range.upperBound <= hi { runs[index].tabInterval = interval }
+            index += 1
         }
     }
 

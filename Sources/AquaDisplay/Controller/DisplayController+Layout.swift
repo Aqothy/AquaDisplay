@@ -425,9 +425,11 @@ extension DisplayController {
     }
 
     func scheduleBackfill() {
-        guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment,
-            let viewport = host?.viewport ?? lastViewport
-        else { return }
+        guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
+        guard itemWidth > 0, let viewport = host?.viewport ?? lastViewport else {
+            backfill = .needsRebuild
+            return
+        }
         if isResizing {
             backfill = .needsRebuild
             setBackfillPaused(true)
@@ -501,9 +503,9 @@ extension DisplayController {
         }
         backfill = jobs.isEmpty ? .idle : .running(hasMore: hitLimit)
         setBackfillPaused(shouldPauseBackfill)
-        if !jobs.isEmpty { queue.markBackfillPending() }
         backfillGeneration &+= 1
         let gen = backfillGeneration
+        if !jobs.isEmpty { queue.markBackfillPending(generation: gen) }
         Task { await queue.setBackfill(jobs, generation: gen) }
     }
 
@@ -684,28 +686,30 @@ extension DisplayController {
         }
 
         var discarded: [any DisplayPreparedItem] = []
-        for run in runs.reversed() {
-            var replacement: [any DisplayItem] = []
-            var sizes: [String: CGSize] = [:]
-            var prepared: [String: any DisplayPreparedItem] = [:]
-            var projected = preparedCache.bytes
-            for i in run {
-                guard let batch = byIndex[i] else { continue }
-                replacement.append(contentsOf: batch.items)
-                guard let contents = batch.prepared else { continue }
-                let keep = !batch.isBackfill || isNearViewport(itemAt: i)
-                for (child, content) in zip(batch.items, contents) {
-                    sizes[child.id] = content.size
-                    measuredItemSizes[child.id] = content.size
-                    if keep || projected < preparedCache.byteBudget {
-                        prepared[child.id] = content
-                        projected += content.retainedBytes
-                    } else {
-                        discarded.append(content)
+        updating {
+            for run in runs.reversed() {
+                var replacement: [any DisplayItem] = []
+                var sizes: [String: CGSize] = [:]
+                var prepared: [String: any DisplayPreparedItem] = [:]
+                var projected = preparedCache.bytes
+                for i in run {
+                    guard let batch = byIndex[i] else { continue }
+                    replacement.append(contentsOf: batch.items)
+                    guard let contents = batch.prepared else { continue }
+                    let keep = !batch.isBackfill || isNearViewport(itemAt: i)
+                    for (child, content) in zip(batch.items, contents) {
+                        sizes[child.id] = content.size
+                        measuredItemSizes[child.id] = content.size
+                        if keep || projected < preparedCache.byteBudget {
+                            prepared[child.id] = content
+                            projected += content.retainedBytes
+                        } else {
+                            discarded.append(content)
+                        }
                     }
                 }
+                splice(run, with: replacement, sizes: sizes, prepared: prepared)
             }
-            splice(run, with: replacement, sizes: sizes, prepared: prepared)
         }
         if shouldSchedule, !runs.isEmpty { scheduleWork() }
         releaseOffMain(consume discarded)

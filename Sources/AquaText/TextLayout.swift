@@ -275,19 +275,43 @@ extension TextLayout {
                 } else {
                     localOffset = Int(min(Double(contentLen), raw))
                 }
+            } else if !dx.isFinite {
+                localOffset = dx > 0 ? contentLen : 0
             } else {
                 let tab = prepared.codeTabInterval
                 localOffset =
                     prepared.text.utf8.withContiguousStorageIfAvailable { s -> Int in
+                        guard let base = s.baseAddress else { return contentLen }
                         var curX: CGFloat = 0
-                        for idx in byteRange {
-                            let nextX =
-                                s[idx] == 0x09
-                                ? FontWidthTable.nextTabX(
+                        var idx = byteRange.lowerBound
+                        let upper = byteRange.upperBound
+                        while idx < upper {
+                            let nextTab: Int
+                            if let found = memchr(base + idx, 0x09, upper - idx) {
+                                nextTab = base.distance(to: found.assumingMemoryBound(to: UInt8.self))
+                            } else {
+                                nextTab = upper
+                            }
+                            let runLen = nextTab - idx
+                            if runLen > 0 {
+                                let runEndX = curX + CGFloat(runLen) * adv
+                                if dx < runEndX {
+                                    let raw = ((dx - curX) / adv).rounded()
+                                    if !raw.isFinite || raw <= 0 {
+                                        return idx - byteRange.lowerBound
+                                    }
+                                    return (idx + Int(min(Double(runLen), raw))) - byteRange.lowerBound
+                                }
+                                curX = runEndX
+                                idx = nextTab
+                            }
+                            if idx < upper {
+                                let nextX = FontWidthTable.nextTabX(
                                     after: curX, tabInterval: tab, fallbackAdvance: adv)
-                                : curX + adv
-                            if dx < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
-                            curX = nextX
+                                if dx < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
+                                curX = nextX
+                                idx += 1
+                            }
                         }
                         return contentLen
                     } ?? contentLen
@@ -333,12 +357,20 @@ extension TextLayout {
             if !line.hasTabs { return line.x + CGFloat(clamped) * adv }
             let tab = prepared.codeTabInterval
             if let fastX = prepared.text.utf8.withContiguousStorageIfAvailable({ s -> CGFloat in
+                guard let base = s.baseAddress else { return line.x }
                 var x: CGFloat = 0
-                for idx in byteRange.prefix(clamped) {
-                    x =
-                        s[idx] == 0x09
-                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab, fallbackAdvance: adv)
-                        : x + adv
+                var idx = byteRange.lowerBound
+                let upper = byteRange.lowerBound + clamped
+                while idx < upper {
+                    if let found = memchr(base + idx, 0x09, upper - idx) {
+                        let tabIdx = base.distance(to: found.assumingMemoryBound(to: UInt8.self))
+                        x += CGFloat(tabIdx - idx) * adv
+                        x = FontWidthTable.nextTabX(after: x, tabInterval: tab, fallbackAdvance: adv)
+                        idx = tabIdx + 1
+                    } else {
+                        x += CGFloat(upper - idx) * adv
+                        break
+                    }
                 }
                 return line.x + x
             }) {
