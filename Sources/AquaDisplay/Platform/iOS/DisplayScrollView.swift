@@ -23,6 +23,15 @@
                 }
             }
         }
+        /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
+        public var imageProvider: (any DisplayImageProvider)? {
+            get { mounter.imageProvider }
+            set {
+                if mounter.setImageProvider(newValue) {
+                    setNeedsLayout()
+                }
+            }
+        }
         /// Optional tap handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume the tap.
         public var onTapItem: ((String, CGPoint) -> Bool)? {
             get { contentView.onTapItem }
@@ -143,6 +152,7 @@
                 updateLink = nil
                 controller.detach(self)
                 releaseSurfaces(keeping: .null)
+                mounter.imageHost.tearDown()
                 return
             }
             updateAppearance()

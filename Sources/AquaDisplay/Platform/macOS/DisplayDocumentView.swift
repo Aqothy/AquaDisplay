@@ -49,6 +49,15 @@
                 }
             }
         }
+        /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
+        public var imageProvider: (any DisplayImageProvider)? {
+            get { mounter.imageProvider }
+            set {
+                if mounter.setImageProvider(newValue) {
+                    needsLayout = true
+                }
+            }
+        }
         /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
         /// the click and skip selection or link opening.
         public var onTapItem: ((String, CGPoint) -> Bool)?
@@ -163,6 +172,7 @@
                 memoryPressureSource?.cancel()
                 memoryPressureSource = nil
                 releaseSurfaces(keeping: .null)
+                mounter.imageHost.tearDown()
                 accessibilityElementsByID.removeAll()
                 return
             }
@@ -613,6 +623,11 @@
                 case .staticText:
                     element.setAccessibilityRole(.staticText)
                     element.setAccessibilityValue(item.label)
+                    element.onPress = nil
+                case .image:
+                    element.setAccessibilityRole(.image)
+                    element.setAccessibilityLabel(item.label)
+                    element.setAccessibilityValue(nil)
                     element.onPress = nil
                 }
                 kept[item.id] = element

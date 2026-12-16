@@ -120,6 +120,9 @@ final class DisplayItemLayer: CALayer {
     private var rowCount = 0
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
+    private var imageLayers: [(token: String, layer: DisplayImageLayer)] = []
+    private var imageLayerPool: [DisplayImageLayer] = []
+    private static let maxPooledImageLayers = 16
     private var selectionLayer: CAShapeLayer?
     private var selectedRange: Range<Int>?
     private var selectionColor: CGColor?
@@ -327,6 +330,7 @@ final class DisplayItemLayer: CALayer {
         colCount = 0
         rowCount = 0
         for (key, band) in tiles { recycle(key, band) }
+        releaseImageLayers()
         shape?.isHidden = true
     }
 
@@ -410,7 +414,88 @@ final class DisplayItemLayer: CALayer {
         return layer
     }
 
-    // Above the background shape, below the bands so text draws over the highlight.
+    var hasImageLayers: Bool { !imageLayers.isEmpty }
+    var imageLayerTokens: [String] { imageLayers.map(\.token) }
+
+    @MainActor
+    func syncImageLayers(for slots: [DisplayImageSlot]) -> (
+        entries: [(token: String, layer: DisplayImageLayer)], removedTokens: [String]
+    ) {
+        // Zero-allocation fast path for steady-state scrolling when slot IDs match in order.
+        if slots.count == imageLayers.count {
+            var exactMatch = true
+            for index in slots.indices where imageLayers[index].token != slots[index].id {
+                exactMatch = false
+                break
+            }
+            if exactMatch { return (imageLayers, []) }
+        }
+
+        // Disambiguate duplicate slot IDs within one item so every sublayer stays tracked.
+        var usedTokens: Set<String> = []
+        usedTokens.reserveCapacity(slots.count)
+        let desiredTokens: [String] = slots.map { slot in
+            if usedTokens.insert(slot.id).inserted { return slot.id }
+            var suffix = 1
+            while !usedTokens.insert("\(slot.id)#\(suffix)").inserted { suffix += 1 }
+            return "\(slot.id)#\(suffix)"
+        }
+
+        var remaining = Dictionary(uniqueKeysWithValues: imageLayers.map { ($0.token, $0.layer) })
+        let desiredSet = Set(desiredTokens)
+        var removedTokens: [String] = []
+        for (token, layer) in imageLayers where !desiredSet.contains(token) {
+            remaining.removeValue(forKey: token)
+            recycleImageLayer(layer)
+            removedTokens.append(token)
+        }
+
+        let baseIndex = shape == nil ? 0 : 1
+        var nextEntries: [(token: String, layer: DisplayImageLayer)] = []
+        nextEntries.reserveCapacity(slots.count)
+        for (offset, token) in desiredTokens.enumerated() {
+            let targetIndex = UInt32(min(baseIndex + offset, sublayers?.count ?? 0))
+            let layer: DisplayImageLayer
+            if let existing = remaining.removeValue(forKey: token) {
+                layer = existing
+                if let sublayers, Int(targetIndex) < sublayers.count,
+                    sublayers[Int(targetIndex)] !== layer
+                {
+                    insertSublayer(layer, at: targetIndex)
+                }
+            } else {
+                layer = imageLayerPool.popLast() ?? DisplayImageLayer()
+                insertSublayer(layer, at: targetIndex)
+            }
+            nextEntries.append((token: token, layer: layer))
+        }
+        imageLayers = nextEntries
+        return (nextEntries, removedTokens)
+    }
+
+    @MainActor
+    @discardableResult
+    func releaseImageLayers() -> [String] {
+        guard !imageLayers.isEmpty else { return [] }
+        let removed = imageLayers.map(\.token)
+        for entry in imageLayers { recycleImageLayer(entry.layer) }
+        imageLayers.removeAll(keepingCapacity: true)
+        return removed
+    }
+
+    @MainActor
+    func drainImageLayerPool() {
+        imageLayerPool.removeAll()
+    }
+
+    @MainActor
+    private func recycleImageLayer(_ layer: DisplayImageLayer) {
+        layer.resetForReuse()
+        layer.removeFromSuperlayer()
+        if imageLayerPool.count < Self.maxPooledImageLayers { imageLayerPool.append(layer) }
+    }
+
+    // Above the background shape and image layers, below the bands so text draws over the highlight.
     private func makeSelectionLayer() -> CAShapeLayer {
         let layer = CAShapeLayer()
         layer.masksToBounds = true
@@ -418,7 +503,8 @@ final class DisplayItemLayer: CALayer {
             "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(),
             "fillColor": NSNull(),
         ]
-        if let shape { insertSublayer(layer, above: shape) } else { insertSublayer(layer, at: 0) }
+        let baseIndex = (shape == nil ? 0 : 1) + imageLayers.count
+        insertSublayer(layer, at: UInt32(min(baseIndex, sublayers?.count ?? 0)))
         selectionLayer = layer
         return layer
     }

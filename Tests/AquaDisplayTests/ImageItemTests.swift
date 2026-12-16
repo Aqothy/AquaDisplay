@@ -1,0 +1,106 @@
+import AquaText
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AquaDisplay
+
+#if os(macOS)
+    import AppKit
+#endif
+
+@MainActor
+struct ImageItemTests {
+    @Test func sizingModesComputeExactGeometryAndAllocateZeroBands() throws {
+        let ctx = DisplayContext(appearance: .testAppearance)
+
+        let aspect = ImageItem(
+            id: "a",
+            key: "k1",
+            aspectRatio: 1.5,
+            insets: DisplayEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10),
+            cornerRadius: 12)
+        let aspectPrepared = try #require(
+            aspect.prepare(for: DisplaySizeConstraint(width: 320), context: ctx, previous: nil)
+                as? ImageItem.Prepared)
+        #expect(aspectPrepared.size == CGSize(width: 320, height: 216))
+        #expect(aspectPrepared.slot.frame == CGRect(x: 10, y: 8, width: 300, height: 200))
+        #expect(aspectPrepared.paintedBounds(in: aspectPrepared.size) == .zero)
+        #expect(aspect.estimatedSize(for: DisplaySizeConstraint(width: 320), context: ctx) == aspectPrepared.size)
+
+        let fit = ImageItem(
+            id: "b",
+            source: .key("k2"),
+            sizing: .aspectFit(naturalSize: CGSize(width: 1200, height: 900), maxHeight: 200),
+            contentMode: .aspectFit)
+        let fitPrepared = try #require(
+            fit.prepare(for: DisplaySizeConstraint(width: 400), context: ctx, previous: nil)
+                as? ImageItem.Prepared)
+        #expect(fitPrepared.size.height == 200)
+        #expect(fitPrepared.slot.frame.width == 267)
+        #expect(fitPrepared.slot.frame.height == 200)
+
+        let fixed = ImageItem(
+            id: "c",
+            source: .key("k3"),
+            sizing: .fixed(CGSize(width: 80, height: 80)))
+        let fixedPrepared = try #require(
+            fixed.prepare(for: DisplaySizeConstraint(width: 300), context: ctx, previous: nil)
+                as? ImageItem.Prepared)
+        #expect(fixedPrepared.size == CGSize(width: 300, height: 80))
+        #expect(fixedPrepared.slot.frame == CGRect(x: 0, y: 0, width: 80, height: 80))
+    }
+
+    @Test func waterfallFeedCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
+        let img1 = try TestImageHelpers.makeSolidImage(width: 400, height: 600, r: 0.2, g: 0.5, b: 0.9)
+        let img2 = try TestImageHelpers.makeSolidImage(width: 600, height: 400, r: 0.2, g: 0.5, b: 0.9)
+        let items: [any DisplayItem] = [
+            ImageItem(id: "p1", image: img1, cornerRadius: 12, accessibilityLabel: "Tall photo"),
+            ImageItem(id: "p2", image: img2, cornerRadius: 12, accessibilityLabel: "Wide photo"),
+            TextItem(id: "t1", text: "Caption card", cornerRadius: 12),
+        ]
+
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: WaterfallLayout(columns: .fixed(2), columnSpacing: 12, rowSpacing: 12)))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 420, height: 800)))
+        controller.attach(host)
+        controller.setItems(items)
+        let beforeFrames = (0..<3).map { controller.layout.frame(forItemAt: $0) }
+        try await TestImageHelpers.waitUntil { host.isContentVisible }
+        let afterFrames = (0..<3).map { controller.layout.frame(forItemAt: $0) }
+
+        #expect(beforeFrames[0] == afterFrames[0])
+        #expect(beforeFrames[1] == afterFrames[1])
+        #expect(afterFrames[0].height > afterFrames[1].height)
+
+        let accessible = controller.accessibleItems(around: CGRect(x: 0, y: 0, width: 420, height: 800))
+        let imageElements = accessible.filter { $0.role == .image }
+        #expect(imageElements.map(\.label) == ["Tall photo", "Wide photo"])
+    }
+
+    #if os(macOS)
+        @Test func macDocumentHostMountsImageProviderAndExposesImageAccessibilityRole() throws {
+            let img = try TestImageHelpers.makeSolidImage(width: 120, height: 90, r: 0.2, g: 0.5, b: 0.9)
+            let controller = DisplayController()
+            controller.setItems([
+                ImageItem(id: "photo", image: img, cornerRadius: 8, accessibilityLabel: "Sunset")
+            ])
+
+            let scrollView = DisplayDocumentScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+            let documentView = DisplayDocumentView(controller: controller)
+            scrollView.documentView = documentView
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 300, height: 400),
+                styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = scrollView
+            documentView.layoutSubtreeIfNeeded()
+            controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 300, height: 400))
+            documentView.layoutSubtreeIfNeeded()
+
+            let children = (documentView.accessibilityChildren() ?? [])
+                .compactMap { $0 as? NSAccessibilityElement }
+            let imageElement = try #require(children.first { $0.accessibilityRole() == .image })
+            #expect(imageElement.accessibilityLabel() == "Sunset")
+        }
+    #endif
+}

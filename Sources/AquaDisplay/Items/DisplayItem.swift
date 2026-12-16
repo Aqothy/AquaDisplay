@@ -124,6 +124,8 @@ public struct DisplayAccessibilityDescriptor: Equatable, Sendable {
         case staticText
         /// Expandable disclosure element that triggers `onTapItem` when activated.
         case disclosure(isExpanded: Bool)
+        /// Image element announced with the platform image accessibility role/trait.
+        case image
     }
 
     public let label: String

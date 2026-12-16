@@ -450,6 +450,10 @@
                     element.accessibilityTraits = .staticText
                     element.accessibilityValue = nil
                     element.onActivate = nil
+                case .image:
+                    element.accessibilityTraits = .image
+                    element.accessibilityValue = nil
+                    element.onActivate = nil
                 }
                 kept[item.id] = element
                 ordered.append((item.frame.minY, element))

@@ -10,6 +10,8 @@ public struct DisplayView {
     /// Optional provider returning custom actions appended to the selection context or edit menu.
     public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
     public var overlayProvider: (any DisplayOverlayProvider)?
+    /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
+    public var imageProvider: (any DisplayImageProvider)?
     /// Optional tap handler receiving `(itemID, itemLocalPoint)`.
     ///
     /// Return `true` to consume the tap and skip default link opening or selection clearing.
@@ -35,12 +37,14 @@ public struct DisplayView {
         controller: DisplayController,
         menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])? = nil,
         overlayProvider: (any DisplayOverlayProvider)? = nil,
+        imageProvider: (any DisplayImageProvider)? = nil,
         onTapItem: ((String, CGPoint) -> Bool)? = nil,
         accessibilityLabel: String = "Content"
     ) {
         self.controller = controller
         self.menuActions = menuActions
         self.overlayProvider = overlayProvider
+        self.imageProvider = imageProvider
         self.onTapItem = onTapItem
         self.accessibilityLabel = accessibilityLabel
     }
@@ -66,6 +70,7 @@ public struct DisplayView {
             let document = scrollView.documentView as? DisplayDocumentView
             document?.menuActions = menuActions
             document?.overlayProvider = overlayProvider
+            document?.imageProvider = imageProvider
             document?.onTapItem = onTapItem
             document?.displayAccessibilityLabel = accessibilityLabel
         }
@@ -81,6 +86,7 @@ public struct DisplayView {
         public func updateUIView(_ scrollView: DisplayScrollView, context: Context) {
             scrollView.menuActions = menuActions
             scrollView.overlayProvider = overlayProvider
+            scrollView.imageProvider = imageProvider
             scrollView.onTapItem = onTapItem
             scrollView.accessibilityLabel = accessibilityLabel
             scrollView.setViewportInsets(
