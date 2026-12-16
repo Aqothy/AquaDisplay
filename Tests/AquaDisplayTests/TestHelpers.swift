@@ -411,3 +411,50 @@ struct OverlayTestItem: DisplayItem, Equatable {
         func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
     }
 }
+
+enum TestImageHelpers {
+    static func makeSolidImage(
+        width: Int = 80, height: Int = 60, r: CGFloat = 1, g: CGFloat = 0, b: CGFloat = 0,
+        a: CGFloat = 1
+    ) throws -> CGImage {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let alpha: CGImageAlphaInfo = a < 1 ? .premultipliedFirst : .noneSkipFirst
+        let ctx = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: alpha.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+        ctx.setFillColor(red: r, green: g, blue: b, alpha: a)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(ctx.makeImage())
+    }
+
+    static func makeQuadrantImage(width: Int, height: Int, hasAlpha: Bool = false) throws -> CGImage {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let alpha: CGImageAlphaInfo = hasAlpha ? .premultipliedFirst : .noneSkipFirst
+        let ctx = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: alpha.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+        // CGContext is bottom-up: top half is y = height/2 ..< height.
+        ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)  // Top-Left: Red
+        ctx.fill(CGRect(x: 0, y: height / 2, width: width / 2, height: height / 2))
+        ctx.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)  // Top-Right: Green
+        ctx.fill(CGRect(x: width / 2, y: height / 2, width: width / 2, height: height / 2))
+        ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)  // Bottom-Left: Blue
+        ctx.fill(CGRect(x: 0, y: 0, width: width / 2, height: height / 2))
+        ctx.setFillColor(red: 1, green: 1, blue: 0, alpha: hasAlpha ? 0.5 : 1)  // Bottom-Right: Yellow
+        ctx.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height / 2))
+        return try #require(ctx.makeImage())
+    }
+
+    @MainActor
+    static func waitUntil(
+        timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(condition())
+    }
+}
