@@ -1,29 +1,55 @@
 public import CoreGraphics
 public import CoreText
 import Foundation
+import Synchronization
 
 /// A `Sendable` wrapper around a Core Text font with metric accessors.
 public struct TextFont: Equatable, @unchecked Sendable {
+    private struct SystemFontKey: Hashable {
+        let isMonospaced: Bool
+        let sizeBits: UInt64
+    }
+
+    private static let maxCachedSystemFonts = 64
+    private static let systemFontCache = Mutex<[SystemFontKey: TextFont]>([:])
+
     public let font: CTFont
 
     public init(font: CTFont) {
         self.font = font
     }
 
+    private static func cachedSystemFont(isMonospaced: Bool, size: CGFloat) -> TextFont {
+        let normalized = size == 0 ? 0 : size
+        let key = SystemFontKey(
+            isMonospaced: isMonospaced, sizeBits: Double(normalized).bitPattern)
+        if let hit = systemFontCache.withLock({ $0[key] }) {
+            return hit
+        }
+        let font: CTFont =
+            if isMonospaced {
+                CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+                    ?? CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+            } else {
+                CTFontCreateUIFontForLanguage(.system, size, nil)
+                    ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            }
+        let wrapped = TextFont(font: font)
+        return systemFontCache.withLock { cache in
+            if cache.count >= maxCachedSystemFonts { cache.removeAll(keepingCapacity: true) }
+            cache[key] = wrapped
+            return wrapped
+        }
+    }
+
     /// Returns the platform system UI font, falling back to Helvetica if unavailable.
     public static func system(size: CGFloat = 15) -> TextFont {
-        let font =
-            CTFontCreateUIFontForLanguage(.system, size, nil)
-            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        return TextFont(font: font)
+        cachedSystemFont(isMonospaced: false, size: size)
     }
 
     /// Returns the platform fixed-pitch font, falling back to Menlo Regular if unavailable.
     public static func monospaced(size: CGFloat = 13) -> TextFont {
-        let font =
-            CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
-            ?? CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
-        return TextFont(font: font)
+        cachedSystemFont(isMonospaced: true, size: size)
     }
 
     public static func == (lhs: TextFont, rhs: TextFont) -> Bool {
@@ -82,24 +108,71 @@ public enum TextAlignment: Equatable, Hashable, Sendable {
 }
 
 /// Visual and typographic attributes for a ``StyledRun``.
-public struct TextRunStyle: Hashable, Sendable {
+public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
+    private static let defaultBackgroundCornerRadius: CGFloat = 4
+    private static let defaultBackgroundInsets = TextEdgeInsets(horizontal: 3, vertical: 1)
+
+    private struct Extras: Hashable, Sendable {
+        var backgroundColor: TextColor?
+        var backgroundCornerRadius: CGFloat = TextRunStyle.defaultBackgroundCornerRadius
+        var backgroundInsets = TextRunStyle.defaultBackgroundInsets
+        var linkIndex: Int?
+        var tracking: CGFloat = 0
+        var baselineOffset: CGFloat = 0
+
+        static let `default` = Extras()
+    }
+
+    // Boxes rare decoration/shaping attributes so common runs keep `StyledRun` at 64 bytes.
+    private final class Box: Hashable, Sendable {
+        let value: Extras
+        init(_ value: Extras) { self.value = value }
+        static func == (lhs: Box, rhs: Box) -> Bool { lhs === rhs || lhs.value == rhs.value }
+        func hash(into hasher: inout Hasher) { hasher.combine(value) }
+    }
+
     public var color: TextColor
-    public var backgroundColor: TextColor?
-    public var backgroundCornerRadius: CGFloat
-    public var backgroundInsets: TextEdgeInsets
     public var isUnderlined: Bool
     public var isStruck: Bool
+    private var extras: Box?
+
+    public var backgroundColor: TextColor? {
+        get { extras?.value.backgroundColor }
+        set { updateExtras { $0.backgroundColor = newValue } }
+    }
+
+    public var backgroundCornerRadius: CGFloat {
+        get { extras?.value.backgroundCornerRadius ?? Self.defaultBackgroundCornerRadius }
+        set { updateExtras { $0.backgroundCornerRadius = newValue } }
+    }
+
+    public var backgroundInsets: TextEdgeInsets {
+        get { extras?.value.backgroundInsets ?? Self.defaultBackgroundInsets }
+        set { updateExtras { $0.backgroundInsets = newValue } }
+    }
+
     /// Index into ``StyledText/links``, or `nil` if the run is not a link.
-    public var linkIndex: Int?
+    public var linkIndex: Int? {
+        get { extras?.value.linkIndex }
+        set { updateExtras { $0.linkIndex = newValue } }
+    }
+
     /// Additional inter-character spacing in points (`kCTTrackingAttributeName`).
     ///
     /// Leaving this at `0` keeps ASCII prose on the fast glyph-width path.
-    public var tracking: CGFloat
+    public var tracking: CGFloat {
+        get { extras?.value.tracking ?? 0 }
+        set { updateExtras { $0.tracking = newValue } }
+    }
+
     /// Vertical offset from the line baseline in points (`kCTBaselineOffsetAttributeName`).
     ///
     /// Positive values raise the run upward. Leaving this at `0` keeps ASCII prose on the fast
     /// glyph-width path.
-    public var baselineOffset: CGFloat
+    public var baselineOffset: CGFloat {
+        get { extras?.value.baselineOffset ?? 0 }
+        set { updateExtras { $0.baselineOffset = newValue } }
+    }
 
     public init(
         color: TextColor = .primary,
@@ -113,14 +186,26 @@ public struct TextRunStyle: Hashable, Sendable {
         baselineOffset: CGFloat = 0
     ) {
         self.color = color
-        self.backgroundColor = backgroundColor
-        self.backgroundCornerRadius = backgroundCornerRadius
-        self.backgroundInsets = backgroundInsets
         self.isUnderlined = isUnderlined
         self.isStruck = isStruck
-        self.linkIndex = linkIndex
-        self.tracking = tracking
-        self.baselineOffset = baselineOffset
+        let candidate = Extras(
+            backgroundColor: backgroundColor,
+            backgroundCornerRadius: backgroundCornerRadius,
+            backgroundInsets: backgroundInsets,
+            linkIndex: linkIndex,
+            tracking: tracking,
+            baselineOffset: baselineOffset)
+        self.extras = candidate == .default ? nil : Box(candidate)
+    }
+
+    private mutating func updateExtras(_ mutate: (inout Extras) -> Void) {
+        var next = extras?.value ?? .default
+        mutate(&next)
+        extras = next == .default ? nil : Box(next)
+    }
+
+    public var debugDescription: String {
+        "AquaText.TextRunStyle(color: \(String(reflecting: color)), backgroundColor: \(String(reflecting: backgroundColor)), backgroundCornerRadius: \(backgroundCornerRadius), backgroundInsets: \(String(reflecting: backgroundInsets)), isUnderlined: \(isUnderlined), isStruck: \(isStruck), linkIndex: \(String(reflecting: linkIndex)), tracking: \(tracking), baselineOffset: \(baselineOffset))"
     }
 }
 

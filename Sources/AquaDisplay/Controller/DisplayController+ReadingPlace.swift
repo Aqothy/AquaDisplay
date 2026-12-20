@@ -54,7 +54,7 @@ extension ItemIndex {
         replacingRange: Range<Int>?
     ) -> ReadingPlace? {
         guard let idx = layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
-        let group = groups[idx]
+        let group = groupID(at: idx)
         let start = groupStart(for: group) ?? idx
         let fallbacks: Range<Int> =
             if let range = replacingRange {
@@ -65,7 +65,8 @@ extension ItemIndex {
         return ReadingPlace(
             anchorID: ids[idx], offsetIntoItem: top - layout.frame(forItemAt: idx).minY,
             groupID: group, offsetIntoGroup: top - layout.frame(forItemAt: start).minY,
-            idsAbove: Array(ids[fallbacks]), groupsAbove: Array(groups[fallbacks]))
+            idsAbove: Array(ids[fallbacks]),
+            groupsAbove: hasCustomGroups ? groupSlice(fallbacks) : [])
     }
 
     func offset(for place: ReadingPlace, in layout: any DisplayLayout) -> CGFloat? {
@@ -78,7 +79,7 @@ extension ItemIndex {
         }
         for i in place.idsAbove.indices.reversed() {
             if let kept = index(for: place.idsAbove[i]) { return layout.frame(forItemAt: kept).maxY }
-            if let start = groupStart(for: place.groupsAbove[i]) {
+            if i < place.groupsAbove.count, let start = groupStart(for: place.groupsAbove[i]) {
                 return groupBottom(from: start, in: layout)
             }
         }

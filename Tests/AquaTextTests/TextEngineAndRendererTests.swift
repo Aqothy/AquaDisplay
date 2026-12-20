@@ -597,4 +597,114 @@ struct TextEngineAndRendererTests {
         #expect(incremental.lines.map(\.range) == fresh.lines.map(\.range))
         #expect(incremental.size == fresh.size)
     }
+
+    @Test func cachedSystemAndMonospacedFontsSharePointerIdentity() {
+        let sysA = TextFont.system(size: 15)
+        let sysB = TextFont.system(size: 15)
+        let monoA = TextFont.monospaced(size: 13)
+        let monoB = TextFont.monospaced(size: 13)
+        #expect(sysA.font === sysB.font)
+        #expect(monoA.font === monoB.font)
+        #expect(sysA.font !== monoA.font)
+        #expect(sysA.font !== TextFont.system(size: 16).font)
+    }
+
+    @Test func compactStyledRunPreservesValueSemanticsAndEquality() {
+        #expect(MemoryLayout<StyledRun>.stride <= 64)
+        var style = TextRunStyle(color: .primary)
+        let copy = style
+        style.backgroundColor = .rgba(red: 1, green: 0, blue: 0, alpha: 0.5)
+        style.linkIndex = 2
+        #expect(copy.backgroundColor == nil)
+        #expect(copy.linkIndex == nil)
+        #expect(style != copy)
+        style.backgroundColor = nil
+        style.linkIndex = nil
+        #expect(style == copy)
+        #expect(style.hashValue == copy.hashValue)
+    }
+
+    @Test func inlineDecorationsDrawLikeCoreText() throws {
+        let body = TextFont.system(size: 15)
+        let code = TextFont.monospaced(size: 13)
+        let bold = body.with(bold: true, italic: false)
+        var styled = StyledText()
+        let linkIdx = styled.link(try #require(URL(string: "https://example.com")))
+        styled.append("Call ", font: body)
+        styled.append(
+            "pageCache()", font: code,
+            style: TextRunStyle(
+                color: .primary,
+                backgroundColor: .rgba(red: 0.85, green: 0.9, blue: 0.95, alpha: 1),
+                backgroundCornerRadius: 4,
+                backgroundInsets: TextEdgeInsets(horizontal: 3, vertical: 1)))
+        styled.append(" and ", font: body)
+        styled.append(
+            "Docs", font: bold,
+            style: TextRunStyle(color: .primary, isUnderlined: true, linkIndex: linkIdx))
+        styled.append(" or ", font: body)
+        styled.append(
+            "legacy", font: body,
+            style: TextRunStyle(color: .primary, isStruck: true))
+        styled.append(" end.", font: body)
+
+        let layout = TextLayoutEngine.layout(styled, width: 600)
+        let line = try #require(layout.lines.first)
+        let scale = 2
+        let width = Int(ceil(layout.size.width) + 16) * scale
+        let height = Int(ceil(line.height) + 16) * scale
+        let colors = TextTestFonts.blackColors
+
+        let ours = try TextTestRender.drawTopDown(
+            layout, origin: CGPoint(x: 8, y: 8), width: width, height: height, scale: scale,
+            colors: colors)
+
+        let ref = try #require(TextTestRender.bitmapContext(width: width, height: height))
+        ref.translateBy(x: 0, y: CGFloat(height))
+        ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+        ref.translateBy(x: 8, y: 8)
+        let ctLine = TextLayoutEngine.shapedCTLine(
+            for: layout.prepared, line: line, layoutWidth: layout.availableWidth, colors: colors,
+            includeStyleIndex: true)
+        var decs: [TextDecoration] = []
+        TextRenderer.appendInlineDecorations(
+            of: ctLine, runs: layout.prepared.runs, lineX: line.x, baseline: line.baseline, into: &decs)
+        func drawRef(_ dec: TextDecoration) {
+            guard let cg = dec.color.flatMap(colors.resolve) else { return }
+            ref.setFillColor(cg)
+            if case .background(let r) = dec.kind, r > 0 {
+                ref.addPath(CGPath(roundedRect: dec.rect, cornerWidth: r, cornerHeight: r, transform: nil))
+                ref.fillPath()
+            } else {
+                ref.fill(dec.rect)
+            }
+        }
+        for dec in decs where dec.isBehindText { drawRef(dec) }
+        ref.saveGState()
+        ref.scaleBy(x: 1, y: -1)
+        ref.textMatrix = .identity
+        ref.textPosition = CGPoint(x: line.x, y: -line.baseline)
+        CTLineDraw(ctLine, ref)
+        ref.restoreGState()
+        for dec in decs where !dec.isBehindText { drawRef(dec) }
+        TextTestRender.assertPixelParity(ours, ref)
+    }
+
+    @Test func multiLineBiDiResizePreservesPerLineDirectionAcrossWidths() {
+        let text = "مرحبا بالعالم Hello world 123\nEnglish line with عربي inside\nשלום עולם!\nPlain line"
+        let prepared = PreparedText(StyledText(text, font: TextTestFonts.body))
+        for width: CGFloat in [120, 220, 400, 800] {
+            let layout = prepared.fit(width: width)
+            let ns = text as NSString
+            var expectedRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: 0)
+            for line in layout.lines {
+                #expect(line.bidiIsRTL == expectedRTL, "width \(width) range \(line.range)")
+                if line.endsWithNewline, line.range.upperBound < ns.length,
+                    TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: line.range.upperBound - 1))
+                {
+                    expectedRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: line.range.upperBound)
+                }
+            }
+        }
+    }
 }

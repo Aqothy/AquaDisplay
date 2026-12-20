@@ -24,25 +24,29 @@ struct PreparedSegment: Equatable, Sendable {
     var totalWidth: Float
     var visibleWidth: Float
     // Bits 0..12 = metrics index (0 = zero, 1 = paragraph default, 2+ = extraMetrics[i-2]);
-    // bit 13 = isPrimaryOpp, bit 14 = isHardBreak, bit 15 = hasTrailingSpace.
+    // bit 13 = isPrimaryOpp, bit 14 = isHardBreak,
+    // bit 15 = hasTrailingSpace (when !isHardBreak) or nextLineIsRTL (when isHardBreak).
     var metricsAndFlags: UInt16
 
     @inline(__always) var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
     @inline(__always) var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
     @inline(__always) var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
-    @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0x8000) != 0 }
+    @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0xC000) == 0x8000 }
+    @inline(__always) var nextLineIsRTL: Bool { (metricsAndFlags & 0xC000) == 0xC000 }
 
     @inline(__always)
     init(
         end: Int, totalWidth: Double, visibleWidth: Double, metricsIndex: UInt16,
-        isPrimaryOpp: Bool, isHardBreak: Bool = false, hasTrailingSpace: Bool = false
+        isPrimaryOpp: Bool, isHardBreak: Bool = false, hasTrailingSpace: Bool = false,
+        nextLineIsRTL: Bool = false
     ) {
         self.end = UInt32(end)
         self.totalWidth = Float(totalWidth)
         self.visibleWidth = Float(visibleWidth)
+        let bit15 = isHardBreak ? nextLineIsRTL : hasTrailingSpace
         metricsAndFlags =
             (metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
-            | (hasTrailingSpace ? 0x8000 : 0)
+            | (bit15 ? 0x8000 : 0)
     }
 }
 
@@ -186,7 +190,10 @@ public final class PreparedText: Sendable {
         var builtParagraphs: [Paragraph] = []
         builtParagraphs.reserveCapacity(styledParagraphs.count)
         var anyBiDi = false
-        var bytes = 128 + styled.runs.count * 48
+        var bytes =
+            256 + styled.text.utf8.count
+            + styled.runs.capacity * MemoryLayout<StyledRun>.stride
+            + styledParagraphs.count * MemoryLayout<Paragraph>.stride
 
         let reusable = previous.flatMap {
             $0.options.wraps == options.wraps
@@ -263,15 +270,18 @@ public final class PreparedText: Sendable {
             var fullNS: NSString? =
                 reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
             var reusableTokenizer: CFStringTokenizer?
+            var trailingCursor: (utf16: Int, byte: Int)?
             buildAll { sp, pRange, runSlice in
                 // On streaming appends into a large non-ASCII document, stepping backwards from
-                // `endIndex` avoids bridging the entire string to `NSString` (which rebuilds
-                // Swift's `_StringBreadcrumbs` from byte 0 on every tick).
+                // `endIndex` once and then advancing forward avoids bridging the entire string to
+                // `NSString` (which rebuilds Swift's `_StringBreadcrumbs` from byte 0) while
+                // keeping multi-paragraph appends O(K) instead of O(K^2).
                 if fullNS == nil, styled.length - pRange.lowerBound < pRange.lowerBound,
                     let para = Self.prepareTrailingParagraphFromUTF8(
                         styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                         text: styled.text, textLength: styled.length, options: options,
-                        reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
+                        reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
+                        trailingCursor: &trailingCursor)
                 {
                     return para
                 }
@@ -356,7 +366,10 @@ public final class PreparedText: Sendable {
         ]
         codeLines = scanned.lines
         hasComplexBiDi = scanned.hasBiDi
-        retainedBytes = 128 + scanned.lines.count * MemoryLayout<CodeLine>.stride + runs.count * 48
+        retainedBytes =
+            256 + code.utf8.count
+            + scanned.lines.capacity * MemoryLayout<CodeLine>.stride
+            + runs.capacity * MemoryLayout<StyledRun>.stride
     }
 
     /// Wraps this prepared text to `width` using pre-measured segment widths.
@@ -436,10 +449,32 @@ public final class PreparedText: Sendable {
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
         text: String, textLength: Int, options: TextLayoutOptions,
         reusableTokenizer: inout CFStringTokenizer?,
-        fontTableCache: inout [(font: CTFont, table: FontWidthTable)]
+        fontTableCache: inout [(font: CTFont, table: FontWidthTable)],
+        trailingCursor: inout (utf16: Int, byte: Int)?
     ) -> Paragraph? {
         let result = text.utf8.withContiguousStorageIfAvailable { bytes -> Paragraph? in
-            func utf8Offset(utf16FromEnd: Int) -> Int? {
+            func advanceForward(from start: (utf16: Int, byte: Int), to targetUTF16: Int) -> Int? {
+                var idx = start.byte
+                var u16 = start.utf16
+                while u16 < targetUTF16, idx < bytes.count {
+                    let b = bytes[idx]
+                    if b < 0x80 {
+                        u16 += 1
+                        idx += 1
+                    } else if b >= 0xF0 {
+                        u16 += 2
+                        idx += 4
+                    } else if b >= 0xE0 {
+                        u16 += 1
+                        idx += 3
+                    } else {
+                        u16 += 1
+                        idx += 2
+                    }
+                }
+                return u16 == targetUTF16 && idx <= bytes.count ? idx : nil
+            }
+            func walkBackward(utf16FromEnd: Int) -> Int? {
                 var idx = bytes.count
                 var rem = utf16FromEnd
                 while rem > 0, idx > 0 {
@@ -455,10 +490,22 @@ public final class PreparedText: Sendable {
                 }
                 return rem == 0 ? idx : nil
             }
-            guard let byteStart = utf8Offset(utf16FromEnd: textLength - range.lowerBound),
-                let byteEnd = utf8Offset(utf16FromEnd: textLength - range.upperBound),
+            let byteStart: Int
+            if let cursor = trailingCursor, cursor.utf16 <= range.lowerBound,
+                let pos = advanceForward(from: cursor, to: range.lowerBound)
+            {
+                byteStart = pos
+            } else if let pos = walkBackward(utf16FromEnd: textLength - range.lowerBound) {
+                byteStart = pos
+            } else {
+                return nil
+            }
+            guard
+                let byteEnd = advanceForward(
+                    from: (range.lowerBound, byteStart), to: range.upperBound),
                 byteStart <= byteEnd
             else { return nil }
+            trailingCursor = (range.upperBound, byteEnd)
             let slice = UnsafeBufferPointer(rebasing: bytes[byteStart..<byteEnd])
             let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
             if options.wraps, !fonts.hasTabs, !fonts.hasCustomShaping,
@@ -545,6 +592,7 @@ public final class PreparedText: Sendable {
         var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
         var segs: [PreparedSegment] = []
         segs.reserveCapacity(primaryOpps.count + 4)
+        var currentBiDiIsRTL = isRTL
         func emit(_ segStart: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
             let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
             var tot: Double = 0
@@ -557,13 +605,19 @@ public final class PreparedText: Sendable {
                     if i < visEnd { vis = tot }
                 }
             }
+            if isHard, hasBiDiUnits, segEnd < pLen,
+                TextLayoutEngine.isBiDiParagraphSeparator(units[segEnd - 1])
+            {
+                currentBiDiIsRTL = TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart + segEnd)
+            }
             segs.append(
                 PreparedSegment(
                     end: segEnd, totalWidth: tot, visibleWidth: vis,
                     metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
                     isHardBreak: isHard,
                     hasTrailingSpace: visEnd < segEnd && !isHard
-                        && FontWidthTable.isBreakableWhitespace(units[visEnd])))
+                        && FontWidthTable.isBreakableWhitespace(units[visEnd]),
+                    nextLineIsRTL: isHard && currentBiDiIsRTL))
         }
         var prev = 0
         for opp in primaryOpps where opp > prev {
@@ -666,8 +720,10 @@ public final class PreparedText: Sendable {
 
     private static func paragraphBytes(_ p: Paragraph) -> Int {
         switch p.content {
-        case .segments(let segments): segments.count * MemoryLayout<PreparedSegment>.stride + 96
-        case .coreTextHardLines(let lines): lines.count * MemoryLayout<CoreTextHardLine>.stride + 96
+        case .segments(let segments):
+            segments.capacity * MemoryLayout<PreparedSegment>.stride + 128
+        case .coreTextHardLines(let lines):
+            lines.capacity * MemoryLayout<CoreTextHardLine>.stride + 128
         }
     }
 }

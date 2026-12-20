@@ -557,10 +557,11 @@ struct DisplayControllerTests {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
         let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
         var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
-        for i in 0..<20 {
+        items.append(GatedItem(id: "spacer", height: 1150))
+        for i in 0..<10 {
             items.append(
                 LazyPlaceholderItem(
-                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 400))
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 30))
         }
         func placeholders() -> Int { controller.items.count { $0 is LazyPlaceholderItem } }
         controller.setItems(items)
@@ -572,10 +573,9 @@ struct DisplayControllerTests {
         while !host.isContentVisible, ContinuousClock.now < showDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        // Long enough for backfill to expand all of them, as the test above shows it does.
         try await Task.sleep(for: .milliseconds(300))
         #expect(host.isContentVisible)
-        #expect(placeholders() >= 15)
+        #expect(placeholders() == 10)
 
         host.inLiveResize = false
         controller.liveResizeDidEnd()
@@ -609,11 +609,13 @@ struct DisplayControllerTests {
         }
         #expect(host.isContentVisible)
 
-        let placeholders: [any DisplayItem] = (0..<20).map { i in
-            LazyPlaceholderItem(
-                id: "p\(i)", groupID: "g\(i)", sourceText: "src",
-                expandedParts: [String(repeating: "word ", count: 30)], estimated: 400)
-        }
+        let placeholders: [any DisplayItem] =
+            [GatedItem(id: "spacer", height: 1150)]
+            + (0..<10).map { i in
+                LazyPlaceholderItem(
+                    id: "p\(i)", groupID: "g\(i)", sourceText: "src",
+                    expandedParts: [String(repeating: "word ", count: 10)], estimated: 30)
+            }
         controller.replaceItems(controller.items.count..<controller.items.count, with: placeholders)
 
         // Programmatic width change (not OS live resize) marks isResizing and yields backfill.
@@ -633,7 +635,7 @@ struct DisplayControllerTests {
             #expect(controller.backfillGeneration == genAfterFirstStep)
         }
         try await Task.sleep(for: .milliseconds(150))
-        #expect(controller.items.count { $0 is LazyPlaceholderItem } >= 15)
+        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 10)
 
         // Quiet display frames end resize mode, stop frame updates, and rebuild backfill once.
         let placementsBefore = host.placementRequests
@@ -731,11 +733,11 @@ struct DisplayControllerTests {
         }
     }
 
-    private func placeholders(_ count: Int) -> [any DisplayItem] {
+    private func placeholders(_ count: Int, estimated: CGFloat = 30) -> [any DisplayItem] {
         (0..<count).map { i in
             LazyPlaceholderItem(
                 id: "p\(i)", groupID: "g\(i)", sourceText: "src",
-                expandedParts: [String(repeating: "word ", count: 30)], estimated: 400)
+                expandedParts: [String(repeating: "word ", count: 10)], estimated: estimated)
         }
     }
 
@@ -744,11 +746,11 @@ struct DisplayControllerTests {
     @Test func offscreenWorkFinishingDuringAPauseIsKept() async throws {
         let (controller, host) = try await frameTickingController(rows: 5)
         let gate = Gate()
-        // The spacer puts "slow" below the urgent work window, so only backfill prepares it.
+        // The spacer puts "slow" past the urgent work window (1200 pt) but inside keptBand (1600 pt).
         controller.replaceItems(
             5..<5,
             with: [
-                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "spacer", height: 1200),
                 GatedItem(id: "slow", height: 50, gate: gate),
             ])
         try await runFrames(controller, host) { gate.runs == 1 }
@@ -778,9 +780,9 @@ struct DisplayControllerTests {
                 focus: TextPosition(itemID: "r1", offset: 2))
         )
         controller.replaceItems(
-            5..<5, with: [GatedItem(id: "spacer", height: 4000)] + placeholders(10))
+            5..<5, with: [GatedItem(id: "spacer", height: 1200)] + placeholders(8))
         try await runFrames(controller, host) { !host.needsFrameUpdates }
-        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 10)
+        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 8)
 
         host.isLiveScrolling = true
         controller.setSelection(nil)
@@ -797,7 +799,7 @@ struct DisplayControllerTests {
         controller.replaceItems(
             5..<5,
             with: [
-                GatedItem(id: "spacer", height: 4000), GatedItem(id: "far", height: 50, gate: far),
+                GatedItem(id: "spacer", height: 1200), GatedItem(id: "far", height: 50, gate: far),
             ])
         try await runFrames(controller, host) { far.runs == 1 && !host.needsFrameUpdates }
         #expect(far.runs == 1)
@@ -816,7 +818,7 @@ struct DisplayControllerTests {
         controller.replaceItems(
             5..<5,
             with: [
-                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "spacer", height: 1200),
                 GatedItem(id: "slow", height: 50, gate: gate),
                 GatedItem(id: "next", height: 50),
             ])
@@ -836,17 +838,17 @@ struct DisplayControllerTests {
     }
 
     @Test(arguments: [true, false])
-    func itemsAddedDuringTheLastWaveAreMeasured(ticks: Bool) async throws {
+    func itemsAddedDuringBackfillAreMeasured(ticks: Bool) async throws {
         let (controller, host) = try await frameTickingController(rows: 5, ticks: ticks)
         let gate = Gate()
         controller.replaceItems(
             5..<5,
             with: [
-                GatedItem(id: "spacer", height: 4000),
+                GatedItem(id: "spacer", height: 1200),
                 GatedItem(id: "slow", height: 50, gate: gate),
             ])
         try await runFrames(controller, host) { gate.runs == 1 }
-        #expect(controller.backfill == .running(hasMore: false))
+        #expect(controller.backfill == .running)
 
         controller.replaceItems(7..<7, with: [GatedItem(id: "late", height: 50)])
         gate.open()
@@ -863,9 +865,10 @@ struct DisplayControllerTests {
     func anOffscreenItemThatChangesIsPreparedAgain(entryPoint: String) async throws {
         let (controller, host) = try await frameTickingController(rows: 5)
         controller.replaceItems(
-            5..<5, with: [GatedItem(id: "spacer", height: 4000), GatedItem(id: "far", height: 50)])
+            5..<5, with: [GatedItem(id: "spacer", height: 1200), GatedItem(id: "far", height: 50)])
         try await runFrames(controller, host) {
-            controller.measuredItemSizes["far"] != nil && !host.needsFrameUpdates
+            controller.measuredItemSizes["far"] != nil && controller.backfill == .idle
+                && !host.needsFrameUpdates
         }
         #expect(controller.backfill == .idle)
 
@@ -943,23 +946,51 @@ struct DisplayControllerTests {
         if entryPoint == "replace" { #expect(controller.layout.size(at: 0) != size) }
     }
 
-    /// Backfill expands multi-part offscreen placeholders across multiple waves without stalling.
-    @Test func batchedBackfillExpandsBeyondSingleWave() async throws {
+    /// Backfill expands placeholders inside `keptBand` (including items pulled in as placeholders
+    /// shrink), skips far-offscreen placeholders while idle, and expands them when scrolled near.
+    @Test func boundedBackfillExpandsKeptBandAndSkipsFarOffscreenUntilScrolled() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
             appearance: .testAppearance)
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
-        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
         var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
-        for i in 0..<(DisplayController.backfillBatchSize + 16) {
+        // 8 shrinking placeholders inside/entering keptBand (estimated 250 -> ~20 pt expanded).
+        for i in 0..<8 {
             items.append(
                 LazyPlaceholderItem(
-                    id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: [long, long], estimated: 400))
+                    id: "near\(i)", groupID: "gnear\(i)", sourceText: "near \(i)",
+                    expandedParts: ["Short \(i)"], estimated: 250))
         }
+        // Far spacer + placeholder well past keptBand (4 * 400 = 1600 pt).
+        items.append(GatedItem(id: "farSpacer", height: 6000))
+        items.append(
+            LazyPlaceholderItem(
+                id: "far0", groupID: "gfar0", sourceText: "far 0",
+                expandedParts: ["Far expanded"], estimated: 200))
+
         controller.setItems(items)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < deadline {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if host.isContentVisible, controller.backfill == .idle,
+                !controller.items.contains(where: { $0.id.hasPrefix("near") && $0 is LazyPlaceholderItem })
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // All near placeholders expanded (even those pulled into keptBand as earlier ones shrank).
+        #expect(!controller.items.contains { $0.id.hasPrefix("near") && $0 is LazyPlaceholderItem })
+        // Far placeholder remained unexpanded while sitting idle at the top.
+        #expect(controller.items.contains { $0.id == "far0" && $0 is LazyPlaceholderItem })
+        #expect(controller.backfill == .idle)
+
+        // Scrolling near the far placeholder expands it cleanly.
+        host.simulateReaderScroll(to: 5200, controller: controller)
+        let scrollDeadline = ContinuousClock.now + .seconds(5)
+        while controller.items.contains(where: { $0.id == "far0" && $0 is LazyPlaceholderItem }),
+            ContinuousClock.now < scrollDeadline
+        {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
@@ -979,21 +1010,23 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(5))
         }
 
-        // Hold backfill paused while appending more than one wave of placeholders, then let one
-        // wave complete off-main while deferred results accumulate across multiple drain batches.
-        let total = DisplayController.backfillBatchSize + 8
+        // Hold backfill paused while appending more than `maxExpandedItemsPerFrame` placeholders
+        // inside keptBand (1200 pt), then verify draining across frame ticks converges cleanly.
+        let total = DisplayController.maxExpandedItemsPerFrame + 16
         let placeholders: [any DisplayItem] = (0..<total).map { i in
             LazyPlaceholderItem(
-                id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: ["Row \(i)"], estimated: 400)
+                id: "p\(i)", groupID: "g\(i)", sourceText: "src \(i)", expandedParts: ["Row \(i)"], estimated: 20)
         }
         host.inLiveResize = true
         controller.replaceItems(3..<3, with: placeholders)
         host.inLiveResize = false
         controller.liveResizeDidEnd()
 
-        let genAfterFirstWave = controller.backfillGeneration
+        let genAfterFirstBatch = controller.backfillGeneration
         let waveDeadline = ContinuousClock.now + .seconds(10)
-        while controller.items.contains(where: { $0 is LazyPlaceholderItem }), ContinuousClock.now < waveDeadline {
+        while controller.items.contains(where: { $0 is LazyPlaceholderItem }) || controller.backfill != .idle,
+            ContinuousClock.now < waveDeadline
+        {
             if controller.hasPendingInboxDrain {
                 controller.frameDidTick()
             }
@@ -1003,8 +1036,8 @@ struct DisplayControllerTests {
         #expect(controller.expandableCount == 0)
         #expect(!controller.hasPendingInboxDrain)
         #expect(!host.needsFrameUpdates)
-        // Only one refill wave should have been needed after the first 64-item wave (no feedback loop).
-        #expect(controller.backfillGeneration <= genAfterFirstWave + 2)
+        #expect(controller.backfill == .idle)
+        #expect(controller.backfillGeneration <= genAfterFirstBatch + 2)
     }
 
     @Test func preparedCacheEvictsFarthestFirstAndProtectsEndpoints() {
@@ -1294,30 +1327,31 @@ struct DisplayControllerTests {
         #expect(controller.selectedText() == ref.selectedText())
     }
 
-    @Test func multiWaveNonExpandableBackfillAndScrollableOffsetPruning() async throws {
+    @Test func boundedBackfillWarmsKeptBandOnlyAndPrunesScrollableOffsets() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
             appearance: .testAppearance)
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         host.deliversFrameTicks = true
-        let count = DisplayController.backfillBatchSize * 2 + 17
+        let count = 300
         let items: [any DisplayItem] = (0..<count).map {
-            TestTextItem(id: "n\($0)", text: "Row \($0) multi-wave content")
+            TestTextItem(id: "n\($0)", text: "Row \($0) bounded backfill content")
         }
         controller.setItems(items)
         controller.attach(host)
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
-            if controller.hasPendingInboxDrain { controller.frameDidTick() }
-            if host.isContentVisible, case .idle = controller.backfill,
-                controller.queue.isBackfillIdle, !controller.hasPendingInboxDrain
-            {
+            if host.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
+            if host.isContentVisible, case .idle = controller.backfill, !controller.hasPendingInboxDrain {
                 break
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(controller.measuredItemSizes.count == count)
+        // Items inside keptBand (0...1200 pt) are measured; far tail items are left at estimate.
+        #expect(controller.measuredItemSizes["n0"] != nil)
+        #expect(controller.measuredItemSizes["n299"] == nil)
+        #expect(controller.measuredItemSizes.count < count)
 
         // Scrollable region offsets are pruned for removed IDs and kept for surviving IDs.
         controller.scrollableRegionOffsets["n0"] = 42
@@ -1410,10 +1444,17 @@ struct DisplayControllerTests {
         let settleDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < settleDeadline {
             if hostB.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
-            if controller.measuredItemSizes.count == items.count { break }
+            if controller.backfill == .idle, !controller.hasPendingInboxDrain,
+                controller.measuredItemSizes["r79"] != nil
+            {
+                break
+            }
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(controller.measuredItemSizes.count == items.count)
+        // Reattaching restarts backfill for hostB's restored keptBand around the end of the list.
+        #expect(controller.measuredItemSizes["r79"] != nil)
+        #expect(controller.measuredItemSizes["r50"] != nil)
+        #expect(controller.backfill == .idle)
     }
 
     @Test func narrowViewportWithZeroItemWidthDoesNotStartRevealTimeout() {
@@ -1429,5 +1470,49 @@ struct DisplayControllerTests {
         #expect(controller.itemWidth == 0)
         #expect(controller.isAwaitingInitialAlignment)
         #expect(controller.revealClockStart == nil)
+    }
+
+    @Test func boundedBackfillConvergesAcrossMutationsAndScroll() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
+            appearance: .testAppearance)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 300)))
+        host.deliversFrameTicks = true
+        let initialCount = 250
+        let items: [any DisplayItem] = (0..<initialCount).map {
+            TestTextItem(id: "m\($0)", text: "Row \($0) bounded backfill test item")
+        }
+        controller.setItems(items)
+        controller.attach(host)
+        try await runFrames(controller, host) {
+            host.isContentVisible && controller.backfill == .idle && !controller.hasPendingInboxDrain
+        }
+        #expect(controller.measuredItemSizes["m0"] != nil)
+        #expect(controller.measuredItemSizes["m249"] == nil)
+
+        // Mutating an item inside keptBand and inserting one inside keptBand re-warms them.
+        controller.updateItems([
+            (10, TestTextItem(id: "m10", text: "Updated item 10 with longer text")),
+            (initialCount - 1, TestTextItem(id: "m\(initialCount - 1)", text: "Updated tail")),
+        ])
+        controller.replaceItems(
+            20..<20, with: [TestTextItem(id: "inserted-20", text: "Inserted mid-list")])
+        try await runFrames(controller, host) {
+            controller.measuredItemSizes["m10"] != nil
+                && controller.measuredItemSizes["inserted-20"] != nil
+                && controller.backfill == .idle
+        }
+        #expect(controller.measuredItemSizes["m10"] != nil)
+        #expect(controller.measuredItemSizes["inserted-20"] != nil)
+        #expect(controller.measuredItemSizes["m249"] == nil)
+
+        // Scrolling to the bottom warms the tail region.
+        let bottom = max(0, controller.layout.totalHeight - 300)
+        host.simulateReaderScroll(to: bottom, controller: controller)
+        try await runFrames(controller, host) {
+            controller.measuredItemSizes["m249"] != nil && controller.backfill == .idle
+        }
+        #expect(controller.measuredItemSizes["m249"] != nil)
     }
 }

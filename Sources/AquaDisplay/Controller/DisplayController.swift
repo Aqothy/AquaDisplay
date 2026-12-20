@@ -39,6 +39,7 @@ public final class DisplayController {
         struct State {
             var items: [Item] = []
             var isDrainScheduled = false
+            var finishedBackfillGeneration: Int?
         }
         let state = Mutex<State>(State())
     }
@@ -120,7 +121,7 @@ public final class DisplayController {
 
     enum BackfillState: Equatable {
         case idle
-        case running(hasMore: Bool)
+        case running
         case needsRebuild
     }
 
@@ -129,11 +130,8 @@ public final class DisplayController {
     /// active frame, tick 1 passes the intervening 8.3 ms frame, tick 2 confirms no 60 Hz update
     /// arrived on the following frame).
     static let quietFramesToResume = 3
-    /// Maximum backfill jobs submitted to ``LayoutQueue`` per wave, so queued jobs don't pin
-    /// prepared entries for an old width across thousands of items.
-    static let backfillBatchSize = 64
     /// Backfill results coalesced in ``LayoutInbox`` before waking the main actor, unless urgent
-    /// work arrives or backfill finishes/pauses a wave.
+    /// work arrives or backfill finishes/pauses a batch.
     nonisolated static let backfillDrainBatchSize = 32
     @ObservationIgnored var activity: Activity = .idle
     @ObservationIgnored var liveResizeChangedWidth = false
@@ -141,9 +139,13 @@ public final class DisplayController {
     @ObservationIgnored var hasPendingInboxDrain = false
     @ObservationIgnored var deferredBackfillResults: [LayoutQueue.Result] = []
     @ObservationIgnored lazy var queue = LayoutQueue(concurrency: configuration.concurrency) {
-        [weak self, inbox = layoutInbox] result, isBackfill, backfillStopped in
+        [weak self, inbox = layoutInbox] result, isBackfill, backfillStopped, finishedGeneration in
         let shouldSchedule = inbox.state.withLock { s -> Bool in
             s.items.append((result, isBackfill))
+            if let finishedGeneration {
+                s.finishedBackfillGeneration = max(
+                    s.finishedBackfillGeneration ?? 0, finishedGeneration)
+            }
             guard !s.isDrainScheduled else { return false }
             guard !isBackfill || backfillStopped || s.items.count >= Self.backfillDrainBatchSize
             else { return false }
@@ -229,7 +231,7 @@ public final class DisplayController {
                 }
             }
             releaseOffMain(consume stale)
-            measuredItemSizes = reusedSizes
+            clearMeasuredItemSizes(replacingWith: reusedSizes)
             changeGeometry {
                 let current = items
                 let sizes = current.map { item in
@@ -371,6 +373,7 @@ public final class DisplayController {
             let dropped = s.items.map(\.result)
             s.items.removeAll()
             s.isDrainScheduled = false
+            s.finishedBackfillGeneration = nil
             return dropped
         }
         releaseOffMain(consume stale)
@@ -538,7 +541,7 @@ public final class DisplayController {
                 if ids.isEmpty {
                     let cleared = preparedCache.takeAll()
                     releaseOffMain(consume cleared)
-                    measuredItemSizes.removeAll()
+                    clearMeasuredItemSizes()
                 } else {
                     let newIDs = Set(ids)
                     dropped = preparedCache.removeAll(notIn: newIDs)
@@ -566,8 +569,9 @@ public final class DisplayController {
                 items = newItems
                 expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
                 itemVersions = versions
+                let hasCustomGroups = newItems.contains { $0.groupID != $0.id }
                 itemIndex.replaceAll(
-                    ids: ids, groups: newItems.map(\.groupID),
+                    ids: ids, groups: hasCustomGroups ? newItems.map(\.groupID) : nil,
                     spans: newItems.map { Self.selectableSpan(for: $0, context: ctx) })
                 layout.replaceSizes(in: 0..<layout.count, with: sizes)
             }
@@ -659,7 +663,7 @@ public final class DisplayController {
     ) {
         updating {
             splice(range, with: replacement, sizes: sizes, prepared: prepared)
-            if replacement.contains(where: { prepared[$0.id] == nil }) { markBackfillNeeded() }
+            if replacement.contains(where: { prepared[$0.id] == nil }) { backfill = .needsRebuild }
             noteActivity()
             requestWork()
         }
@@ -827,8 +831,8 @@ public final class DisplayController {
             releaseOffMain(consume discardedEntries, consume discardedItems)
             if !prepared.isEmpty { trimPreparedItems() }
             if needsPreparation {
-                markBackfillNeeded()
-                requestWork()
+                backfill = .needsRebuild
+                if !skipPlacement { requestWork() }
             }
             noteActivity()
         }
@@ -863,13 +867,10 @@ public final class DisplayController {
         return lastContentVersion
     }
 
-    /// A wave walks outward from the viewport once, so items changed after it passed need another.
-    private func markBackfillNeeded() {
-        switch backfill {
-        case .idle: backfill = .needsRebuild
-        case .running(hasMore: false): backfill = .running(hasMore: true)
-        case .running(hasMore: true), .needsRebuild: break
-        }
+    func clearMeasuredItemSizes(replacingWith replacement: [String: CGSize] = [:]) {
+        let old = measuredItemSizes
+        measuredItemSizes = replacement
+        if old.count > 256 { releaseOffMain(consume old) }
     }
 
     func isItemSelectable(_ item: any DisplayItem) -> Bool {

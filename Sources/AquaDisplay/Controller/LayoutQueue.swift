@@ -59,40 +59,28 @@ actor LayoutQueue {
     private var backfillStack: [Job] = []
     // Mutated synchronously on MainActor so rapid pause/resume toggles cannot reorder across actor hops.
     private let backfillPausedBox = Mutex<Bool>(false)
-    private let backfillIdleBox = Mutex<(idle: Bool, pendingGeneration: Int)>((true, 0))
     private var latestUrgentGeneration = 0
     private var latestBackfillGeneration = 0
     private var running: [String: WorkKey] = [:]
     private var runningBackfillCount = 0
     private let concurrency: Int
-    private let deliver: @Sendable (Result, Bool, Bool) -> Void
+    private let deliver: @Sendable (Result, Bool, Bool, Int?) -> Void
 
-    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool, Bool) -> Void) {
+    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool, Bool, Int?) -> Void) {
         self.concurrency = max(1, concurrency)
         self.deliver = deliver
     }
 
     init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
-        self.init(concurrency: concurrency) { result, isBackfill, _ in deliver(result, isBackfill) }
+        self.init(concurrency: concurrency) { result, isBackfill, _, _ in deliver(result, isBackfill) }
     }
 
     nonisolated func setBackfillPaused(_ paused: Bool) {
         backfillPausedBox.withLock { $0 = paused }
     }
 
-    nonisolated func markBackfillPending(generation: Int) {
-        backfillIdleBox.withLock { state in
-            if generation > state.pendingGeneration { state.pendingGeneration = generation }
-            state.idle = false
-        }
-    }
-
     nonisolated var isBackfillPaused: Bool {
         backfillPausedBox.withLock { $0 }
-    }
-
-    nonisolated var isBackfillIdle: Bool {
-        backfillIdleBox.withLock { $0.idle }
     }
 
     private static func workKey(for work: Work) -> WorkKey {
@@ -130,12 +118,10 @@ actor LayoutQueue {
         backfillStack = jobs
         backfillStack.sort { $0.priority > $1.priority }
         pump()
-        updateBackfillIdle()
     }
 
     func resumeBackfillIfNeeded() {
         pump()
-        updateBackfillIdle()
     }
 
     /// Drops queued work as empty submissions at these generations would, so like them it yields
@@ -143,14 +129,6 @@ actor LayoutQueue {
     func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
         submit(urgent: [], generation: urgentGeneration)
         setBackfill([], generation: backfillGeneration)
-    }
-
-    private func updateBackfillIdle() {
-        let queueEmpty = backfillStack.isEmpty && runningBackfillCount == 0
-        let latest = latestBackfillGeneration
-        backfillIdleBox.withLock { state in
-            state.idle = queueEmpty && latest >= state.pendingGeneration
-        }
     }
 
     private func pump() {
@@ -182,12 +160,18 @@ actor LayoutQueue {
     /// Backfill finishing after a pause began is delivered too: the controller holds it until work
     /// resumes, so it isn't redone.
     private func finish(_ id: String, isBackfill: Bool, _ result: Result) {
-        running[id] = nil
-        if isBackfill { runningBackfillCount = max(0, runningBackfillCount - 1) }
+        let completedKey = running.removeValue(forKey: id)
+        if isBackfill {
+            runningBackfillCount = max(0, runningBackfillCount - 1)
+        } else if let completedKey {
+            backfillStack.removeAll { $0.id == id && Self.workKey(for: $0.work) == completedKey }
+        }
         pump()
-        // Before delivering: draining the last result of a wave reads it to start the next one.
-        updateBackfillIdle()
-        deliver(result, isBackfill, runningBackfillCount == 0)
+        let backfillStopped = runningBackfillCount == 0
+        let finishedGeneration =
+            backfillStopped && backfillStack.isEmpty && latestBackfillGeneration > 0
+            ? latestBackfillGeneration : nil
+        deliver(result, isBackfill, backfillStopped, finishedGeneration)
     }
 
     private nonisolated static func perform(_ work: Work) -> Result {

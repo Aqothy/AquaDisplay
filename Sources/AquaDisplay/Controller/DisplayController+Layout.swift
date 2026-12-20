@@ -48,7 +48,7 @@ extension DisplayController {
             return
         }
         if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
-        // A recorded size stops backfill from measuring the item, so it must be in the layout too.
+        // Keep recorded sizes and layout in sync with a current prepared entry.
         if isCurrent, let index {
             measuredItemSizes[entry.itemID] = entry.size
             if layout.size(at: index) != entry.size {
@@ -80,6 +80,12 @@ extension DisplayController {
         (top - Self.keptScreensAbove * screen)...(top + Self.keptScreensBelow * screen)
     }
 
+    private func keptRect(from top: CGFloat, screen: CGFloat, width: CGFloat) -> CGRect {
+        let band = keptBand(from: top, screen: screen)
+        let minY = max(0, band.lowerBound)
+        return CGRect(x: 0, y: minY, width: max(1, width), height: max(1, band.upperBound - minY))
+    }
+
     func isNearViewport(itemAt index: Int) -> Bool {
         let band = keptBand(from: viewportTop, screen: screenHeight)
         let frame = layout.frame(forItemAt: index)
@@ -100,9 +106,7 @@ extension DisplayController {
     func dropFarPreparedItems(from top: CGFloat, screen: CGFloat) {
         guard !preparedCache.isEmpty else { return }
         var keptIDs = [selection?.anchor.itemID, selection?.focus.itemID].compactMap { $0 }
-        let band = keptBand(from: top, screen: screen)
-        let minY = max(0, band.lowerBound)
-        let keepRect = CGRect(x: 0, y: minY, width: queryWidth, height: max(1, band.upperBound - minY))
+        let keepRect = keptRect(from: top, screen: screen, width: queryWidth)
         for index in layout.indices(overlapping: keepRect) {
             keptIDs.append(items[index].id)
         }
@@ -150,8 +154,7 @@ extension DisplayController {
             let batch = zip(expandables, expandedItems).map { item, built -> ExpandedBatchItem in
                 onExpanded?(item.source, built)
                 return ExpandedBatchItem(
-                    source: item.source, sourceVersion: item.version, items: built, prepared: nil,
-                    isBackfill: false)
+                    source: item.source, sourceVersion: item.version, items: built, prepared: nil)
             }
             applyExpandedItems(batch, shouldSchedule: false)
         }
@@ -212,10 +215,11 @@ extension DisplayController {
         let visualChanged = appearance !== newAppearance
         appearance = newAppearance
         if versionChanged {
-            measuredItemSizes.removeAll()
+            clearMeasuredItemSizes()
             if configuration.laysOutItems {
                 scheduleWork()
-                scheduleBackfill()
+                backfill = .needsRebuild
+                syncBackfillPause()
             }
             requestPlacement()
         } else if visualChanged {
@@ -244,10 +248,12 @@ extension DisplayController {
     func viewportDidMove() {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
-        noteActivity()
         let moved = abs(viewportTop - lastScheduledTop)
+        let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
+        if shouldReschedule { backfill = .needsRebuild }
+        noteActivity()
         if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
-        if moved > Self.rescheduleDistanceScreens * viewport.visibleHeight { scheduleWork() }
+        if shouldReschedule { scheduleWork() }
     }
 
     func setViewportWidth(_ newViewportWidth: CGFloat) {
@@ -258,7 +264,7 @@ extension DisplayController {
         viewportWidth = clamped
         layout.setViewportWidth(clamped)
         guard itemWidth > 0 else {
-            if !measuredItemSizes.isEmpty { measuredItemSizes.removeAll() }
+            if !measuredItemSizes.isEmpty { clearMeasuredItemSizes() }
             return
         }
         if wasInitial {
@@ -273,7 +279,7 @@ extension DisplayController {
             requestPlacement()
             return
         }
-        measuredItemSizes.removeAll()
+        clearMeasuredItemSizes()
         if isLiveResizing { liveResizeChangedWidth = true }
         noteActivity(widthChanged: true)
         if configuration.laysOutItems, !isAwaitingInitialAlignment,
@@ -385,9 +391,6 @@ extension DisplayController {
         switch backfill {
         case .needsRebuild:
             scheduleBackfill()
-        case .running(hasMore: true)
-        where queue.isBackfillIdle && !hasPendingInboxDrain && deferredBackfillResults.isEmpty:
-            scheduleBackfill()
         case .running:
             Task { await queue.resumeBackfillIfNeeded() }
         case .idle:
@@ -439,73 +442,14 @@ extension DisplayController {
             return
         }
         let (screen, top) = (max(1, viewport.visibleHeight), viewportTop)
-        let constraint = layout.constraint(forViewportWidth: viewportWidth)
-        let themeVersion = appearance.themeVersion
-        let ctx = context
-        let hasExpandables = expandableCount > 0
-        let count = items.count
-        let center = layout.anchorIndex(atViewportTop: top, height: screen) ?? 0
-        let limit = Self.backfillBatchSize
-        // Replaces the queued jobs even when there are none, so jobs for an old width or theme stop.
-        // Walks outward from the viewport, stopping at `backfillBatchSize` jobs. Each wave restarts
-        // at the viewport, so a late one walks past finished items: O(n), about 1.5 ms at 10,000
-        // items, and only while the view is still.
-        var jobs: [LayoutQueue.Job] = []
-        jobs.reserveCapacity(min(count, limit))
-        var hitLimit = false
-        func consider(_ i: Int) -> Bool {
-            let item = items[i]
-            if hasExpandables, let exp = item as? any ExpandableDisplayItem {
-                jobs.append(
-                    LayoutQueue.Job(
-                        id: "expand|\(exp.id)",
-                        work: .expandAndPrepare(
-                            source: exp, sourceVersion: itemVersions[i], constraint: constraint,
-                            context: ctx),
-                        priority: viewportDistance(ofItemAt: i, top: top, screen: screen)))
-                return jobs.count >= limit
-            }
-            let id = item.id
-            guard measuredItemSizes[id] == nil else { return false }
-            let version = itemVersions[i]
-            let key = LayoutKey(
-                contentVersion: version, constraint: constraint, themeVersion: themeVersion)
-            let existing = preparedCache[id]
-            guard existing?.key != key else { return false }
-            jobs.append(
-                LayoutQueue.Job(
-                    id: "prepare|\(id)",
-                    work: .prepare(
-                        LayoutQueue.PrepareRequest(
-                            item: item, key: key, context: ctx,
-                            previous: previousPrepared(from: existing, for: key))),
-                    priority: viewportDistance(ofItemAt: i, top: top, screen: screen)))
-            return jobs.count >= limit
+        let rect = keptRect(from: top, screen: screen, width: viewport.size.width)
+        let jobs = layout.indices(overlapping: rect).compactMap {
+            job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
-        if count > 0 {
-            if consider(center) {
-                hitLimit = true
-            } else {
-                let maxDistance = max(center, count - 1 - center)
-                for distance in 1...max(1, maxDistance) {
-                    let below = center + distance
-                    if below < count, consider(below) {
-                        hitLimit = true
-                        break
-                    }
-                    let above = center - distance
-                    if above >= 0, consider(above) {
-                        hitLimit = true
-                        break
-                    }
-                }
-            }
-        }
-        backfill = jobs.isEmpty ? .idle : .running(hasMore: hitLimit)
+        backfill = jobs.isEmpty ? .idle : .running
         setBackfillPaused(shouldPauseBackfill)
         backfillGeneration &+= 1
         let gen = backfillGeneration
-        if !jobs.isEmpty { queue.markBackfillPending(generation: gen) }
         Task { await queue.setBackfill(jobs, generation: gen) }
     }
 
@@ -537,9 +481,13 @@ extension DisplayController {
 
     // Skips `updating(_:)` when all results are held back so paused frames don't trigger placement.
     func drainInbox() {
-        let (results, hasMore) = takeResults()
+        let (results, hasMore, finishedBackfillGeneration) = takeResults()
         guard !results.isEmpty else { return }
-        updating { apply(results, hasMore: hasMore) }
+        updating {
+            apply(
+                results, hasMore: hasMore,
+                finishedBackfillGeneration: finishedBackfillGeneration)
+        }
     }
 
     private struct ExpandedBatchItem {
@@ -547,10 +495,11 @@ extension DisplayController {
         let sourceVersion: Int
         let items: [any DisplayItem]
         let prepared: [any DisplayPreparedItem]?
-        let isBackfill: Bool
     }
 
-    private func takeResults() -> (results: [LayoutInbox.Item], hasMore: Bool) {
+    private func takeResults() -> (
+        results: [LayoutInbox.Item], hasMore: Bool, finishedBackfillGeneration: Int?
+    ) {
         let hadPendingDrain = hasPendingInboxDrain
         hasPendingInboxDrain = false
         let maxExpandedItems = isAwaitingInitialAlignment ? Int.max : Self.maxExpandedItemsPerFrame
@@ -559,8 +508,8 @@ extension DisplayController {
         if !deferBackfill { deferredBackfillResults = [] }
         var newlyDeferred: [LayoutQueue.Result] = []
 
-        let (results, hasMore) = layoutInbox.state.withLock {
-            s -> ([LayoutInbox.Item], Bool) in
+        let (results, hasMore, finishedGen) = layoutInbox.state.withLock {
+            s -> ([LayoutInbox.Item], Bool, Int?) in
             s.items.insert(contentsOf: resumed, at: 0)
             if deferBackfill {
                 newlyDeferred = s.items.filter(\.isBackfill).map(\.result)
@@ -579,7 +528,13 @@ extension DisplayController {
             let batch = Array(s.items[..<split])
             s.items.removeFirst(split)
             s.isDrainScheduled = !s.items.isEmpty
-            return (batch, s.isDrainScheduled)
+            let finished: Int? =
+                if !deferBackfill && !s.isDrainScheduled {
+                    s.finishedBackfillGeneration.take()
+                } else {
+                    nil
+                }
+            return (batch, s.isDrainScheduled, finished)
         }
         deferredBackfillResults.append(contentsOf: newlyDeferred)
         // For a gesture the host didn't report, pausing stops jobs whose results would wait too,
@@ -593,17 +548,20 @@ extension DisplayController {
             }
         }
         if hasPendingInboxDrain != hadPendingDrain { updateFrameUpdates() }
-        return (results, hasMore)
+        return (results, hasMore, finishedGen)
     }
 
-    private func apply(_ results: [LayoutInbox.Item], hasMore: Bool) {
+    private func apply(
+        _ results: [LayoutInbox.Item], hasMore: Bool, finishedBackfillGeneration: Int?
+    ) {
         var newlyExpanded: [ExpandedBatchItem] = []
         var sizeUpdates: [(index: Int, size: CGSize)] = []
         sizeUpdates.reserveCapacity(results.count)
         var heightDeltaSum: CGFloat = 0
+        var netHeightDelta: CGFloat = 0
         var discarded: [any DisplayPreparedItem] = []
         let expectedConstraint = layout.constraint(forViewportWidth: viewportWidth)
-        for (result, isBackfill) in results {
+        for (result, _) in results {
             switch result {
             case .expanded(let expansion):
                 guard currentIndex(of: expansion.source, version: expansion.sourceVersion) != nil else {
@@ -618,8 +576,7 @@ extension DisplayController {
                 newlyExpanded.append(
                     .init(
                         source: expansion.source, sourceVersion: expansion.sourceVersion,
-                        items: expansion.items, prepared: fits ? expansion.prepared : nil,
-                        isBackfill: isBackfill))
+                        items: expansion.items, prepared: fits ? expansion.prepared : nil))
             case .prepared(let entry):
                 guard let i = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: i)
                 else {
@@ -628,12 +585,10 @@ extension DisplayController {
                 }
                 if entry.size.height.isFinite { sizeUpdates.append((i, entry.size)) }
                 measuredItemSizes[entry.itemID] = entry.size
-                heightDeltaSum += abs(entry.size.height - layout.size(at: i).height)
-                if isBackfill && preparedCache.isAtBudget && !isNearViewport(itemAt: i) {
-                    discarded.append(entry.content)
-                } else if let old = preparedCache.insert(entry) {
-                    discarded.append(old.content)
-                }
+                let delta = entry.size.height - layout.size(at: i).height
+                heightDeltaSum += abs(delta)
+                netHeightDelta += delta
+                if let old = preparedCache.insert(entry) { discarded.append(old.content) }
             }
         }
         setSizes(sizeUpdates)
@@ -648,13 +603,21 @@ extension DisplayController {
         {
             scheduleWork()
         }
-        if !hasMore, deferredBackfillResults.isEmpty, !shouldPauseBackfill, queue.isBackfillIdle {
+        // Shrinking or expanding items can pull additional unprepared items into `keptBand`.
+        if !isAwaitingInitialAlignment, !newlyExpanded.isEmpty || netHeightDelta < 0 {
+            let wasIdle = backfill == .idle
+            backfill = .needsRebuild
+            if wasIdle, !shouldPauseBackfill { scheduleBackfill() }
+        }
+        if !hasMore, deferredBackfillResults.isEmpty, !shouldPauseBackfill,
+            finishedBackfillGeneration == backfillGeneration
+        {
             switch backfill {
-            case .running(hasMore: true):
+            case .needsRebuild:
                 scheduleBackfill()
-            case .running(hasMore: false):
+            case .running:
                 backfill = .idle
-            case .idle, .needsRebuild:
+            case .idle:
                 break
             }
         }
@@ -685,34 +648,25 @@ extension DisplayController {
             }
         }
 
-        var discarded: [any DisplayPreparedItem] = []
         updating {
             for run in runs.reversed() {
                 var replacement: [any DisplayItem] = []
                 var sizes: [String: CGSize] = [:]
                 var prepared: [String: any DisplayPreparedItem] = [:]
-                var projected = preparedCache.bytes
                 for i in run {
                     guard let batch = byIndex[i] else { continue }
                     replacement.append(contentsOf: batch.items)
                     guard let contents = batch.prepared else { continue }
-                    let keep = !batch.isBackfill || isNearViewport(itemAt: i)
                     for (child, content) in zip(batch.items, contents) {
                         sizes[child.id] = content.size
                         measuredItemSizes[child.id] = content.size
-                        if keep || projected < preparedCache.byteBudget {
-                            prepared[child.id] = content
-                            projected += content.retainedBytes
-                        } else {
-                            discarded.append(content)
-                        }
+                        prepared[child.id] = content
                     }
                 }
                 splice(run, with: replacement, sizes: sizes, prepared: prepared)
             }
         }
         if shouldSchedule, !runs.isEmpty { scheduleWork() }
-        releaseOffMain(consume discarded)
     }
 
     func isInitialScreenReady(_ viewport: DisplayViewport) -> Bool {

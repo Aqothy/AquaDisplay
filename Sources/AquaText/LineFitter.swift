@@ -92,11 +92,13 @@ struct LineFitter {
     }
 
     private mutating func emit(
-        _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool
+        _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool,
+        nextBiDiIsRTL: Bool? = nil
     ) {
         if hasSpecialEmit {
             emitSpecial(
-                start, end, visibleWidth: visibleWidth, metrics: metrics, isHardBreak: isHardBreak)
+                start, end, visibleWidth: visibleWidth, metrics: metrics, isHardBreak: isHardBreak,
+                nextBiDiIsRTL: nextBiDiIsRTL)
             return
         }
         let indent = isFirstLine ? firstLineIndent : headIndent
@@ -119,7 +121,16 @@ struct LineFitter {
         maxWidth = max(maxWidth, indent + lineWidth)
         y += lineHeight
         isFirstLine = false
-        if isHardBreak, hasBiDiUnits, end < paragraphLength,
+        if isHardBreak, hasBiDiUnits {
+            advanceBiDiDirection(after: end, nextBiDiIsRTL: nextBiDiIsRTL)
+        }
+    }
+
+    @inline(__always)
+    private mutating func advanceBiDiDirection(after end: Int, nextBiDiIsRTL: Bool?) {
+        if let nextBiDiIsRTL {
+            bidiIsRTL = nextBiDiIsRTL
+        } else if end < paragraphLength,
             TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: base + end - 1))
         {
             bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
@@ -129,7 +140,8 @@ struct LineFitter {
     // Cold path for alignment/truncation kept out-of-line so the common LTR emit path stays tight.
     @inline(never)
     private mutating func emitSpecial(
-        _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool
+        _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool,
+        nextBiDiIsRTL: Bool? = nil
     ) {
         let indent = isFirstLine ? firstLineIndent : headIndent
         let lineAvailW: CGFloat = finiteWidth ? max(1, width - indent) : width
@@ -181,10 +193,8 @@ struct LineFitter {
         maxWidth = max(maxWidth, x + lineWidth)
         y += lineHeight
         isFirstLine = false
-        if lineEndsWithNewline, hasBiDiUnits, end < paragraphLength,
-            TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: base + end - 1))
-        {
-            bidiIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: base + end)
+        if lineEndsWithNewline, hasBiDiUnits {
+            advanceBiDiDirection(after: end, nextBiDiIsRTL: nextBiDiIsRTL)
         }
     }
 
@@ -357,7 +367,7 @@ struct LineFitter {
                     if s0.isHardBreak {
                         emit(
                             lineStart, segEnd, visibleWidth: res.visW, metrics: res.metrics,
-                            isHardBreak: true)
+                            isHardBreak: true, nextBiDiIsRTL: s0.nextLineIsRTL)
                         lineStart = segEnd
                         segIdx += 1
                         continue
@@ -390,7 +400,7 @@ struct LineFitter {
                     lineMetrics.formMax(segMetrics)
                     emit(
                         lineStart, Int(seg.end), visibleWidth: candidateVisW, metrics: lineMetrics,
-                        isHardBreak: true)
+                        isHardBreak: true, nextBiDiIsRTL: seg.nextLineIsRTL)
                     lineStart = Int(seg.end)
                     segIdx = k + 1
                     broke = true

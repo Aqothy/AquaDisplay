@@ -107,7 +107,7 @@ public struct TextLayout: Sendable {
     public var links: [URL] { prepared.links }
     /// Approximate heap memory retained by ``prepared`` plus ``lines``, in bytes.
     public var retainedBytes: Int {
-        prepared.retainedBytes + lines.count * MemoryLayout<TextLine>.stride
+        prepared.retainedBytes + lines.capacity * MemoryLayout<TextLine>.stride
     }
     public static let empty = TextLayout(
         prepared: .empty, availableWidth: 0, size: .zero, lines: [])

@@ -54,7 +54,7 @@ public enum TextColor: Hashable, Sendable {
     /// Fixed sRGB color independent of Light or Dark mode.
     case rgba(red: Float, green: Float, blue: Float, alpha: Float)
     /// Appearance-adaptive sRGB color pair selected by the active palette's dark-mode state.
-    case dynamic(light: TextRGBA, dark: TextRGBA)
+    indirect case dynamic(light: TextRGBA, dark: TextRGBA)
 
     public static let primary: TextColor = .token(.primary)
     public static let secondary: TextColor = .token(.secondary)

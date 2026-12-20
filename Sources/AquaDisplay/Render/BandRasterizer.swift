@@ -146,12 +146,13 @@ private final class BandSurfacePool: @unchecked Sendable {
     private struct State {
         var entries: [Entry] = []  // oldest first
         var totalBytes = 0
-        var traffic: UInt64 = 0
+        var lastTraffic: ContinuousClock.Instant = .now
         var isIdleDrainScheduled = false
         var colorSpacePlists: [ColorSpaceKey: CFPropertyList] = [:]
     }
 
     private static let maxBytes = 64 * 1024 * 1024
+    private static let idleDrainDelay: Duration = .seconds(2)
     private static let bucket = 128
     private let state = Mutex<State>(State())
 
@@ -175,7 +176,7 @@ private final class BandSurfacePool: @unchecked Sendable {
             else { return nil }
             let entry = st.entries.remove(at: index)
             st.totalBytes -= entry.bytes
-            st.traffic &+= 1
+            st.lastTraffic = .now
             return entry.surface
         }
         if let hit { return (hit, true, key) }
@@ -219,7 +220,7 @@ private final class BandSurfacePool: @unchecked Sendable {
                 dropCount += 1
             }
             st.entries.removeFirst(dropCount)
-            st.traffic &+= 1
+            st.lastTraffic = .now
             guard st.totalBytes > 0, !st.isIdleDrainScheduled else { return false }
             st.isIdleDrainScheduled = true
             return true
@@ -230,7 +231,7 @@ private final class BandSurfacePool: @unchecked Sendable {
 
     func drain() {
         let dropped = state.withLock { st -> [Entry] in
-            st.traffic &+= 1
+            st.lastTraffic = .now
             defer {
                 st.entries = []
                 st.totalBytes = 0
@@ -242,23 +243,26 @@ private final class BandSurfacePool: @unchecked Sendable {
 
     private func scheduleIdleDrain() {
         Task.detached(priority: .utility) { [self] in
-            var seen = state.withLock { $0.traffic }
             while true {
-                try? await Task.sleep(for: .seconds(2))
-                let (dropped, done): ([Entry], Bool) = state.withLock { st in
-                    if st.totalBytes == 0 || st.traffic == seen {
+                let (remaining, dropped): (Duration?, [Entry]) = state.withLock { st in
+                    if st.totalBytes == 0 {
+                        st.isIdleDrainScheduled = false
+                        return (nil, [])
+                    }
+                    let elapsed = st.lastTraffic.duration(to: .now)
+                    if elapsed >= Self.idleDrainDelay {
                         defer {
                             st.entries = []
                             st.totalBytes = 0
                             st.isIdleDrainScheduled = false
                         }
-                        return (st.entries, true)
+                        return (nil, st.entries)
                     }
-                    seen = st.traffic
-                    return ([], false)
+                    return (Self.idleDrainDelay - elapsed, [])
                 }
                 withExtendedLifetime(dropped) {}
-                if done { return }
+                guard let remaining else { return }
+                try? await Task.sleep(for: remaining)
             }
         }
     }
