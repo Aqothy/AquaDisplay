@@ -95,10 +95,12 @@
         func releaseOffscreenBands(keeping visible: CGRect) {
             let columns = visibleColumns
             tiles.releaseOffscreen(
-                keeping: CGRect(
-                    x: columns.lowerBound, y: visible.minY,
-                    width: columns.upperBound - columns.lowerBound,
-                    height: visible.height))
+                keeping: visible.isNull
+                    ? .null
+                    : CGRect(
+                        x: columns.lowerBound, y: visible.minY,
+                        width: columns.upperBound - columns.lowerBound,
+                        height: visible.height))
         }
 
         var scrollX: CGFloat { contentOffset.x }

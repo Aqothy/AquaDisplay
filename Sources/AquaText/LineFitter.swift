@@ -481,7 +481,7 @@ struct LineFitter {
             var visEnd = end
             while visEnd > start {
                 let u = unitAt(pStart + visEnd - 1)
-                if u == 0x20 || u == 0x0A { visEnd -= 1 } else { break }
+                if u == 0x20 || u == 0x0A || u == 0x0D { visEnd -= 1 } else { break }
             }
             var rIdx = lo
             var table = FontWidthTable.table(for: runs[rIdx].font)

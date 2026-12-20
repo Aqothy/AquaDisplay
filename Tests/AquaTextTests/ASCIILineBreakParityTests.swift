@@ -7,7 +7,7 @@ import Testing
 @MainActor
 struct ASCIILineBreakParityTests {
     private static let classSamples = Array("\n ()}\"!/.-|$%1a".utf16)
-    private static let alphabet = [UInt16(0x0A)] + Array(UInt16(0x20)...UInt16(0x7E))
+    private static let alphabet = [UInt16(0x0A), UInt16(0x0D)] + Array(UInt16(0x20)...UInt16(0x7E))
 
     private static func expectSystemBreaks(_ units: [UInt16]) {
         let text = String(decoding: units, as: UTF16.self)

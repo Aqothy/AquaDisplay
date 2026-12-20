@@ -7,15 +7,17 @@ extension PreparedText {
         let count = bytes.count
         var i = 0
         let (spVec, hiVec) = (SIMD16<UInt8>(repeating: 0x20), SIMD16<UInt8>(repeating: 0x7E))
-        let lfVec = SIMD16<UInt8>(repeating: 0x0A)
+        let (lfVec, crVec) = (SIMD16<UInt8>(repeating: 0x0A), SIMD16<UInt8>(repeating: 0x0D))
         while i + 16 <= count {
             let v = UnsafeRawPointer(base + i).loadUnaligned(as: SIMD16<UInt8>.self)
-            if any((v .> hiVec) .| ((v .< spVec) .& (v .!= lfVec))) { return false }
+            if any((v .> hiVec) .| ((v .< spVec) .& (v .!= lfVec) .& (v .!= crVec))) {
+                return false
+            }
             i += 16
         }
         while i < count {
             let b = base[i]
-            if b > 0x7E || (b < 0x20 && b != 0x0A) { return false }
+            if b > 0x7E || (b < 0x20 && b != 0x0A && b != 0x0D) { return false }
             i += 1
         }
         return true
@@ -81,18 +83,27 @@ extension PreparedText {
 
                                 let nextIdx = i + 1
                                 if c == LineBreakClass.lf {
+                                    var breakEnd = nextIdx
+                                    if u == 0x0D && nextIdx < n && units[nextIdx] == 0x0A {
+                                        breakEnd = nextIdx + 1
+                                        if nextIdx >= chunkEnd && runIdx + 1 < runSlice.upperBound {
+                                            segM.formMax(
+                                                fonts.tables[runIdx + 1 - runSlice.lowerBound]
+                                                    .baseMetrics)
+                                        }
+                                    }
                                     segs.append(
                                         PreparedSegment(
-                                            end: nextIdx, totalWidth: tot,
+                                            end: breakEnd, totalWidth: tot,
                                             visibleWidth: vis,
                                             metricsIndex: segmentMetrics.index(of: segM),
                                             isPrimaryOpp: true, isHardBreak: true))
                                     tot = 0
                                     vis = 0
-                                    visEnd = nextIdx
-                                    segM = nextIdx < chunkEnd ? runMetrics : .zero
+                                    visEnd = breakEnd
+                                    segM = breakEnd < chunkEnd ? runMetrics : .zero
                                     lb = ASCIILBState()
-                                    i = nextIdx
+                                    i = breakEnd
                                     continue
                                 }
                                 var w = Double(wBuf[u])
@@ -227,7 +238,7 @@ extension PreparedText {
         func assign(_ characters: String, _ lineBreakClass: UInt8) {
             for c in characters.utf8 { t[Int(c)] = lineBreakClass }
         }
-        assign("\n", LineBreakClass.lf)
+        assign("\n\r", LineBreakClass.lf)
         assign(" ", LineBreakClass.sp)
         assign("([{", LineBreakClass.op)
         assign(")]", LineBreakClass.cp)

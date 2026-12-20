@@ -244,8 +244,9 @@ public enum TextRenderer {
         tableFor: (CTFont) -> FontWidthTable, in context: CGContext
     ) -> Bool {
         var lineEnd = range.upperBound
-        while lineEnd > range.lowerBound && ns.character(at: lineEnd - 1) == 0x0A {
-            lineEnd -= 1
+        while lineEnd > range.lowerBound {
+            let u = ns.character(at: lineEnd - 1)
+            if u == 0x0A || u == 0x0D { lineEnd -= 1 } else { break }
         }
         let lineStart = range.lowerBound
         let len = lineEnd - lineStart

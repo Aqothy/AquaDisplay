@@ -34,7 +34,7 @@ struct ParagraphMeasurer {
     }
 
     @inline(__always) private static func isSafeASCII(_ u: UInt16) -> Bool {
-        (u >= 0x20 && u < 0x7F) || u == 0x0A
+        (u >= 0x20 && u < 0x7F) || u == 0x0A || u == 0x0D
     }
 
     mutating func measure(hasBiDi: Bool, nonASCIICount: Int) {
@@ -100,7 +100,7 @@ struct ParagraphMeasurer {
             while pos < count {
                 let u = units[pos]
                 pos += 1
-                if u == 0x20 || u == 0x0A { break }
+                if u == 0x20 || u == 0x0A || u == 0x0D { break }
                 if !Self.isSafeASCII(u) { isASCII = false }
             }
             var tokEnd = pos
@@ -111,13 +111,13 @@ struct ParagraphMeasurer {
                 pos = tokEnd
             }
             if isASCII, tokEnd < count, units[tokEnd] >= 0x80, tokEnd > tokStart,
-                units[tokEnd - 1] != 0x20, units[tokEnd - 1] != 0x0A
+                units[tokEnd - 1] != 0x20, units[tokEnd - 1] != 0x0A, units[tokEnd - 1] != 0x0D
             {
                 isASCII = false
                 while pos < count {
                     let u = units[pos]
                     pos += 1
-                    if u == 0x20 || u == 0x0A { break }
+                    if u == 0x20 || u == 0x0A || u == 0x0D { break }
                 }
                 tokEnd = pos
             }

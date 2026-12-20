@@ -707,4 +707,55 @@ struct TextEngineAndRendererTests {
             }
         }
     }
+
+    @Test func crlfProseUsesArithmeticPathAndDrawsLikeCoreText() throws {
+        let crlf = "First line with AVToWaVe kerning.\r\nSecond wrapping line that is long enough to wrap across multiple lines cleanly.\r\n\r\nStandalone CR\rEnd."
+        let prepared = PreparedText(StyledText(crlf, font: TextTestFonts.body))
+        #expect(prepared.paragraphs.count == 1)
+        #expect(prepared.paragraphs[0].isPureASCII)
+        #expect(!prepared.paragraphs[0].segments.isEmpty)
+
+        // Multi-run where \r and \n straddle a run boundary.
+        var splitRuns = StyledText()
+        splitRuns.append("Alpha\r", font: TextTestFonts.body)
+        splitRuns.append("\nBeta", font: TextTestFonts.body.with(bold: true, italic: false))
+        let splitPrepared = PreparedText(splitRuns)
+        #expect(splitPrepared.paragraphs[0].isPureASCII)
+        let splitLayout = splitPrepared.fit(width: 400)
+        #expect(splitLayout.lines.count == 2)
+        #expect(splitLayout.lines[0].range == 0..<7)
+        #expect(splitLayout.lines[0].endsWithNewline)
+        #expect(splitLayout.lines[1].range == 7..<11)
+
+        // Sparse non-ASCII CRLF stays on the arithmetic segment path too.
+        let mixedCRLF = "Hello café world with enough plain ASCII prose to stay sparse.\r\nSecond résumé line.\r\n"
+        let mixedPrepared = PreparedText(StyledText(mixedCRLF, font: TextTestFonts.body))
+        #expect(!mixedPrepared.paragraphs[0].segments.isEmpty)
+
+        // Pixel parity against CTLineDraw for CRLF prose.
+        let layout = prepared.fit(width: 260)
+        let scale = 2
+        let width = Int(ceil(layout.size.width) + 16) * scale
+        let height = Int(ceil(layout.size.height) + 16) * scale
+        let colors = TextTestFonts.blackColors
+        let ours = try TextTestRender.drawTopDown(
+            layout, origin: CGPoint(x: 8, y: 8), width: width, height: height, scale: scale,
+            colors: colors)
+        let ref = try #require(TextTestRender.bitmapContext(width: width, height: height))
+        ref.translateBy(x: 0, y: CGFloat(height))
+        ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+        ref.translateBy(x: 8, y: 8)
+        for line in layout.lines {
+            let ctLine = TextLayoutEngine.shapedCTLine(
+                for: layout.prepared, line: line, layoutWidth: layout.availableWidth,
+                colors: colors, includeStyleIndex: false)
+            ref.saveGState()
+            ref.scaleBy(x: 1, y: -1)
+            ref.textMatrix = .identity
+            ref.textPosition = CGPoint(x: line.x, y: -line.baseline)
+            CTLineDraw(ctLine, ref)
+            ref.restoreGState()
+        }
+        TextTestRender.assertPixelParity(ours, ref)
+    }
 }

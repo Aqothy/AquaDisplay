@@ -555,7 +555,7 @@ public final class PreparedText: Sendable {
             if u >= 0x80 {
                 nonASCIICount += 1
                 if TextLayoutEngine.isBiDiCodeUnit(u) { hasBiDiUnits = true }
-            } else if (u < 0x20 && u != 0x0A) || u == 0x7F {
+            } else if (u < 0x20 && u != 0x0A && u != 0x0D) || u == 0x7F {
                 hasControlOrTab = true
             }
         }
