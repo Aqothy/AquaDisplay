@@ -510,10 +510,12 @@ struct LineFitter {
                 if tot + w > maxWidth {
                     // Spaces only trail a segment, and Core Text lets them overhang the line.
                     if i >= visEnd { return (end, tot, vis, m, false) }
-                    return i > start ? (i, tot, vis, m, false) : (i + 1, w, w, m, false)
+                    return i > start
+                        ? (i, tot, vis, m, false)
+                        : (i + 1, w, u == 0x20 || u == 0x0A || u == 0x0D ? 0 : w, m, false)
                 }
                 tot += w
-                if i < visEnd { vis = tot }
+                if u != 0x20 && u != 0x0A && u != 0x0D { vis = tot }
                 i += 1
             }
             return (end, tot, vis, m, true)
@@ -586,6 +588,7 @@ struct LineFitter {
                     isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + end - 1)))
                 emittedInWindow += 1
                 lineStart = end
+                while segIdx > 0 && Int(segments[segIdx - 1].end) > end { segIdx -= 1 }
                 while segIdx < segCount && Int(segments[segIdx].end) <= end { segIdx += 1 }
                 let stillInside =
                     segIdx < segCount

@@ -808,4 +808,25 @@ struct TextEngineAndRendererTests {
         }
         TextTestRender.assertPixelParity(ours, ref)
     }
+
+    @Test func crlfGraphemeClustersAndOverwideASCIITrailingSpaces() {
+        let crlf = "a\r\nb" as NSString
+        #expect(!TextLayoutEngine.startsCluster(crlf, at: 2))
+        #expect(TextLayoutEngine.clusterRange(in: crlf, at: 1) == NSRange(location: 1, length: 2))
+        #expect(TextLayoutEngine.clusterRange(in: crlf, at: 2) == NSRange(location: 1, length: 2))
+
+        // Overwide ASCII break right after a non-primary trailing-space segment excludes spaces from line.width.
+        let spaced = StyledText("(          word", font: TextTestFonts.body)
+        let openW = TextLayoutEngine.layout(StyledText("(", font: TextTestFonts.body), width: 400).lines[0].width
+        let prefixW = TextLayoutEngine.layout(StyledText("(          w", font: TextTestFonts.body), width: 400).lines[0].width
+        let wrapped = TextLayoutEngine.layout(spaced, width: prefixW - 2)
+        #expect(wrapped.lines.count == 2)
+        #expect(abs(wrapped.lines[0].width - openW) < 0.05)
+
+        // Multi-line BiDi CRLF and U+2028 match standalone per-line shaping without cross-line bleed.
+        let multi = "مرحبا\r\nعالم\r\nHello 123\u{2028}مرحبا"
+        let multiLayout = TextLayoutEngine.layout(StyledText(multi, font: TextTestFonts.body), width: 400)
+        #expect(multiLayout.lines.count == 4)
+        #expect(multiLayout.offset(closestTo: CGPoint(x: 0, y: multiLayout.lines[0].top + 4)) == 5)
+    }
 }

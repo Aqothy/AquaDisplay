@@ -29,22 +29,25 @@
         public override var acceptsFirstResponder: Bool { true }
 
         public override func becomeFirstResponder() -> Bool {
-            defer { updateSelectionColor() }
-            return super.becomeFirstResponder()
+            guard super.becomeFirstResponder() else { return false }
+            updateSelectionColor(isFirstResponder: true)
+            return true
         }
 
         public override func resignFirstResponder() -> Bool {
-            defer { updateSelectionColor() }
-            return super.resignFirstResponder()
+            guard super.resignFirstResponder() else { return false }
+            updateSelectionColor(isFirstResponder: false)
+            return true
         }
 
         @objc func windowKeyStateDidChange() {
             updateSelectionColor()
         }
 
-        func updateSelectionColor() {
+        func updateSelectionColor(isFirstResponder: Bool? = nil) {
             let appearance = controller.appearance
-            let isActive = window?.isKeyWindow == true && window?.firstResponder === self
+            let isActive =
+                window?.isKeyWindow == true && (isFirstResponder ?? (window?.firstResponder === self))
             let color = isActive ? appearance.selectionColor : appearance.inactiveSelectionColor
             guard color != mounter.selectionColor else { return }
             mounter.selectionColor = color
@@ -348,28 +351,14 @@
         }
 
         private func updateCursor(at point: CGPoint) {
-            let geometry = controller.layout
-            guard !controller.items.isEmpty, let index = geometry.index(at: point) else {
-                NSCursor.arrow.set()
-                return
-            }
-            let item = controller.items[index]
-            guard let entry = controller.preparedEntry(forItemID: item.id),
-                let selectable = entry.content as? any SelectablePreparedItem
+            guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
+                let entry = controller.preparedEntry(forItemAt: index),
+                let selectable = entry.content as? any SelectablePreparedItem,
+                let local = controller.localPoint(
+                    for: point, inItemAt: index, entry: entry, scrollX: regionScrollX, strict: true)
             else {
                 NSCursor.arrow.set()
                 return
-            }
-            let frame = geometry.frame(forItemAt: index)
-            var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
-            if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
-                local.y >= region.frame.minY, local.y <= region.frame.maxY
-            {
-                guard local.x >= region.frame.minX, local.x <= region.frame.maxX else {
-                    NSCursor.arrow.set()
-                    return
-                }
-                local.x += scrollableRegions[item.id]?.scrollX ?? 0
             }
             if selectable.link(at: local) != nil {
                 NSCursor.pointingHand.set()

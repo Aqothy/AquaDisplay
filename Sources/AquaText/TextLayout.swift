@@ -88,18 +88,16 @@ public struct TextLayout: Sendable {
     /// Tight bounding size of ``lines``, rounded up to whole points.
     public let size: CGSize
     public let lines: [TextLine]
-    let hasComplexBiDi: Bool
     public let isTruncated: Bool
 
     init(
         prepared: PreparedText, availableWidth: CGFloat, size: CGSize, lines: [TextLine],
-        hasComplexBiDi: Bool = false, isTruncated: Bool = false
+        isTruncated: Bool = false
     ) {
         self.prepared = prepared
         self.availableWidth = availableWidth
         self.size = size
         self.lines = lines
-        self.hasComplexBiDi = hasComplexBiDi
         self.isTruncated = isTruncated
     }
 
@@ -125,7 +123,7 @@ public struct TextLayout: Sendable {
         {
             return TextLayout(
                 prepared: prepared, availableWidth: width, size: size, lines: lines,
-                hasComplexBiDi: hasComplexBiDi, isTruncated: isTruncated)
+                isTruncated: isTruncated)
         }
         let expected: Int
         if TextLayoutEngine.hasFiniteWidth(availableWidth), width > 0 {
@@ -322,7 +320,17 @@ extension TextLayout {
                 .offset ?? 0
         }
         let offset = line.range.lowerBound + best
-        return (offset == line.range.upperBound && line.endsWithNewline) ? offset - 1 : offset
+        if line.endsWithNewline, offset >= line.range.upperBound - 1 {
+            var contentEnd = line.range.upperBound - 1
+            if contentEnd > line.range.lowerBound {
+                let ns = prepared.text as NSString
+                if ns.character(at: contentEnd) == 0x0A, ns.character(at: contentEnd - 1) == 0x0D {
+                    contentEnd -= 1
+                }
+            }
+            if offset > contentEnd { return contentEnd }
+        }
+        return offset
     }
 
     func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {

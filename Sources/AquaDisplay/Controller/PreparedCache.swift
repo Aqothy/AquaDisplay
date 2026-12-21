@@ -17,7 +17,6 @@ struct PreparedCache: Sendable {
 
     var count: Int { entries.count }
     var isEmpty: Bool { entries.isEmpty }
-    var isAtBudget: Bool { bytes >= byteBudget }
 
     subscript(id: String) -> PreparedEntry? { entries[id] }
 

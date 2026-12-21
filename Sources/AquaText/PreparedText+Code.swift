@@ -148,7 +148,7 @@ extension PreparedText {
             prepared: self, availableWidth: width,
             size: CGSize(
                 width: ceil(maxWidth), height: ceil(CGFloat(codeLines.count) * lineHeight)),
-            lines: lines, hasComplexBiDi: hasComplexBiDi)
+            lines: lines)
     }
 
     private static func measureNonASCIICodeLine(

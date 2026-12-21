@@ -79,7 +79,10 @@ extension ItemIndex {
         }
         for i in place.idsAbove.indices.reversed() {
             if let kept = index(for: place.idsAbove[i]) { return layout.frame(forItemAt: kept).maxY }
-            if i < place.groupsAbove.count, let start = groupStart(for: place.groupsAbove[i]) {
+            if hasCustomGroups,
+                let start = groupStart(
+                    for: i < place.groupsAbove.count ? place.groupsAbove[i] : place.idsAbove[i])
+            {
                 return groupBottom(from: start, in: layout)
             }
         }

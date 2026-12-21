@@ -68,20 +68,32 @@ public enum TextLayoutEngine {
         return PreparedText(text, options: options, previous: previous).fit(width: width)
     }
 
-    // Matches Apple's composed character sequences plus UAX #29 GB4 control boundaries.
+    // Matches Apple's composed character sequences plus UAX #29 GB3 (CR x LF) and GB4 controls.
     /// Returns whether UTF-16 offset `index` begins a grapheme cluster boundary in `string`.
     package static func startsCluster(_ string: NSString, at index: Int) -> Bool {
-        index == 0 || endsCluster(string.character(at: index - 1))
+        if index == 0 { return true }
+        let prev = string.character(at: index - 1)
+        if prev == 0x0D, index < string.length, string.character(at: index) == 0x0A {
+            return false
+        }
+        return endsCluster(prev)
             || CFStringGetRangeOfComposedCharactersAtIndex(string, index).location == index
     }
 
     /// Returns the UTF-16 range of the grapheme cluster containing `index` in `string`.
     ///
-    /// Control characters always form single-unit clusters so caret navigation never merges them
-    /// with neighboring characters.
+    /// Control characters form single-unit clusters (except CRLF pairs) so caret navigation never
+    /// merges them with neighboring characters.
     package static func clusterRange(in string: NSString, at index: Int) -> NSRange {
         guard index >= 0, index < string.length else { return NSRange(location: index, length: 0) }
-        if endsCluster(string.character(at: index)) { return NSRange(location: index, length: 1) }
+        let unit = string.character(at: index)
+        if unit == 0x0D, index + 1 < string.length, string.character(at: index + 1) == 0x0A {
+            return NSRange(location: index, length: 2)
+        }
+        if unit == 0x0A, index > 0, string.character(at: index - 1) == 0x0D {
+            return NSRange(location: index - 1, length: 2)
+        }
+        if endsCluster(unit) { return NSRange(location: index, length: 1) }
         var range = string.rangeOfComposedCharacterSequence(at: index)
         while range.location < index, endsCluster(string.character(at: range.location)) {
             range.location += 1

@@ -64,7 +64,7 @@ extension DisplayController {
         return nil
     }
 
-    private func localPoint(
+    func localPoint(
         for point: CGPoint, inItemAt index: Int, entry: PreparedEntry,
         scrollX: (String) -> CGFloat, strict: Bool
     ) -> CGPoint? {

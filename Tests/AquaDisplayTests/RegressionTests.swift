@@ -244,6 +244,69 @@ final class RegressionTests {
         #expect(controller.text(from: third.anchor, to: third.focus) == "Third")
     }
 
+    @Test func staleOffscreenEntryIsExcludedFromReadySpanAndPrefetched() {
+        let controller = makeController()
+        controller.setItems([
+            TestTextItem(id: "vis", text: "Visible"),
+            TestTextItem(id: "below", text: "Old text"),
+        ])
+        store(controller, height: 320, forItemAt: 0)
+        store(controller, height: 100, forItemAt: 1)
+
+        // Updating `below` with a known size leaves its old entry in `preparedCache` with a stale key.
+        controller.updateItems(
+            [(1, TestTextItem(id: "below", text: "New text"))],
+            sizes: ["below": CGSize(width: controller.itemWidth, height: 100)])
+
+        let mounter = DisplayItemMounter(container: CALayer())
+        let visible = CGRect(x: 0, y: 0, width: 400, height: 300)
+        mounter.place(
+            controller, visible: visible, documentWidth: 400, appearance: .testAppearance, scale: 2,
+            showsContent: true)
+
+        // Scrolling < 1/8 screen (25 pt) reveals `below` at y = 320; readySpan must trigger placement.
+        #expect(mounter.needsPlacement(visible: CGRect(x: 0, y: 25, width: 400, height: 300)))
+    }
+
+    @Test func setItemsAndReplaceItemsPreserveCollapsedCaretSelection() {
+        let controller = makeController(laysOutItems: false)
+        let a = TestTextItem(id: "a", text: "Alpha")
+        let b = TestTextItem(id: "b", text: "Beta")
+        controller.setItems([a, b])
+        let caret = DisplaySelection(caret: TextPosition(itemID: "a", offset: 2))
+        controller.setSelection(caret)
+
+        controller.replaceItems(2..<2, with: [TestTextItem(id: "c", text: "Gamma")])
+        #expect(controller.selection == caret)
+
+        controller.setItems([a, b, TestTextItem(id: "c", text: "Gamma"), TestTextItem(id: "d", text: "Delta")])
+        #expect(controller.selection == caret)
+    }
+
+    @Test func readingPlaceFallsBackToExpandedGroupWhenCustomGroupsBegin() {
+        let controller = makeController(laysOutItems: false)
+        let p0 = TestTextItem(id: "p0", text: "Placeholder")
+        let a1 = TestTextItem(id: "a1", text: "Anchor")
+        controller.setItems([p0, a1])
+        controller.setSizes(["p0": CGSize(width: 400, height: 100), "a1": CGSize(width: 400, height: 100)])
+        let hadCustomBefore = controller.itemIndex.hasCustomGroups
+        #expect(!hadCustomBefore)
+
+        let place = controller.readingPlace(atViewportTop: 120)
+        #expect(place != nil)
+        // Remove anchor `a1` and expand `p0` into grouped children sharing `groupID: "p0"`.
+        controller.replaceItems(
+            0..<2,
+            with: [
+                TestTextItem(id: "c0", text: "Child 0", groupID: "p0"),
+                TestTextItem(id: "c1", text: "Child 1", groupID: "p0"),
+            ],
+            sizes: ["c0": CGSize(width: 400, height: 70), "c1": CGSize(width: 400, height: 80)])
+        let hasCustomAfter = controller.itemIndex.hasCustomGroups
+        #expect(hasCustomAfter)
+        #expect(place.flatMap { controller.offset(for: $0) } == 150)
+    }
+
     // MARK: - Placement
 
     /// Mounted layers outside the drawn rect used to be only moved, keeping the size they were

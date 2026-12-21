@@ -163,19 +163,27 @@ final class DisplayItemMounter {
         let trackMetrics = tracksPlacementMetrics
         var staleVisibleItems = 0
         var visibleWidthLag: CGFloat = 0
+        func noteUnready(_ index: Int, _ frame: CGRect) {
+            missingLayouts.append(index)
+            if frame.maxY <= visible.minY {
+                spanTop = max(spanTop, frame.maxY)
+            } else if frame.minY >= visible.maxY {
+                spanBottom = min(spanBottom, frame.minY)
+            } else {
+                spanTop = visible.midY
+                spanBottom = visible.midY
+            }
+        }
         for itemIndex in geometry.indices(overlapping: drawn) {
             let frame = geometry.frame(forItemAt: itemIndex)
             guard let entry = controller.preparedEntry(forItemAt: itemIndex) else {
-                missingLayouts.append(itemIndex)
-                if frame.maxY <= visible.minY {
-                    spanTop = max(spanTop, frame.maxY)
-                } else if frame.minY >= visible.maxY {
-                    spanBottom = min(spanBottom, frame.minY)
-                } else {
-                    spanTop = visible.midY
-                    spanBottom = visible.midY
-                }
+                noteUnready(itemIndex, frame)
                 continue
+            }
+            if controller.configuration.laysOutItems,
+                entry.key != controller.currentKey(forItemAt: itemIndex)
+            {
+                noteUnready(itemIndex, frame)
             }
             if trackMetrics, frame.intersects(visible) {
                 let expectedWidth = controller.itemWidth

@@ -728,6 +728,35 @@
                 #expect(!controller.hasSelectionRect(near: CGPoint(x: -50, y: -50)))
             }
         }
+
+        @Test func resignAndBecomeFirstResponderUpdateSelectionColor() {
+            final class KeyWindow: NSWindow {
+                override var canBecomeKey: Bool { true }
+                override var isKeyWindow: Bool { true }
+            }
+            let controller = DisplayController(
+                configuration: DisplayConfiguration(laysOutItems: false))
+            let window = KeyWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            let document = DisplayDocumentView(controller: controller)
+            scrollView.documentView = document
+            let other = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            container.addSubview(scrollView)
+            container.addSubview(other)
+            window.contentView = container
+            withExtendedLifetime(window) {
+                #expect(window.makeFirstResponder(document))
+                #expect(document.mounter.selectionColor == controller.appearance.selectionColor)
+                #expect(window.makeFirstResponder(other))
+                #expect(
+                    document.mounter.selectionColor == controller.appearance.inactiveSelectionColor)
+                #expect(window.makeFirstResponder(document))
+                #expect(document.mounter.selectionColor == controller.appearance.selectionColor)
+            }
+        }
     }
 
     @MainActor

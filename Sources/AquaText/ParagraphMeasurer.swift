@@ -53,13 +53,16 @@ struct ParagraphMeasurer {
         while windowStart < count {
             var windowEnd = min(count, windowStart + Self.window)
             for k in windowStart..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
-                windowEnd = k + 1
+                windowEnd =
+                    units[k] == 0x0D && k + 1 < count && units[k + 1] == 0x0A ? k + 2 : k + 1
                 break
             }
             let low =
                 windowStart > 0 && !TextLayoutEngine.endsLine(units[windowStart - 1])
                 ? max(0, windowStart - Self.context) : windowStart
-            var high = min(count, windowEnd + Self.context)
+            var high =
+                windowEnd < count && !TextLayoutEngine.endsLine(units[windowEnd - 1])
+                ? min(count, windowEnd + Self.context) : windowEnd
             for k in windowEnd..<high where TextLayoutEngine.endsLine(units[k]) {
                 high = k
                 break

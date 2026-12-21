@@ -87,12 +87,6 @@ extension DisplayController {
         return CGRect(x: 0, y: minY, width: max(1, width), height: max(1, band.upperBound - minY))
     }
 
-    func isNearViewport(itemAt index: Int) -> Bool {
-        let band = keptBand(from: viewportTop, screen: screenHeight)
-        let frame = layout.frame(forItemAt: index)
-        return frame.maxY >= band.lowerBound && frame.minY <= band.upperBound
-    }
-
     func trimPreparedItems() {
         let keepRange = keptBand(from: viewportTop, screen: screenHeight)
         let protectedIDs = (selection?.anchor.itemID, selection?.focus.itemID)

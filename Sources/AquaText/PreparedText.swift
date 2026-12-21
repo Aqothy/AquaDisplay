@@ -157,7 +157,6 @@ public final class PreparedText: Sendable {
     public let codeLines: [CodeLine]?
     let codeFontTable: FontWidthTable?
     let codeTabInterval: CGFloat
-    let hasComplexBiDi: Bool
     /// Approximate heap memory retained by this prepared text, in bytes.
     public let retainedBytes: Int
 
@@ -189,7 +188,6 @@ public final class PreparedText: Sendable {
             styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
         var builtParagraphs: [Paragraph] = []
         builtParagraphs.reserveCapacity(styledParagraphs.count)
-        var anyBiDi = false
         var bytes =
             256 + styled.text.utf8.count
             + styled.runs.capacity * MemoryLayout<StyledRun>.stride
@@ -245,13 +243,11 @@ public final class PreparedText: Sendable {
                     {
                         builtParagraphs.append(
                             old.runSlice == runSlice ? old : old.withRunSlice(runSlice))
-                        if old.hasBiDiUnits { anyBiDi = true }
                         bytes += Self.paragraphBytes(old)
                         continue
                     }
                 }
                 let para = prepareOne(sp, pRange, runSlice)
-                if para.hasBiDiUnits { anyBiDi = true }
                 bytes += Self.paragraphBytes(para)
                 builtParagraphs.append(para)
             }
@@ -302,7 +298,6 @@ public final class PreparedText: Sendable {
         }
 
         paragraphs = builtParagraphs
-        hasComplexBiDi = anyBiDi
         retainedBytes = bytes
     }
 
@@ -371,7 +366,6 @@ public final class PreparedText: Sendable {
                 hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi)
         ]
         codeLines = scanned.lines
-        hasComplexBiDi = scanned.hasBiDi
         retainedBytes =
             256 + code.utf8.count
             + scanned.lines.capacity * MemoryLayout<CodeLine>.stride
@@ -395,7 +389,7 @@ public final class PreparedText: Sendable {
         return TextLayout(
             prepared: self, availableWidth: width,
             size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)),
-            lines: fitter.lines, hasComplexBiDi: hasComplexBiDi,
+            lines: fitter.lines,
             isTruncated: fitter.isTruncated)
     }
 

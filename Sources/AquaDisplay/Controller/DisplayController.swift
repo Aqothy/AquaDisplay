@@ -583,7 +583,7 @@ public final class DisplayController {
                 }
             }
             releaseOffMain(consume dropped, consume oldItems)
-            if selection != nil, !hasValidSelection { setSelection(nil) }
+            if selection != nil, orderedSelection() == nil { setSelection(nil) }
             if !isAwaitingInitialAlignment,
                 hasChangedContent || matchedPrefix < oldCount || newItems.count != oldCount
             {
@@ -742,7 +742,7 @@ public final class DisplayController {
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume old)
         if !prepared.isEmpty { trimPreparedItems() }
-        if selection != nil, !hasValidSelection { setSelection(nil) }
+        if selection != nil, orderedSelection() == nil { setSelection(nil) }
     }
 
     /// Updates existing items in place by index without modifying item IDs or rebuilding the
