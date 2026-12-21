@@ -755,6 +755,15 @@
                     document.mounter.selectionColor == controller.appearance.inactiveSelectionColor)
                 #expect(window.makeFirstResponder(document))
                 #expect(document.mounter.selectionColor == controller.appearance.selectionColor)
+
+                // Programmatic `setAppearance` updates `mounter.selectionColor` during placement.
+                let customColor = CGColor(srgbRed: 0.9, green: 0.2, blue: 0.3, alpha: 1)
+                controller.setAppearance(
+                    DisplayAppearance(
+                        isDark: false, selectionColor: customColor,
+                        inactiveSelectionColor: controller.appearance.inactiveSelectionColor,
+                        colors: controller.appearance.colors))
+                #expect(document.mounter.selectionColor == customColor)
             }
         }
     }

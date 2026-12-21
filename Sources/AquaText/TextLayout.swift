@@ -19,6 +19,8 @@ struct ShapedLineInfo: Sendable {
     let caretOffsets: [CGFloat]
     let runs: [Run]
     let hasComplexBiDi: Bool
+    /// Visual x-origin of `runs[0]` in layout coordinates (shifted left by trailing whitespace on RTL lines).
+    let visualStartX: CGFloat
 }
 
 /// An immutable laid-out block of text fitted to a specific column width.
@@ -182,8 +184,11 @@ public struct TextLayout: Sendable {
                     visualWidth: lineComplexBiDi
                         ? CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)) : 0))
         }
+        let visualStartX =
+            line.x - (line.bidiIsRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
         let info = ShapedLineInfo(
-            caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
+            caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi,
+            visualStartX: visualStartX)
         ShapedLineCache.shared.insert(info, for: key)
         return info
     }
@@ -434,7 +439,7 @@ extension TextLayout {
         let shaped = shapedLine(at: index)
         if shaped.hasComplexBiDi {
             var lineRects: [CGRect] = []
-            var runLeft = line.x
+            var runLeft = shaped.visualStartX
             for run in shaped.runs {
                 let runRight = runLeft + run.visualWidth
                 defer { runLeft = runRight }
@@ -488,7 +493,7 @@ extension TextLayout {
             return nil
         }
         let shaped = shapedLine(at: index)
-        var runLeft = line.x
+        var runLeft = shaped.visualStartX
         for run in shaped.runs {
             let runRight = runLeft + run.visualWidth
             defer { runLeft = runRight }

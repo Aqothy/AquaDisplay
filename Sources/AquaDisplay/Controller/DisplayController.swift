@@ -1171,6 +1171,7 @@ public final class DisplayController {
 
 private struct ResizeAnchor {
     let itemID: String
+    let offset: CGFloat
     let characterOffset: Int?
     let lineDeltaY: CGFloat
     let fraction: CGFloat
@@ -1179,7 +1180,14 @@ private struct ResizeAnchor {
         guard let index = controller.layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
         itemID = controller.items[index].id
         let frame = controller.layout.frame(forItemAt: index)
-        let localY = max(0, top - frame.minY)
+        let localY = top - frame.minY
+        offset = localY
+        if localY < 0 {
+            characterOffset = nil
+            lineDeltaY = 0
+            fraction = 0
+            return
+        }
         let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
         characterOffset = text?.textOffset(closestTo: CGPoint(x: 0, y: localY))
         let lineY = characterOffset.flatMap { text?.caretRect(for: $0)?.minY }
@@ -1190,6 +1198,7 @@ private struct ResizeAnchor {
     @MainActor func viewportTop(in controller: DisplayController) -> CGFloat? {
         guard let index = controller.itemIndex.index(for: itemID) else { return nil }
         let frame = controller.layout.frame(forItemAt: index)
+        if offset < 0 { return max(0, frame.minY + offset) }
         let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
         if let lineY = characterOffset.flatMap({ text?.caretRect(for: $0)?.minY }) {
             return frame.minY + min(frame.height, max(0, lineY + lineDeltaY))

@@ -307,6 +307,22 @@ final class RegressionTests {
         #expect(place.flatMap { controller.offset(for: $0) } == 150)
     }
 
+    @Test func widthResizeAtTopOfInsetWaterfallKeepsTopInsetVisible() {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: WaterfallLayout(columns: .fixed(2), insets: DisplayEdgeInsets(all: 12)),
+                laysOutItems: false,
+                scrollBehavior: .default))
+        let localHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        controller.setItems((0..<10).map { TestTextItem(id: "w\($0)", text: "Card \($0)") })
+        controller.attach(localHost)
+        #expect(localHost.viewportTop == 0)
+
+        localHost.viewport = DisplayViewport(size: CGSize(width: 520, height: 300))
+        controller.viewportDidChange()
+        #expect(localHost.viewportTop == 0)
+    }
+
     // MARK: - Placement
 
     /// Mounted layers outside the drawn rect used to be only moved, keeping the size they were

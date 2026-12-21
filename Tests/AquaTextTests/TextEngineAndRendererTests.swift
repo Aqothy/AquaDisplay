@@ -829,4 +829,36 @@ struct TextEngineAndRendererTests {
         #expect(multiLayout.lines.count == 4)
         #expect(multiLayout.offset(closestTo: CGPoint(x: 0, y: multiLayout.lines[0].top + 4)) == 5)
     }
+
+    @Test func wrappedRTLSelectionRectsAndLinksExcludeTrailingWhitespaceShift() throws {
+        var styled = StyledText()
+        let url = try #require(URL(string: "https://example.com/rtl"))
+        let linkIdx = styled.link(url)
+        styled.append("שלום", font: TextTestFonts.body, style: TextRunStyle(linkIndex: linkIdx))
+        styled.append(" עולם", font: TextTestFonts.body)
+
+        let wordW = TextLayoutEngine.layout(StyledText("שלום", font: TextTestFonts.body), width: 400).lines[0].width
+        let layoutWidth = ceil(wordW) + 12
+        let layout = TextLayoutEngine.layout(styled, width: layoutWidth)
+        #expect(layout.lines.count == 2)
+        let line0 = layout.lines[0]
+
+        // Selecting "שלום" (excluding the trailing space) must align exactly with [line0.x, line0.x + line0.width].
+        let rects = layout.selectionRects(for: 0..<4)
+        #expect(rects.count == 1)
+        #expect(abs(rects[0].minX - line0.x) < 0.1)
+        #expect(abs(rects[0].maxX - (line0.x + line0.width)) < 0.1)
+
+        // Link hitbox must cover the left edge of "שלום" and reject points past the right edge.
+        let midY = line0.top + line0.height / 2
+        #expect(layout.link(at: CGPoint(x: line0.x + 1, y: midY)) == url)
+        #expect(layout.link(at: CGPoint(x: line0.x + line0.width + 1, y: midY)) == nil)
+
+        // Trailing ignorable before space still lets the space overhang line 0 as Core Text does.
+        let withLRM = StyledText("Hi Hello\u{200E} world", font: TextTestFonts.body)
+        let fitW = TextLayoutEngine.layout(StyledText("Hi Hello", font: TextTestFonts.body), width: 400).lines[0].width
+        let lrmLayout = TextLayoutEngine.layout(withLRM, width: fitW + 0.5)
+        #expect(lrmLayout.lines.count == 2)
+        #expect(lrmLayout.lines[0].range == 0..<10)
+    }
 }

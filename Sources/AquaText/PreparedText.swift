@@ -610,13 +610,26 @@ public final class PreparedText: Sendable {
             {
                 currentBiDiIsRTL = TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart + segEnd)
             }
+            var hasTrailingSpace = false
+            if !isHard && visEnd < segEnd {
+                var sawBreakable = false
+                var sawNonBreakable = false
+                for i in visEnd..<segEnd {
+                    let u = units[i]
+                    if u == 0xA0 || u == 0x202F {
+                        sawNonBreakable = true
+                        break
+                    }
+                    if FontWidthTable.isBreakableWhitespace(u) { sawBreakable = true }
+                }
+                hasTrailingSpace = sawBreakable && !sawNonBreakable
+            }
             segs.append(
                 PreparedSegment(
                     end: segEnd, totalWidth: tot, visibleWidth: vis,
                     metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
                     isHardBreak: isHard,
-                    hasTrailingSpace: visEnd < segEnd && !isHard
-                        && FontWidthTable.isBreakableWhitespace(units[visEnd]),
+                    hasTrailingSpace: hasTrailingSpace,
                     nextLineIsRTL: isHard && currentBiDiIsRTL))
         }
         var prev = 0
