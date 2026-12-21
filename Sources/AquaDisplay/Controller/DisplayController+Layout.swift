@@ -255,7 +255,7 @@ extension DisplayController {
         let clamped = max(0, newViewportWidth)
         guard clamped != viewportWidth else { return }
         let oldWidth = viewportWidth
-        let wasInitial = itemWidth == 0
+        let wasInitial = itemWidth == 0 && isAwaitingInitialAlignment
         viewportWidth = clamped
         layout.setViewportWidth(clamped)
         guard itemWidth > 0 else {

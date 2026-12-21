@@ -321,7 +321,11 @@ public final class DisplayController {
     /// layout results, and tracks quiet frames so offscreen work resumes once motion and updates
     /// stop. Called by the platform host on each display link tick.
     public func frameDidTick() {
-        if endJump != nil { stepEndJump() }
+        if endJump != nil, stepEndJump(updateFrames: false) {
+            viewportDidMove()
+            requestPlacement()
+            updateFrameUpdates()
+        }
         onFrameTick?()
         if hasPendingInboxDrain { drainInbox() }
         advanceActivityQuiescence()
@@ -935,17 +939,23 @@ public final class DisplayController {
         pendingRestorePlace = nil
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
         endJump = nil
-        guard let host, let viewport = host.viewport else { return }
+        guard let host, let viewport = host.viewport else {
+            updateFrameUpdates()
+            return
+        }
         if isAwaitingInitialAlignment {
             move(to: endTop(viewport))
             scheduleWork()
             alignInitialIfPossible()
+            updateFrameUpdates()
             return
         }
         let distance = endTop(viewport) - host.viewportTop
         guard animated, host.animatesJumps, abs(distance) > ScrollFollowPolicy.minimumMovement
         else {
             move(to: endTop(viewport))
+            requestPlacement()
+            viewportDidMove()
             updateFrameUpdates()
             return
         }
@@ -954,17 +964,20 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    func stepEndJump() {
+    @discardableResult
+    func stepEndJump(updateFrames: Bool = true) -> Bool {
         guard let jump = endJump, let viewport = host?.viewport else {
             endJump = nil
-            return
+            updateFrameUpdates()
+            return false
         }
         let progress = min(1, jump.start.duration(to: .now) / Self.endJumpDuration)
         move(to: endTop(viewport) - jump.distance * pow(1 - progress, 3))
         if progress >= 1 {
             endJump = nil
-            updateFrameUpdates()
+            if updateFrames { updateFrameUpdates() }
         }
+        return true
     }
 
     /// Temporarily pauses end-following while an item expands in place, automatically resuming once

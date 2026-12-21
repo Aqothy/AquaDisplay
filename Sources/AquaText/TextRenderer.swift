@@ -111,7 +111,7 @@ public enum TextRenderer {
             if line.hasInlineDecorations {
                 appendInlineDecorations(
                     of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline,
-                    into: &inlineDecorations)
+                    isRTL: line.bidiIsRTL, into: &inlineDecorations)
                 for dec in inlineDecorations where dec.isBehindText && dec.rect.intersects(local) {
                     drawDecoration(dec, colors: colors, in: context)
                 }
@@ -349,13 +349,21 @@ public enum TextRenderer {
     }
 
     static func appendInlineDecorations(
-        of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat,
+        of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat, isRTL: Bool,
         into out: inout [TextDecoration]
     ) {
         let fontKey = kCTFontAttributeName as String
+        var runX = lineX - (isRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
         for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            let runWidth = CGFloat(
+                CTRunGetTypographicBounds(
+                    run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+            let start = runX
+            runX += runWidth
             let attrs = CTRunGetAttributes(run) as NSDictionary
             guard let styleIdx = (attrs[StyledText.styleKey.rawValue] as? NSNumber)?.intValue,
                 runs.indices.contains(styleIdx)
@@ -370,15 +378,7 @@ public enum TextRenderer {
                 continue
             }
             let ctFont = unsafeDowncast(fontValue, to: CTFont.self)
-            var firstPos = CGPoint.zero
-            CTRunGetPositions(run, CFRange(location: 0, length: 1), &firstPos)
-            let start = lineX + firstPos.x
-            let runBaseline = baseline - firstPos.y
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            let runWidth = CGFloat(
-                CTRunGetTypographicBounds(
-                    run, CFRange(location: 0, length: 0), &ascent, &descent, nil))
+            let runBaseline = baseline - style.baselineOffset
             let thickness = max(1, CTFontGetUnderlineThickness(ctFont))
             if let bgColor = style.backgroundColor {
                 let h = style.backgroundInsets.horizontal

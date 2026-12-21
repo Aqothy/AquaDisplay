@@ -415,6 +415,67 @@ final class RegressionTests {
         let request = LayoutQueue.PrepareRequest(item: item, key: key, context: DisplayContext(), previous: nil)
         return LayoutQueue.Job(id: item.id, work: .prepare(request), priority: priority)
     }
+
+    // MARK: - End-jump scheduling and zero-width recovery
+
+    @Test func jumpToEndSchedulesDestinationWorkPlacementAndClearsFrameUpdatesOnNilViewport() async {
+        let controller = makeController()
+        let items = (0..<80).map { GatedItem(id: "i\($0)", height: 40) }
+        controller.setItems(items)
+        await settle(controller)
+        #expect(await eventually { controller.backfill == .idle })
+
+        // Non-animated jump from top to bottom must place items and prepare the destination band.
+        let beforePlacement = host.placementRequests
+        controller.jumpToEnd(animated: false)
+        #expect(host.placementRequests > beforePlacement)
+        #expect(await eventually { controller.preparedEntry(forItemID: "i79") != nil })
+
+        // Animated jump stepped by frameDidTick must place items and stop frame updates if viewport vanishes.
+        host.animatesJumps = true
+        host.deliversFrameTicks = true
+        host.simulateReaderScroll(to: 0, controller: controller)
+        controller.jumpToEnd(animated: true)
+        #expect(controller.endJump != nil)
+        #expect(host.needsFrameUpdates)
+        let placementsBeforeTick = host.placementRequests
+        controller.frameDidTick()
+        #expect(host.placementRequests > placementsBeforeTick)
+
+        host.viewport = nil
+        controller.frameDidTick()
+        #expect(controller.endJump == nil)
+        // Drain quiet frames so activity returns to idle and frame updates turn off.
+        for _ in 0...DisplayController.quietFramesToResume { controller.frameDidTick() }
+        #expect(!host.needsFrameUpdates)
+    }
+
+    @Test func wideningFromZeroItemWidthAfterRevealInvalidatesStaleSizes() async {
+        let paddedHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: ListLayout(horizontalPadding: 20), laysOutItems: true, concurrency: 4,
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+        controller.attach(paddedHost)
+        let items = (0..<40).map { WrappingItem(id: "w\($0)") }
+        controller.setItems(items)
+        #expect(await eventually { !controller.isAwaitingInitialAlignment })
+        #expect(await eventually { controller.backfill == .idle })
+        let initialWidth = controller.itemWidth
+        #expect(initialWidth == 360)
+
+        // Narrow below horizontalPadding * 2 so itemWidth becomes 0, then widen to a different width.
+        paddedHost.viewport = DisplayViewport(size: CGSize(width: 30, height: 300))
+        controller.viewportDidChange()
+        #expect(controller.itemWidth == 0)
+
+        paddedHost.viewport = DisplayViewport(size: CGSize(width: 240, height: 300))
+        controller.viewportDidChange()
+        #expect(controller.itemWidth == 200)
+        // Visible item w0 (0..<1200) is re-prepared immediately, and offscreen keptBand item w1 (1200..<2400) via backfill.
+        #expect(controller.preparedEntry(forItemID: "w0")?.key.width == 200)
+        #expect(await eventually { controller.preparedEntry(forItemID: "w1")?.key.width == 200 })
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),

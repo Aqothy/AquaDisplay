@@ -207,7 +207,6 @@ struct LineFitter {
         let isFiniteLimit = TextLayoutEngine.hasFiniteWidth(availableWidth)
         var maxChars =
             isFiniteLimit ? max(Self.minTruncationSlice, Int(ceil(availableWidth))) : Self.unboundedTruncationSlice
-        var trimmedBySegments = false
         // Bound the Core Text input slice using pre-measured segment widths so long lines do not
         // shape hundreds of hidden tail characters only to truncate them away.
         if isFiniteLimit, !hasBiDiUnits,
@@ -235,11 +234,7 @@ struct LineFitter {
                 }
                 let visW = seg.visibleWidth > 0 ? cumW + Double(seg.visibleWidth) : cumW
                 if visW > limitW {
-                    let bound = max(1, Int(seg.end) - start)
-                    if bound < maxChars {
-                        maxChars = bound
-                        trimmedBySegments = true
-                    }
+                    maxChars = min(maxChars, max(1, Int(seg.end) - start))
                     break
                 }
                 cumW += Double(seg.totalWidth)
@@ -255,13 +250,6 @@ struct LineFitter {
                 ns.getCharacters(basePtr, range: NSRange(location: base + start, length: scanLen))
                 var offset = 0
                 while offset < scanLen && !TextLayoutEngine.endsLine(basePtr[offset]) { offset += 1 }
-                // CTLineCreateTruncatedLine adds baseLine's trailing whitespace to its width budget,
-                // so strip trailing spaces when we artificially capped the slice mid-line.
-                if trimmedBySegments, offset == scanLen, start + offset < paragraphLength {
-                    while offset > 0, FontWidthTable.isTrailingWhitespace(basePtr[offset - 1]) {
-                        offset -= 1
-                    }
-                }
                 scanEnd = start + offset
                 if scanEnd < paragraphLength, offset > 0,
                     UTF16.isLeadSurrogate(basePtr[offset - 1])
@@ -607,19 +595,19 @@ struct LineFitter {
     }
 
     static func metrics(of line: CTLine) -> LineFontMetrics {
+        let baselineOffsetKey = kCTBaselineOffsetAttributeName as String
         var metrics = LineFontMetrics.zero
         for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
             var a: CGFloat = 0
             var d: CGFloat = 0
             var l: CGFloat = 0
             _ = CTRunGetTypographicBounds(run, CFRange(), &a, &d, &l)
-            if CTRunGetGlyphCount(run) > 0 {
-                var firstPos = CGPoint.zero
-                CTRunGetPositions(run, CFRange(location: 0, length: 1), &firstPos)
-                if firstPos.y != 0 {
-                    a = max(0, a + firstPos.y)
-                    d = max(0, d - firstPos.y)
-                }
+            if let offset = ((CTRunGetAttributes(run) as NSDictionary)[baselineOffsetKey] as? NSNumber)?.doubleValue,
+                offset != 0
+            {
+                let shift = CGFloat(offset)
+                a = max(0, a + shift)
+                d = max(0, d - shift)
             }
             metrics.formMax(LineFontMetrics(ascent: Float(a), descent: Float(d), leading: Float(l)))
         }

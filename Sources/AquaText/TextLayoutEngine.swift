@@ -271,53 +271,50 @@ public enum TextLayoutEngine {
             return (attr, CTLineCreateWithAttributedString(attr))
         }
 
+        // Core Text adds baseLine's trailing whitespace to CTLineCreateTruncatedLine's width budget,
+        // and hard-break truncation also trims trailing spaces before appending the token.
+        var trimmedEnd = range.upperBound
+        while trimmedEnd > range.lowerBound {
+            let u = ns.character(at: trimmedEnd - 1)
+            if FontWidthTable.isTrailingWhitespace(u) || FontWidthTable.isTrailingIgnorable(u) {
+                trimmedEnd -= 1
+            } else {
+                break
+            }
+        }
+        let trimmedRange = range.lowerBound..<trimmedEnd
         let baseAttr = StyledText.attributedSlice(
-            of: ns, range: range, runs: runs, colors: colors,
+            of: ns, range: trimmedRange, runs: runs, colors: colors,
             includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection)
         let baseLine = CTLineCreateWithAttributedString(baseAttr)
 
         let finiteLimit = hasFiniteWidth(availableWidth)
         if finiteLimit, LineFitter.visibleWidth(of: baseLine) > Double(availableWidth) {
             let sampleOffset: Int
-            if let first = run(at: range.lowerBound, in: runs),
-                first.range.upperBound >= range.upperBound
+            if let first = run(at: trimmedRange.lowerBound, in: runs),
+                first.range.upperBound >= trimmedRange.upperBound
             {
-                sampleOffset = range.lowerBound
+                sampleOffset = trimmedRange.lowerBound
             } else {
                 let cut = CTLineGetStringIndexForPosition(
                     baseLine, CGPoint(x: max(0, availableWidth), y: 0))
                 let localSample =
                     cut > 0 && cut != kCFNotFound
-                    ? min(cut - 1, max(0, range.count - 1))
+                    ? min(cut - 1, max(0, trimmedRange.count - 1))
                     : 0
-                sampleOffset = range.lowerBound + localSample
+                sampleOffset = trimmedRange.lowerBound + localSample
             }
             let tokenLine = makeToken(samplingAt: sampleOffset)?.1
             return CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
                 ?? tokenLine ?? baseLine
         }
 
-        // Hard-break truncation: the line fits on its own, so trim trailing spaces and append the token.
-        var trimmedEnd = range.upperBound
-        while trimmedEnd > range.lowerBound {
-            let u = ns.character(at: trimmedEnd - 1)
-            if u == 0x20 || u == 0x09 {
-                trimmedEnd -= 1
-            } else {
-                break
-            }
-        }
+        // Hard-break truncation: the line fits on its own, so append the token.
         let sampleOffset = trimmedEnd > range.lowerBound ? trimmedEnd - 1 : range.lowerBound
         guard let (tokenAttr, tokenLine) = makeToken(samplingAt: sampleOffset) else {
             return baseLine
         }
-        let trimmedRange = range.lowerBound..<trimmedEnd
-        let combined = NSMutableAttributedString(
-            attributedString: trimmedRange == range
-                ? baseAttr
-                : StyledText.attributedSlice(
-                    of: ns, range: trimmedRange, runs: runs, colors: colors,
-                    includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection))
+        let combined = NSMutableAttributedString(attributedString: baseAttr)
         combined.append(tokenAttr)
         let combinedLine = CTLineCreateWithAttributedString(combined)
         if finiteLimit, LineFitter.visibleWidth(of: combinedLine) > Double(availableWidth) {

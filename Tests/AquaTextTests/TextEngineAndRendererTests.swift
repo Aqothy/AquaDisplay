@@ -667,7 +667,8 @@ struct TextEngineAndRendererTests {
             includeStyleIndex: true)
         var decs: [TextDecoration] = []
         TextRenderer.appendInlineDecorations(
-            of: ctLine, runs: layout.prepared.runs, lineX: line.x, baseline: line.baseline, into: &decs)
+            of: ctLine, runs: layout.prepared.runs, lineX: line.x, baseline: line.baseline,
+            isRTL: line.bidiIsRTL, into: &decs)
         func drawRef(_ dec: TextDecoration) {
             guard let cg = dec.color.flatMap(colors.resolve) else { return }
             ref.setFillColor(cg)
@@ -860,5 +861,70 @@ struct TextEngineAndRendererTests {
         let lrmLayout = TextLayoutEngine.layout(withLRM, width: fitW + 0.5)
         #expect(lrmLayout.lines.count == 2)
         #expect(lrmLayout.lines[0].range == 0..<10)
+    }
+
+    @Test func truncationWithTrailingSpacesDoesNotOverflowWidth() {
+        let singleLine = TextLayoutOptions(maximumNumberOfLines: 1)
+        let wrapped = TextLayoutEngine.layout(
+            StyledText("The quick brown fox     \nNext line", font: TextTestFonts.body),
+            width: 120, options: singleLine)
+        #expect(wrapped.isTruncated)
+        #expect(wrapped.lines.count == 1)
+        #expect(wrapped.lines[0].width <= 120.5)
+
+        let noWrap = TextLayoutEngine.layout(
+            StyledText("The quick brown fox" + String(repeating: " ", count: 20) + "\u{200E}", font: TextTestFonts.body),
+            width: 100, options: TextLayoutOptions(wraps: false, maximumNumberOfLines: 1))
+        #expect(noWrap.isTruncated)
+        #expect(noWrap.lines.count == 1)
+        #expect(noWrap.lines[0].width <= 100.5)
+    }
+
+    @Test func gposCombiningMarksDoNotInflateMetricsOrMisalignDecorations() {
+        let arabic = "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ"
+        let wrapped = TextLayoutEngine.layout(StyledText(arabic, font: TextTestFonts.body), width: 400)
+        let noWrap = TextLayoutEngine.layout(
+            StyledText(arabic, font: TextTestFonts.body), width: 400,
+            options: TextLayoutOptions(wraps: false))
+        #expect(wrapped.lines.count == 1)
+        #expect(noWrap.lines.count == 1)
+        #expect(abs(wrapped.lines[0].height - noWrap.lines[0].height) < 0.01)
+
+        // Real baselineOffset still expands line height on the Core Text path.
+        var shifted = StyledText()
+        shifted.append("x", font: TextTestFonts.body)
+        shifted.append("2", font: TextTestFonts.body, style: TextRunStyle(baselineOffset: 8))
+        let shiftedLayout = TextLayoutEngine.layout(
+            shifted, width: 400, options: TextLayoutOptions(wraps: false))
+        let plainLayout = TextLayoutEngine.layout(
+            StyledText("x2", font: TextTestFonts.body), width: 400,
+            options: TextLayoutOptions(wraps: false))
+        #expect(shiftedLayout.lines[0].height > plainLayout.lines[0].height + 4)
+
+        // Inline underlines on vocalized Arabic and Hebrew stay contiguous, in bounds, and level within a word.
+        let singleWordArabic = "بِسْمِاللَّهِالرَّحْمَٰنِالرَّحِيمِ"
+        let singleWordLayout = TextLayoutEngine.layout(
+            StyledText(singleWordArabic, font: TextTestFonts.body, style: TextRunStyle(isUnderlined: true)),
+            width: 400)
+        let singleWordUnderlines = singleWordLayout.decorations(forLineAt: 0).filter { $0.kind == .underline }
+        #expect(singleWordUnderlines.count > 1)
+        for dec in singleWordUnderlines {
+            #expect(abs(dec.rect.minY - singleWordUnderlines[0].rect.minY) < 0.01)
+        }
+        for sample in [arabic, "שָׁלוֹם עוֹלָם"] {
+            let layout = TextLayoutEngine.layout(
+                StyledText(sample, font: TextTestFonts.body, style: TextRunStyle(isUnderlined: true)),
+                width: 400)
+            let line = layout.lines[0]
+            let underlines = layout.decorations(forLineAt: 0).filter { $0.kind == .underline }
+            #expect(!underlines.isEmpty)
+            for dec in underlines {
+                #expect(dec.rect.minX >= line.x - 0.1)
+                #expect(dec.rect.maxX <= line.x + line.width + 0.1)
+            }
+            for i in 1..<underlines.count {
+                #expect(abs(underlines[i].rect.minX - underlines[i - 1].rect.maxX) < 0.1)
+            }
+        }
     }
 }

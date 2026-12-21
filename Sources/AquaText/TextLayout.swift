@@ -206,7 +206,7 @@ public struct TextLayout: Sendable {
         var result: [TextDecoration] = []
         TextRenderer.appendInlineDecorations(
             of: ctLine, runs: prepared.runs,
-            lineX: line.x, baseline: line.baseline, into: &result)
+            lineX: line.x, baseline: line.baseline, isRTL: line.bidiIsRTL, into: &result)
         return result
     }
 
