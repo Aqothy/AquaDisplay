@@ -595,17 +595,14 @@ struct LineFitter {
     }
 
     static func metrics(of line: CTLine) -> LineFontMetrics {
-        let baselineOffsetKey = kCTBaselineOffsetAttributeName as String
         var metrics = LineFontMetrics.zero
         for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
             var a: CGFloat = 0
             var d: CGFloat = 0
             var l: CGFloat = 0
             _ = CTRunGetTypographicBounds(run, CFRange(), &a, &d, &l)
-            if let offset = ((CTRunGetAttributes(run) as NSDictionary)[baselineOffsetKey] as? NSNumber)?.doubleValue,
-                offset != 0
-            {
-                let shift = CGFloat(offset)
+            let shift = TextLayoutEngine.baselineOffset(of: run)
+            if shift != 0 {
                 a = max(0, a + shift)
                 d = max(0, d - shift)
             }

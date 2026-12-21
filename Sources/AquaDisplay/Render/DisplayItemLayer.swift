@@ -108,35 +108,67 @@ final class DisplayItemLayer: CALayer {
         let row: Int
     }
 
-    private(set) var itemID: String?
-    private(set) var layoutKey: LayoutKey?
-    private(set) var content: any DisplayPreparedItem = EmptyPreparedItem()
+    /// All per-mounted-item state bundled into one value so `resetForReuse()` cannot forget a field.
+    private struct MountedState {
+        var itemID: String?
+        var layoutKey: LayoutKey?
+        var content: any DisplayPreparedItem = EmptyPreparedItem()
+        var paintedRect: CGRect = .zero
+        var colCount = 0
+        var rowCount = 0
+        var selectedRange: Range<Int>?
+        var selectionColor: CGColor?
+        var selectionWindow: CGRect = .null
+        var drawnSelectionRect: CGRect = .null
+        var appearance: DisplayAppearance?
+        var bandColorSpace: CGColorSpace?
+        var placedFrame: CGRect = .null
+        var hasScrollableRegion = false
+        var hasOverlays = false
+        var overlaysKey: LayoutKey?
+        var overlaysVisualRevision = 0
+        var overlaysOrigin: CGPoint?
+    }
+
+    private var mounted = MountedState()
+    var itemID: String? { mounted.itemID }
+    var layoutKey: LayoutKey? { mounted.layoutKey }
+    var content: any DisplayPreparedItem { mounted.content }
     // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
     private var tiles: [TileKey: DisplayBandLayer] = [:]
     private var tilePool: [DisplayBandLayer] = []
     private static let maxPooledBands = 16
-    private var paintedRect: CGRect = .zero
-    private var colCount = 0
-    private var rowCount = 0
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
     private var imageLayers: [(token: String, layer: DisplayImageLayer)] = []
     private var imageLayerPool: [DisplayImageLayer] = []
     private static let maxPooledImageLayers = 16
     private var selectionLayer: CAShapeLayer?
-    private var selectedRange: Range<Int>?
-    private var selectionColor: CGColor?
-    private var selectionWindow: CGRect = .null
-    private var drawnSelectionRect: CGRect = .null
-    private var appearance: DisplayAppearance?
-    private var bandColorSpace: CGColorSpace?
     var placementStamp = 0
-    var placedFrame: CGRect = .null
-    var hasScrollableRegion = false
-    var hasOverlays = false
-    var overlaysKey: LayoutKey?
-    var overlaysVisualRevision = 0
-    var overlaysOrigin: CGPoint?
+    var placedFrame: CGRect {
+        get { mounted.placedFrame }
+        set { mounted.placedFrame = newValue }
+    }
+    var hasScrollableRegion: Bool {
+        get { mounted.hasScrollableRegion }
+        set { mounted.hasScrollableRegion = newValue }
+    }
+    var hasOverlays: Bool {
+        get { mounted.hasOverlays }
+        set { mounted.hasOverlays = newValue }
+    }
+    var overlaysKey: LayoutKey? {
+        get { mounted.overlaysKey }
+        set { mounted.overlaysKey = newValue }
+    }
+    var overlaysVisualRevision: Int {
+        get { mounted.overlaysVisualRevision }
+        set { mounted.overlaysVisualRevision = newValue }
+    }
+    var overlaysOrigin: CGPoint? {
+        get { mounted.overlaysOrigin }
+        set { mounted.overlaysOrigin = newValue }
+    }
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
@@ -147,34 +179,34 @@ final class DisplayItemLayer: CALayer {
         colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
     ) {
         let sameItem =
-            self.itemID == itemID && self.appearance === appearance
+            mounted.itemID == itemID && mounted.appearance === appearance
             && contentsScale == scale
-            && bandColorSpace == colorSpace
+            && mounted.bandColorSpace == colorSpace
         guard
-            !sameItem || layoutKey != entry.key
-                || content.visualRevision != entry.content.visualRevision
+            !sameItem || mounted.layoutKey != entry.key
+                || mounted.content.visualRevision != entry.content.visualRevision
         else {
             return
         }
-        let unchanged = sameItem ? entry.content.unchangedHeight(from: content) : 0
-        self.itemID = itemID
-        layoutKey = entry.key
-        self.appearance = appearance
+        let unchanged = sameItem ? entry.content.unchangedHeight(from: mounted.content) : 0
+        mounted.itemID = itemID
+        mounted.layoutKey = entry.key
+        mounted.appearance = appearance
         contentsScale = scale
-        bandColorSpace = colorSpace
-        content = entry.content
+        mounted.bandColorSpace = colorSpace
+        mounted.content = entry.content
         configureShape(appearance: appearance)
         configureBands(
             bounds: entry.content.paintedBounds(
                 in: CGSize(width: bounds.width, height: entry.size.height)),
             scale: scale, unchangedHeight: unchanged)
-        if selectedRange != nil { drawSelection() }
+        if mounted.selectedRange != nil { drawSelection() }
     }
 
     func showSelection(_ range: Range<Int>?, color: CGColor) {
-        guard range != selectedRange || color != selectionColor else { return }
-        selectedRange = range
-        selectionColor = color
+        guard range != mounted.selectedRange || color != mounted.selectionColor else { return }
+        mounted.selectedRange = range
+        mounted.selectionColor = color
         drawSelection()
     }
 
@@ -203,22 +235,22 @@ final class DisplayItemLayer: CALayer {
     }
 
     private func drawSelection() {
-        let hasRegion = (content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-        guard let range = selectedRange, let color = selectionColor,
+        let hasRegion = (mounted.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
+        guard let range = mounted.selectedRange, let color = mounted.selectionColor,
             !hasRegion,
-            let selectable = content as? any SelectablePreparedItem
+            let selectable = mounted.content as? any SelectablePreparedItem
         else {
             selectionLayer?.isHidden = true
             selectionLayer?.path = nil
-            drawnSelectionRect = .null
+            mounted.drawnSelectionRect = .null
             return
         }
         let oversized = exceedsSelectionLayerCap
         let frame: CGRect
         if !oversized {
             frame = bounds
-        } else if !selectionWindow.isNull {
-            frame = selectionWindow
+        } else if !mounted.selectionWindow.isNull {
+            frame = mounted.selectionWindow
         } else {
             frame = CGRect(
                 x: bounds.minX, y: bounds.minY,
@@ -240,32 +272,36 @@ final class DisplayItemLayer: CALayer {
         layer.fillColor = color
         layer.path = path
         layer.isHidden = false
-        drawnSelectionRect = frame
+        mounted.drawnSelectionRect = frame
     }
 
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
         if exceedsSelectionLayerCap {
-            selectionWindow = clampedSelectionWindow(for: rect, visible: visible)
-            if selectedRange != nil {
+            mounted.selectionWindow = clampedSelectionWindow(for: rect, visible: visible)
+            if mounted.selectedRange != nil {
                 let required =
-                    visible.isNull ? selectionWindow : visible.intersection(selectionWindow)
-                if !required.isNull, !required.isEmpty, !drawnSelectionRect.contains(required) {
+                    visible.isNull ? mounted.selectionWindow : visible.intersection(mounted.selectionWindow)
+                if !required.isNull, !required.isEmpty, !mounted.drawnSelectionRect.contains(required) {
                     drawSelection()
                 }
             }
         }
-        guard let appearance, colCount > 0, rowCount > 0, !rect.isNull, !rect.isEmpty else {
+        guard let appearance = mounted.appearance, mounted.colCount > 0, mounted.rowCount > 0,
+            !rect.isNull, !rect.isEmpty
+        else {
             return
         }
         let draws = frameDraws ?? FrameBandDraws()
         defer { if frameDraws == nil { draws.draw() } }
-        let minCol = max(0, Int(floor((rect.minX - paintedRect.minX) / Self.bandWidth)))
+        let minCol = max(0, Int(floor((rect.minX - mounted.paintedRect.minX) / Self.bandWidth)))
         let maxCol = min(
-            colCount - 1, Int(floor((rect.maxX - paintedRect.minX - 0.001) / Self.bandWidth)))
-        let minRow = max(0, Int(floor((rect.minY - paintedRect.minY) / Self.bandHeight)))
+            mounted.colCount - 1,
+            Int(floor((rect.maxX - mounted.paintedRect.minX - 0.001) / Self.bandWidth)))
+        let minRow = max(0, Int(floor((rect.minY - mounted.paintedRect.minY) / Self.bandHeight)))
         let maxRow = min(
-            rowCount - 1, Int(floor((rect.maxY - paintedRect.minY - 0.001) / Self.bandHeight)))
+            mounted.rowCount - 1,
+            Int(floor((rect.maxY - mounted.paintedRect.minY - 0.001) / Self.bandHeight)))
         guard minCol <= maxCol, minRow <= maxRow else { return }
         for row in minRow...maxRow {
             for col in minCol...maxCol {
@@ -287,8 +323,9 @@ final class DisplayItemLayer: CALayer {
         let syncForVisible = !visible.isNull && band.frame.intersects(visible)
         guard syncForVisible || !band.isPending else { return }
         let raster = BandRaster(
-            content: content, appearance: appearance, rect: band.frame,
-            scale: contentsScale, colorSpace: bandColorSpace ?? DisplayRasterizer.defaultColorSpace)
+            content: mounted.content, appearance: appearance, rect: band.frame,
+            scale: contentsScale,
+            colorSpace: mounted.bandColorSpace ?? DisplayRasterizer.defaultColorSpace)
         if syncForVisible {
             draws.add(band, raster)
             return
@@ -311,37 +348,21 @@ final class DisplayItemLayer: CALayer {
 
     @MainActor
     func resetForReuse() {
-        itemID = nil
-        layoutKey = nil
-        content = EmptyPreparedItem()
-        appearance = nil
-        bandColorSpace = nil
-        placedFrame = .null
-        hasScrollableRegion = false
-        hasOverlays = false
-        overlaysKey = nil
-        overlaysVisualRevision = 0
-        overlaysOrigin = nil
-        selectedRange = nil
-        selectionWindow = .null
-        drawnSelectionRect = .null
+        mounted = MountedState()
         selectionLayer?.isHidden = true
         selectionLayer?.path = nil
-        paintedRect = .zero
-        colCount = 0
-        rowCount = 0
         for (key, band) in tiles { recycle(key, band) }
         releaseImageLayers()
         shape?.isHidden = true
     }
 
     private func tileFrame(col: Int, row: Int) -> CGRect {
-        let left = paintedRect.minX + CGFloat(col) * Self.bandWidth
-        let top = paintedRect.minY + CGFloat(row) * Self.bandHeight
+        let left = mounted.paintedRect.minX + CGFloat(col) * Self.bandWidth
+        let top = mounted.paintedRect.minY + CGFloat(row) * Self.bandHeight
         return CGRect(
             x: left, y: top,
-            width: min(Self.bandWidth, paintedRect.maxX - left),
-            height: min(Self.bandHeight, paintedRect.maxY - top))
+            width: min(Self.bandWidth, mounted.paintedRect.maxX - left),
+            height: min(Self.bandHeight, mounted.paintedRect.maxY - top))
     }
 
     @MainActor
@@ -370,17 +391,17 @@ final class DisplayItemLayer: CALayer {
             !bounds.isNull && !bounds.isInfinite
             && bounds.width.isFinite && bounds.height.isFinite
             && bounds.width > 0 && bounds.height > 0
-        paintedRect = hasPaint ? bounds : .zero
-        rowCount = hasPaint ? Int(ceil(bounds.height / Self.bandHeight)) : 0
-        colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0
+        mounted.paintedRect = hasPaint ? bounds : .zero
+        mounted.rowCount = hasPaint ? Int(ceil(bounds.height / Self.bandHeight)) : 0
+        mounted.colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0
         for (key, band) in tiles {
-            guard key.row < rowCount, key.col < colCount else {
+            guard key.row < mounted.rowCount, key.col < mounted.colCount else {
                 recycle(key, band)
                 continue
             }
             let frame = tileFrame(col: key.col, row: key.row)
             // A single-column band keeps its bitmap when only the painted width changed: its lines did not.
-            let widthMatches = colCount == 1 || band.frame.width == frame.width
+            let widthMatches = mounted.colCount == 1 || band.frame.width == frame.width
             if band.isCurrent || band.isPending, band.frame.origin == frame.origin,
                 band.frame.height == frame.height,
                 widthMatches, frame.maxY <= unchangedHeight

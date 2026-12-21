@@ -75,6 +75,7 @@ public final class DisplayController {
     @ObservationIgnored private(set) var pendingRestorePlace: DisplaySavedPlace?
     @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
+    @ObservationIgnored var lastRequestedFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
     @ObservationIgnored private var revealTimeoutTask: Task<Void, Never>?
 
@@ -282,11 +283,15 @@ public final class DisplayController {
         let needsWork = needsWorkAfterUpdate
         needsPlacementAfterUpdate = false
         needsWorkAfterUpdate = false
+        updateFrameUpdates()
         // Place before scheduling off-main work: a host that places synchronously (macOS) prepares
         // visible items in `ensureVisibleItemsReady`, so `scheduleWork()` skips them instead of
         // duplicating them in the background.
         if needsPlacement { host?.setNeedsItemPlacement() }
         if needsWork { scheduleWork() }
+        #if DEBUG
+            assertInvariants()
+        #endif
     }
 
     func requestPlacement() {
@@ -311,10 +316,17 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    func updateFrameUpdates() {
+    var desiredFrameUpdates: Bool {
         let needsActivityTicks =
-            activity != .idle || isLiveWidthResizing || isLiveScrolling || hasPendingInboxDrain
-        host?.setNeedsFrameUpdates(endJump != nil || externalNeedsFrameUpdates || needsActivityTicks)
+            activity != .idle || hasPendingInboxDrain
+            || (!isAwaitingInitialAlignment && (isLiveWidthResizing || isLiveScrolling))
+        return endJump != nil || externalNeedsFrameUpdates || needsActivityTicks
+    }
+
+    func updateFrameUpdates() {
+        let needed = desiredFrameUpdates
+        lastRequestedFrameUpdates = needed
+        host?.setNeedsFrameUpdates(needed)
     }
 
     /// Advances active animated end-jumps, invokes ``onFrameTick``, drains any remaining batched
@@ -395,7 +407,8 @@ public final class DisplayController {
         urgentGeneration &+= 1
         backfillGeneration &+= 1
         let (uGen, bGen) = (urgentGeneration, backfillGeneration)
-        Task { await queue.cancelAll(urgentGeneration: uGen, backfillGeneration: bGen) }
+        queue.enqueueCancelAll(urgentGeneration: uGen, backfillGeneration: bGen)
+        lastRequestedFrameUpdates = false
         host.setNeedsFrameUpdates(false)
         if self.host === host { self.host = nil }
     }

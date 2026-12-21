@@ -199,8 +199,7 @@ extension DisplayController {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
         guard !jobs.isEmpty else { return }
-        let gen = urgentGeneration
-        Task { await queue.submit(urgent: jobs, generation: gen) }
+        queue.enqueueUrgent(jobs, generation: urgentGeneration)
     }
 
     /// Updates ``appearance`` and triggers re-layout if ``DisplayAppearance/themeVersion`` changed,
@@ -213,8 +212,10 @@ extension DisplayController {
             clearMeasuredItemSizes()
             if configuration.laysOutItems {
                 scheduleWork()
-                backfill = .needsRebuild
-                syncBackfillPause()
+                if !isAwaitingInitialAlignment {
+                    backfill = .needsRebuild
+                    syncBackfillPause()
+                }
             }
             requestPlacement()
         } else if visualChanged {
@@ -387,7 +388,7 @@ extension DisplayController {
         case .needsRebuild:
             scheduleBackfill()
         case .running:
-            Task { await queue.resumeBackfillIfNeeded() }
+            queue.enqueueResumeBackfill()
         case .idle:
             break
         }
@@ -417,8 +418,7 @@ extension DisplayController {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
         urgentGeneration &+= 1
-        let gen = urgentGeneration
-        Task { await queue.submit(urgent: urgentJobs, generation: gen) }
+        queue.enqueueUrgent(urgentJobs, generation: urgentGeneration)
         if urgentJobs.isEmpty { checkWarm() }
     }
 
@@ -432,8 +432,7 @@ extension DisplayController {
             backfill = .needsRebuild
             setBackfillPaused(true)
             backfillGeneration &+= 1
-            let gen = backfillGeneration
-            Task { await queue.setBackfill([], generation: gen) }
+            queue.enqueueBackfill([], generation: backfillGeneration)
             return
         }
         let (screen, top) = (max(1, viewport.visibleHeight), viewportTop)
@@ -444,8 +443,7 @@ extension DisplayController {
         backfill = jobs.isEmpty ? .idle : .running
         setBackfillPaused(shouldPauseBackfill)
         backfillGeneration &+= 1
-        let gen = backfillGeneration
-        Task { await queue.setBackfill(jobs, generation: gen) }
+        queue.enqueueBackfill(jobs, generation: backfillGeneration)
     }
 
     private func job(for index: Int, priority: Int) -> LayoutQueue.Job? {

@@ -353,7 +353,7 @@ public enum TextRenderer {
         into out: inout [TextDecoration]
     ) {
         let fontKey = kCTFontAttributeName as String
-        var runX = lineX - (isRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
+        var runX = TextLayoutEngine.visualStartX(of: ctLine, lineX: lineX, isRTL: isRTL)
         for run in (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []) {
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }

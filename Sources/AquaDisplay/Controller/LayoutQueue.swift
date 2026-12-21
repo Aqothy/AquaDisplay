@@ -54,6 +54,19 @@ actor LayoutQueue {
             themeVersion: Int)
     }
 
+    private enum Command: Sendable {
+        case submitUrgent([Job], generation: Int)
+        case setBackfill([Job], generation: Int)
+        case resumeBackfill
+        case cancelAll(urgentGeneration: Int, backfillGeneration: Int)
+    }
+
+    private struct MailboxState {
+        var commands: [Command] = []
+        var isDrainScheduled = false
+    }
+
+    private let mailbox = Mutex<MailboxState>(MailboxState())
     private var urgent: [String: Job] = [:]
     // Sorted by descending priority so popLast() takes the nearest item in O(1).
     private var backfillStack: [Job] = []
@@ -91,6 +104,61 @@ actor LayoutQueue {
             .expand(
                 sourceID: source.id, sourceVersion: version, constraint: constraint,
                 themeVersion: context.themeVersion)
+        }
+    }
+
+    nonisolated func enqueueUrgent(_ jobs: [Job], generation: Int) {
+        enqueue(.submitUrgent(jobs, generation: generation))
+    }
+
+    nonisolated func enqueueBackfill(_ jobs: [Job], generation: Int) {
+        enqueue(.setBackfill(jobs, generation: generation))
+    }
+
+    nonisolated func enqueueResumeBackfill() {
+        enqueue(.resumeBackfill)
+    }
+
+    nonisolated func enqueueCancelAll(urgentGeneration: Int, backfillGeneration: Int) {
+        enqueue(.cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration))
+    }
+
+    private nonisolated func enqueue(_ command: Command) {
+        let shouldSchedule = mailbox.withLock { s -> Bool in
+            s.commands.append(command)
+            guard !s.isDrainScheduled else { return false }
+            s.isDrainScheduled = true
+            return true
+        }
+        if shouldSchedule {
+            Task(priority: .userInitiated) { [weak self] in await self?.drainMailbox() }
+        }
+    }
+
+    private func drainMailbox() {
+        while true {
+            let batch = mailbox.withLock { s -> [Command] in
+                if s.commands.isEmpty {
+                    s.isDrainScheduled = false
+                    return []
+                }
+                let out = s.commands
+                s.commands.removeAll(keepingCapacity: true)
+                return out
+            }
+            guard !batch.isEmpty else { return }
+            for command in batch {
+                switch command {
+                case .submitUrgent(let jobs, let generation):
+                    submit(urgent: jobs, generation: generation)
+                case .setBackfill(let jobs, let generation):
+                    setBackfill(jobs, generation: generation)
+                case .resumeBackfill:
+                    resumeBackfillIfNeeded()
+                case .cancelAll(let urgentGeneration, let backfillGeneration):
+                    cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration)
+                }
+            }
         }
     }
 

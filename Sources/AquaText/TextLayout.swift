@@ -184,8 +184,8 @@ public struct TextLayout: Sendable {
                     visualWidth: lineComplexBiDi
                         ? CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)) : 0))
         }
-        let visualStartX =
-            line.x - (line.bidiIsRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
+        let visualStartX = TextLayoutEngine.visualStartX(
+            of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
         let info = ShapedLineInfo(
             caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi,
             visualStartX: visualStartX)

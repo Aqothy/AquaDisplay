@@ -1,0 +1,61 @@
+name: Verify AquaDisplay
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Nightly extended chaos fuzz & sanitizer soak (07:00 UTC)
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_scale:
+        description: "AQUADISPLAY_FUZZ_SCALE multiplier"
+        default: "25"
+        required: false
+
+jobs:
+  pr-gate:
+    name: Build, Oracles, Fuzz, Sanitizers & Formal Proofs
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Install Lean 4 (elan)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install TLA+ Tools (TLC)
+        run: |
+          mkdir -p "$HOME/.cache/tla"
+          curl -fsSL -o "$HOME/.cache/tla/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+
+      - name: Run Full Verification Gate (Tier 2)
+        env:
+          TLA2TOOLS_JAR: ${{ runner.home }}/.cache/tla/tla2tools.jar
+        run: ./scripts/verify.sh --full
+
+  nightly-soak:
+    name: Extended Chaos Fuzz & ASan/TSan Soak
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extended Fuzz & Oracle Soak
+        env:
+          AQUADISPLAY_FUZZ_SCALE: ${{ inputs.fuzz_scale || '50' }}
+        run: swift test --filter "CoreTextDifferentialOracleTests|DataStructureOracleTests|StateMachineFuzzTests|EngineFuzzTests"
+
+      - name: Address Sanitizer (ASan)
+        run: swift test --sanitize=address --filter "AquaTextTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests"
+
+      - name: Thread Sanitizer (TSan)
+        run: swift test --sanitize=thread --filter "LayoutQueueAndRenderTests|RegressionTests|StateMachineFuzzTests"

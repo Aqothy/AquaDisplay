@@ -257,7 +257,7 @@
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             switch action {
-            case #selector(copy(_:)): controller?.hasValidSelection == true
+            case #selector(copy(_:)): controller?.hasNonEmptySelection == true
             case #selector(selectAll(_:)): hasText
             default: false
             }

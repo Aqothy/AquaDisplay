@@ -183,7 +183,7 @@
                 controller.setSelection(controller.wordRange(around: hit))
             }
             let hasSelection =
-                controller.hasValidSelection
+                controller.hasNonEmptySelection
                 && (hit != nil || linkURL == nil && isPointNearSelection(point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
@@ -289,7 +289,7 @@
                 didHandleKeyCommand = true
                 perform(selector, with: nil)
             case #selector(cancelOperation(_:)):
-                if controller.hasValidSelection {
+                if controller.hasNonEmptySelection {
                     didHandleKeyCommand = true
                     controller.setSelection(nil)
                 }
@@ -316,7 +316,7 @@
         }
 
         public override func cancelOperation(_ sender: Any?) {
-            if controller.hasValidSelection {
+            if controller.hasNonEmptySelection {
                 controller.setSelection(nil)
             } else {
                 nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender)
@@ -400,7 +400,7 @@
             if returnType == nil,
                 let sendType,
                 sendType == .string || sendType == Self.legacyStringPboardType,
-                controller.hasValidSelection
+                controller.hasNonEmptySelection
             {
                 return self
             }
@@ -471,7 +471,7 @@
         public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
             switch menuItem.action {
             case #selector(copy(_:)), #selector(lookUp(_:)):
-                controller.hasValidSelection
+                controller.hasNonEmptySelection
             case #selector(selectAll(_:)):
                 !controller.items.isEmpty
             default:

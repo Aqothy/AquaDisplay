@@ -238,6 +238,22 @@ public enum TextLayoutEngine {
         return ctLine
     }
 
+    /// Visual x-origin of the leftmost glyph run in `ctLine`, accounting for Core Text's negative
+    /// left shift on RTL lines with trailing whitespace.
+    @inline(__always)
+    static func visualStartX(of ctLine: CTLine, lineX: CGFloat, isRTL: Bool) -> CGFloat {
+        lineX - (isRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
+    }
+
+    /// Explicit baseline shift (`kCTBaselineOffsetAttributeName`) on `run`, ignoring GPOS mark
+    /// attachment offsets.
+    @inline(__always)
+    static func baselineOffset(of run: CTRun) -> CGFloat {
+        let attrs = CTRunGetAttributes(run) as NSDictionary
+        guard let num = attrs[kCTBaselineOffsetAttributeName as String] as? NSNumber else { return 0 }
+        return CGFloat(num.doubleValue)
+    }
+
     static func lineAvailableWidth(
         for line: TextLine, in prepared: PreparedText, layoutWidth: CGFloat
     ) -> CGFloat {

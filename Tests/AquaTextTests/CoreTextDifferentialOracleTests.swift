@@ -1,0 +1,358 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Testing
+
+@testable import AquaText
+
+/// Universal Core Text differential oracle for `AquaText`.
+///
+/// Scales cleanly via `AQUADISPLAY_FUZZ_SCALE` (default `1` for fast local/CI checks, `10` for
+/// PR gates, `100+` for extended fuzz runs). Covers all geometry outputs (`range`, `x`, `width`,
+/// `height`, `baseline`, `bidiIsRTL`, `isTruncated`), incremental `previous:`, `resized(toWidth:)`,
+/// inline decorations, wrapped RTL selection/links, CRLF cluster boundaries, code tab intervals,
+/// and rendered pixel parity against `CTLineDraw`.
+@Suite(.serialized) struct CoreTextDifferentialOracleTests {
+    private static let scale: Int = max(
+        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+
+    private static let corpusPieces: [String] = [
+        "alpha ", "beta-gamma ", "12:34 ", "$(.5) ", "AVToWaVe ", "office fluffy ",
+        "日本語の文章。", "「引用」", "Кириллица ",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ", "مرحبا بالعالم ",
+        "שָׁלוֹם עוֹלָם ", "שלום ", "हिन्दी ", "ภาษาไทยไม่มีช่องว่าง",
+        "👩🏽‍💻 ", "🇨🇦🇯🇵 ", "café ", "e\u{301}\u{302} ",
+        "a\tb ", "\tindent ", "     ", "word\u{200E} ", "soft\u{00AD}hyphen ",
+        "non\u{00A0}breaking ", "narrow\u{202F}nbsp ", "zero\u{200B}width ",
+        "superlongunbrokenidentifier0123456789 ", "— ", "«quoted» ", "(paren) ",
+    ]
+
+    private static let oracleFonts: [TextFont] = {
+        let base: [TextFont] = [
+            TextTestFonts.body,
+            TextTestFonts.body.with(bold: true, italic: false),
+            TextTestFonts.code,
+        ]
+        let named = ["Georgia", "Futura-Medium", "Didot"].map {
+            TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil))
+        }
+        return base + named
+    }()
+
+    private static func randomStyled(
+        _ rng: inout TextTestRNG,
+        includeLineEndings: Bool,
+        allowCustomShaping: Bool,
+        allowDecorations: Bool
+    ) -> StyledText {
+        var styled = StyledText()
+        let count = rng.int(in: 2..<14)
+        let asciiOnly = rng.int(in: 0..<4) == 0
+        let asciiPieces = corpusPieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
+        let lineEndings = ["\n", "\r\n", "\r", "\u{2028}"]
+
+        for _ in 0..<count {
+            var piece = rng.pick(asciiOnly ? asciiPieces : corpusPieces)
+            if includeLineEndings, rng.int(in: 0..<6) == 0 {
+                piece += rng.pick(lineEndings)
+            }
+            let font = rng.pick(oracleFonts)
+            let tracking: CGFloat = allowCustomShaping && rng.int(in: 0..<10) == 0 ? 0.5 : 0
+            let baselineOffset: CGFloat =
+                allowCustomShaping && rng.int(in: 0..<10) == 0 ? (rng.int(in: 0..<2) == 0 ? 4 : -3) : 0
+            let underlined = allowDecorations && rng.int(in: 0..<6) == 0
+            let struck = allowDecorations && rng.int(in: 0..<8) == 0
+            let bg: TextColor? = allowDecorations && rng.int(in: 0..<8) == 0 ? .secondary : nil
+            styled.append(
+                piece, font: font,
+                style: TextRunStyle(
+                    backgroundColor: bg, isUnderlined: underlined, isStruck: struck,
+                    tracking: tracking, baselineOffset: baselineOffset))
+        }
+        return styled
+    }
+
+    private static func splitParagraphs(_ ns: NSString, includeLineSeparator: Bool = false) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var start = 0
+        var i = 0
+        while i < ns.length {
+            let u = ns.character(at: i)
+            if u == 0x0A || u == 0x2029 || (includeLineSeparator && u == 0x2028) {
+                ranges.append(start..<(i + 1))
+                start = i + 1
+                i += 1
+            } else if u == 0x0D {
+                let end = (i + 1 < ns.length && ns.character(at: i + 1) == 0x0A) ? i + 2 : i + 1
+                ranges.append(start..<end)
+                start = end
+                i = end
+            } else {
+                i += 1
+            }
+        }
+        if start < ns.length { ranges.append(start..<ns.length) }
+        return ranges
+    }
+
+    @Test(arguments: 0..<4)
+    func fullGeometryAlignmentTruncationAndResizeOracle(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0x0AAC_1000 ^ seed)
+        let widths: [CGFloat] = [85, 160, 310, 540]
+        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
+        let iterations = 16 * Self.scale
+
+        for _ in 0..<iterations {
+            var styled = Self.randomStyled(
+                &rng, includeLineEndings: true, allowCustomShaping: true, allowDecorations: false)
+            let alignment = rng.pick(alignments)
+            styled.paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
+            let wraps = rng.int(in: 0..<5) != 0
+            let maxLines = rng.int(in: 0..<4) == 0 ? rng.int(in: 1..<4) : 0
+            let options = TextLayoutOptions(
+                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2,
+                wraps: wraps,
+                maximumNumberOfLines: maxLines)
+            let prepared = PreparedText(styled, options: options)
+
+            for width in widths {
+                let layout = prepared.fit(width: width)
+                let ctx = "seed=\(seed) w=\(width) wraps=\(wraps) maxLines=\(maxLines) align=\(alignment) text=\(styled.text.debugDescription)"
+
+                // 1. Structural & bounds invariants.
+                if maxLines > 0 {
+                    #expect(layout.lines.count <= maxLines, "\(ctx)")
+                }
+                var cursor = 0
+                var prevTop: CGFloat = -1
+                for (li, line) in layout.lines.enumerated() {
+                    #expect(line.range.lowerBound == cursor, "\(ctx) line \(li)")
+                    #expect(line.range.upperBound > line.range.lowerBound, "\(ctx) line \(li)")
+                    #expect(line.height > 0 && line.height.isFinite, "\(ctx) line \(li)")
+                    #expect(line.width >= 0 && line.width.isFinite, "\(ctx) line \(li)")
+                    #expect(line.x.isFinite, "\(ctx) line \(li)")
+                    #expect(line.top >= prevTop - 0.001, "\(ctx) line \(li)")
+                    prevTop = line.top
+                    cursor = line.range.upperBound
+
+                    // Truncated line must never overflow availableWidth (catches trailing-space budget bug).
+                    if line.isTruncated {
+                        let msg = "truncated overflow \(line.width) > \(width): \(ctx)"
+                        #expect(line.width <= width + 0.75, "\(msg)")
+                    }
+                    // Alignment x-origin invariant against current line's bidiIsRTL.
+                    if wraps, !line.isJustified, line.width <= width {
+                        let expectedX: CGFloat =
+                            switch alignment {
+                            case .leading: 0
+                            case .trailing: max(0, width - line.width)
+                            case .center: max(0, (width - line.width) / 2)
+                            case .natural, .justified: line.bidiIsRTL ? max(0, width - line.width) : 0
+                            }
+                        let msg = "x=\(line.x) expected=\(expectedX) rtl=\(line.bidiIsRTL) \(ctx)"
+                        #expect(abs(line.x - expectedX) <= 0.1, "\(msg)")
+                    }
+                }
+                if !layout.isTruncated {
+                    let msg = "coverage gap \(cursor) != \(styled.length): \(ctx)"
+                    #expect(cursor == styled.length, "\(msg)")
+                }
+
+                // 2. resized(toWidth:) must match fresh fit(width:) bit-for-bit.
+                let altWidth = rng.pick(widths)
+                let resized = layout.resized(toWidth: altWidth)
+                let freshAlt = prepared.fit(width: altWidth)
+                #expect(resized.lines == freshAlt.lines, "resized mismatch \(ctx)")
+                #expect(resized.size == freshAlt.size, "resized size mismatch \(ctx)")
+            }
+
+            // 3. Incremental PreparedText(previous:) must match fresh preparation exactly.
+            var grown = styled
+            grown.append(rng.pick([" appended", "\nsecond", "\r\nمرحبا"]), font: TextTestFonts.body)
+            let incremental = PreparedText(grown, options: options, previous: prepared)
+            let freshGrown = PreparedText(grown, options: options)
+            let w = rng.pick(widths)
+            #expect(incremental.fit(width: w).lines == freshGrown.fit(width: w).lines)
+        }
+    }
+
+    @Test(arguments: 0..<3)
+    func coreTextLineHeightAndBreakParityOracle(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0xC07E_5000 ^ seed)
+        let widths: [CGFloat] = [95, 190, 380]
+        let iterations = 15 * Self.scale
+
+        for _ in 0..<iterations {
+            // Focus on single-paragraph and multi-paragraph non-custom-shaping lines where Core Text
+            // CTTypesetter gives an exact ground truth for range, visible width, and line height.
+            let styled = Self.randomStyled(
+                &rng, includeLineEndings: true, allowCustomShaping: false, allowDecorations: false)
+            let wraps = rng.int(in: 0..<3) != 0
+            let prepared = PreparedText(styled, options: TextLayoutOptions(wraps: wraps))
+            let ns = styled.text as NSString
+            let paraRanges = Self.splitParagraphs(ns, includeLineSeparator: !wraps)
+
+            for width in widths {
+                let layout = prepared.fit(width: width)
+                let ctx = "seed=\(seed) w=\(width) wraps=\(wraps) text=\(styled.text.debugDescription)"
+                var lineCursor = 0
+                for para in paraRanges {
+                    let attr = StyledText.attributedSlice(
+                        of: ns, range: para, runs: styled.runs, baseWritingDirection: nil)
+                    var expected: [(range: Range<Int>, width: CGFloat, height: CGFloat)] = []
+                    if wraps {
+                        let ts = CTTypesetterCreateWithAttributedString(attr)
+                        var off = 0
+                        while off < para.count {
+                            let len = CTTypesetterSuggestLineBreak(ts, off, Double(width))
+                            guard len > 0 else { break }
+                            let ctLine = CTTypesetterCreateLine(ts, CFRange(location: off, length: len))
+                            let visW = CGFloat(
+                                max(0, CTLineGetTypographicBounds(ctLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(ctLine)))
+                            let m = LineFitter.metrics(of: ctLine)
+                            let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
+                            expected.append(((para.lowerBound + off)..<(para.lowerBound + off + len), visW, h))
+                            off += len
+                        }
+                    } else {
+                        let baseDir: CTWritingDirection? =
+                            lineCursor < layout.lines.count
+                            ? (layout.lines[lineCursor].bidiIsRTL ? .rightToLeft : .leftToRight)
+                            : nil
+                        let noWrapAttr = StyledText.attributedSlice(
+                            of: ns, range: para, runs: styled.runs, baseWritingDirection: baseDir)
+                        let ctLine = CTLineCreateWithAttributedString(noWrapAttr)
+                        let visW = CGFloat(
+                            max(0, CTLineGetTypographicBounds(ctLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(ctLine)))
+                        let m = LineFitter.metrics(of: ctLine)
+                        let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
+                        expected.append((para, visW, h))
+                    }
+                    let actual = Array(layout.lines.dropFirst(lineCursor).prefix(expected.count))
+                    #expect(actual.map(\.range) == expected.map(\.range), "break mismatch \(ctx)")
+                    for (a, e) in zip(actual, expected) where a.range == e.range {
+                        let sub = ns.substring(with: NSRange(location: a.range.lowerBound, length: a.range.count))
+                        let wMsg = "line \(a.range) \(sub.debugDescription) rtl=\(a.bidiIsRTL) width \(a.width) vs \(e.width) \(ctx)"
+                        let hMsg = "line \(a.range) \(sub.debugDescription) height \(a.height) vs \(e.height) \(ctx)"
+                        #expect(abs(a.width - e.width) <= 0.05, "\(wMsg)")
+                        #expect(abs(a.height - e.height) <= 1.0, "\(hMsg)")
+                    }
+                    lineCursor += actual.count
+                }
+            }
+        }
+    }
+
+    @Test(arguments: 0..<3)
+    func decorationsSelectionCaretsLinksAndCodeTabsOracle(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xDEC0_2000 ^ seed)
+        let url = try #require(URL(string: "https://example.com/oracle"))
+
+        // 1. Decorations & hit-testing on decorated multi-script text (Arabic harakat, Hebrew niqqud, BiDi, CRLF).
+        let tricky = [
+            "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+            "שָׁלוֹם עוֹלָם שָׁלוֹם",
+            "Hello مرحبا 123\r\nשָׁלוֹם world",
+            "Alpha\r\nBeta\rGamma\u{2028}Delta",
+        ]
+        for sample in tricky {
+            var styled = StyledText()
+            let linkIdx = styled.link(url)
+            styled.append(
+                sample, font: TextTestFonts.body,
+                style: TextRunStyle(isUnderlined: true, isStruck: true, linkIndex: linkIdx))
+            let prepared = PreparedText(styled)
+            for width in [CGFloat(120), 260, 420] {
+                let layout = prepared.fit(width: width)
+                let ns = sample as NSString
+                for (i, line) in layout.lines.enumerated() {
+                    let decs = layout.decorations(forLineAt: i)
+                    let underlines = decs.filter { $0.kind == .underline }
+                    #expect(!underlines.isEmpty)
+                    for u in underlines {
+                        #expect(u.rect.width >= 0 && u.rect.minY.isFinite)
+                        #expect(u.rect.maxX <= line.x + line.width + 0.5)
+                    }
+                    // Every caret and hit-test offset must respect grapheme cluster boundaries (including CRLF GB3).
+                    for probeX in [line.x - 10, line.x, line.x + line.width / 2, line.x + line.width + 10] {
+                        let off = layout.offset(closestTo: CGPoint(x: probeX, y: line.top + line.height / 2))
+                        #expect(off >= 0 && off <= ns.length)
+                        if off > 0, off < ns.length {
+                            #expect(TextLayoutEngine.startsCluster(ns, at: off), "split cluster at \(off) in \(sample.debugDescription)")
+                        }
+                    }
+                    // Link hit inside visible center of each non-whitespace line must resolve.
+                    if line.width > 4 {
+                        #expect(
+                            layout.link(at: CGPoint(x: line.x + line.width / 2, y: line.top + line.height / 2))
+                                == url)
+                    }
+                }
+            }
+        }
+
+        // 2. Code mode tabInterval <= 0 resolves to single-character advance identically across ASCII & non-ASCII.
+        for tabInterval in [CGFloat(-8), 0, TextTestFonts.codeTabInterval] {
+            let codeSamples = [
+                "\tlet x = 1\t// ascii",
+                "\tlet s = \"café\tمرحبا\"\t// non-ascii",
+            ]
+            for code in codeSamples {
+                let prepared = PreparedText(
+                    code: code, font: TextTestFonts.code, tabInterval: tabInterval)
+                let layout = prepared.fit(width: 600)
+                #expect(layout.lines.count == 1)
+                let line = layout.lines[0]
+                let endCaret = try #require(layout.caretRect(for: code.utf16.count))
+                #expect(abs(endCaret.minX - (line.x + line.width)) <= 0.1)
+                // Random interior carets are monotonic for pure ASCII code.
+                if code.utf8.allSatisfy({ $0 < 0x80 }) {
+                    var prevX: CGFloat = -1
+                    for off in 0...code.utf16.count {
+                        let x = try #require(layout.caretRect(for: off)).minX
+                        #expect(x >= prevX - 0.01)
+                        prevX = x
+                    }
+                }
+            }
+        }
+
+        // 3. Random pixel parity against direct CTLineDraw across scripts, CRLF, alignment, and truncation.
+        let pixelCases = 4 * Self.scale
+        for _ in 0..<pixelCases {
+            var styled = Self.randomStyled(
+                &rng, includeLineEndings: true, allowCustomShaping: false, allowDecorations: false)
+            let alignment = rng.pick([TextAlignment.natural, .leading, .center, .trailing])
+            styled.paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
+            let maxLines = rng.int(in: 0..<3) == 0 ? 2 : 0
+            let layout = PreparedText(
+                styled, options: TextLayoutOptions(maximumNumberOfLines: maxLines)
+            ).fit(width: 240)
+            guard !layout.lines.isEmpty, layout.size.width > 0, layout.size.height > 0 else { continue }
+            let scale = 2
+            let w = Int(ceil(max(240, layout.size.width)) + 16) * scale
+            let h = Int(ceil(layout.size.height) + 16) * scale
+            let colors = TextTestFonts.blackColors
+            let ours = try TextTestRender.drawTopDown(
+                layout, origin: CGPoint(x: 8, y: 8), width: w, height: h, scale: scale, colors: colors)
+            let ref = try #require(TextTestRender.bitmapContext(width: w, height: h))
+            ref.translateBy(x: 0, y: CGFloat(h))
+            ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            ref.translateBy(x: 8, y: 8)
+            for line in layout.lines {
+                let ctLine = TextLayoutEngine.shapedCTLine(
+                    for: layout.prepared, line: line, layoutWidth: layout.availableWidth,
+                    colors: colors, includeStyleIndex: false)
+                ref.saveGState()
+                ref.scaleBy(x: 1, y: -1)
+                ref.textMatrix = .identity
+                ref.textPosition = CGPoint(x: line.x, y: -line.baseline)
+                CTLineDraw(ctLine, ref)
+                ref.restoreGState()
+            }
+            if TextTestRender.pixels(ref).contains(where: { $0 != 0 }) {
+                TextTestRender.assertPixelParity(ours, ref)
+            }
+        }
+    }
+}

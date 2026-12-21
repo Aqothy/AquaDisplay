@@ -60,3 +60,34 @@ trailing_whitespace:
 
 redundant_discardable_let:
   ignore_swiftui_view_bodies: true
+
+custom_rules:
+  no_ctrun_positions_outside_measurer:
+    name: "No CTRunGetPositions Outside ParagraphMeasurer"
+    included: "Sources/AquaText/.*\\.swift"
+    excluded: "Sources/AquaText/ParagraphMeasurer\\.swift"
+    regex: "\\bCTRunGetPositions(Ptr)?\\s*\\("
+    message: "Do not use CTRunGetPositions for run x-origin or baseline offset (GPOS combining marks break it). Use TextLayoutEngine.visualStartX / baselineOffset + CTRunGetTypographicBounds."
+    severity: error
+
+  no_unstructured_queue_task:
+    name: "No Unstructured LayoutQueue Task"
+    included: "Sources/AquaDisplay/.*\\.swift"
+    regex: "Task\\s*\\{\\s*await\\s+queue\\."
+    message: "Send LayoutQueue commands through the FIFO mailbox (queue.enqueueUrgent / enqueueBackfill / enqueueResumeBackfill / enqueueCancelAll), not bare unstructured Tasks."
+    severity: error
+
+  no_direct_frame_updates:
+    name: "No Direct setNeedsFrameUpdates"
+    included: "Sources/AquaDisplay/Controller/.*\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController\\.swift"
+    regex: "host\\??\\.setNeedsFrameUpdates\\("
+    message: "Always route frame-update state changes through DisplayController.updateFrameUpdates() so lastRequestedFrameUpdates stays in sync."
+    severity: error
+
+  no_raw_lf_only_split_in_controller:
+    name: "No Raw 0x0A Paragraph Split"
+    included: "Sources/AquaDisplay/Controller/.*\\.swift"
+    regex: "character\\(at:[^\\)]+\\)\\s*==\\s*0x0A"
+    message: "Do not split paragraphs on 0x0A alone; use NSString.getParagraphStart or TextLayoutEngine.endsLine so CRLF, CR, and U+2029 are handled."
+    severity: error

@@ -1,0 +1,5 @@
+name = "AquaProofs"
+defaultTargets = ["AquaProofs"]
+
+[[lean_lib]]
+name = "AquaProofs"

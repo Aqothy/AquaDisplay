@@ -139,7 +139,7 @@ extension DisplayController {
         return (p0.index, p0.offset) <= (p1.index, p1.offset) ? (p0, p1) : (p1, p0)
     }
 
-    var hasValidSelection: Bool {
+    var hasNonEmptySelection: Bool {
         orderedSelection().map { $0.start != $0.end } ?? false
     }
 
