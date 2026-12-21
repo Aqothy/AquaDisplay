@@ -106,6 +106,70 @@ import Foundation
             return violations
         }
 
+        /// Projection of `DisplayController` onto the abstract state variables of
+        /// `Specs/tla/ControllerQueue.tla` for trace validation and state-machine fuzzing.
+        struct AbstractState: Equatable {
+            let phase: String
+            let hasItems: Bool
+            let viewportPresent: Bool
+            let itemWidthPositive: Bool
+            let endJump: Bool
+            let liveScroll: Bool
+            let liveResizeWidth: Bool
+            let selectionActive: Bool
+            let activityFrames: Int
+            let backfill: String
+            let pendingInboxDrain: Bool
+            let deferredBackfill: Int
+            let urgentGen: Int
+            let backfillGen: Int
+            let needsFrameUpdates: Bool
+
+            var tlaRecord: String {
+                func b(_ value: Bool) -> String { value ? "TRUE" : "FALSE" }
+                return """
+                [phase |-> "\(phase)", hasItems |-> \(b(hasItems)), \
+                viewportPresent |-> \(b(viewportPresent)), itemWidthPositive |-> \(b(itemWidthPositive)), \
+                endJump |-> \(b(endJump)), liveScroll |-> \(b(liveScroll)), \
+                liveResizeWidth |-> \(b(liveResizeWidth)), selectionActive |-> \(b(selectionActive)), \
+                activityFrames |-> \(activityFrames), backfill |-> "\(backfill)", \
+                pendingInboxDrain |-> \(b(pendingInboxDrain)), deferredBackfill |-> \(deferredBackfill), \
+                urgentGen |-> \(urgentGen), backfillGen |-> \(backfillGen), \
+                needsFrameUpdates |-> \(b(needsFrameUpdates))]
+                """
+            }
+        }
+
+        var abstractState: AbstractState {
+            let activityFrames: Int =
+                switch activity {
+                case .idle: 0
+                case .active(let remaining, _): remaining
+                }
+            let backfillName: String =
+                switch backfill {
+                case .idle: "idle"
+                case .running: "running"
+                case .needsRebuild: "needsRebuild"
+                }
+            return AbstractState(
+                phase: isAwaitingInitialAlignment ? "awaitingReveal" : "active",
+                hasItems: !items.isEmpty,
+                viewportPresent: host?.viewport != nil,
+                itemWidthPositive: itemWidth > 0,
+                endJump: endJump != nil,
+                liveScroll: isLiveScrolling,
+                liveResizeWidth: isLiveWidthResizing,
+                selectionActive: selection != nil,
+                activityFrames: activityFrames,
+                backfill: backfillName,
+                pendingInboxDrain: hasPendingInboxDrain,
+                deferredBackfill: deferredBackfillResults.isEmpty ? 0 : 1,
+                urgentGen: urgentGeneration,
+                backfillGen: backfillGeneration,
+                needsFrameUpdates: lastRequestedFrameUpdates)
+        }
+
         func assertInvariants() {
             let violations = checkInvariants()
             assert(

@@ -226,6 +226,7 @@ import Testing
         queue.enqueueCancelAll(urgentGeneration: 3, backfillGeneration: 3)
         queue.enqueueUrgent([job(GatedItem(id: "keep-u4"))], generation: 4)
         queue.enqueueBackfill([job(GatedItem(id: "keep-b4"))], generation: 4)
+        await queue.flushMailbox()
         gate.open()
 
         let waitEnd = ContinuousClock.now + .seconds(2)
@@ -319,7 +320,9 @@ struct StateMachineFuzzTests {
         return actions
     }
 
-    private static func replay(_ actions: [Action], pinsToEnd: Bool) async -> String? {
+    private static func replay(
+        _ actions: [Action], pinsToEnd: Bool, traceOut: UnsafeMutablePointer<[DisplayController.AbstractState]>? = nil
+    ) async -> String? {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         host.deliversFrameTicks = true
         host.animatesJumps = true
@@ -331,6 +334,33 @@ struct StateMachineFuzzTests {
                 scrollBehavior: ScrollBehavior(
                     anchorEdge: pinsToEnd ? .bottom : .top, pinsToEnd: pinsToEnd)))
         controller.attach(host)
+        var trace: [DisplayController.AbstractState] = [controller.abstractState]
+        func recordAndCheckTransition(stepLabel: String) -> String? {
+            let prev = trace[trace.count - 1]
+            let cur = controller.abstractState
+            trace.append(cur)
+            if prev.phase == "active", cur.phase != "active" {
+                return "\(stepLabel): phase regressed from active to \(cur.phase)"
+            }
+            if prev.phase == "awaitingReveal", cur.phase == "active",
+                !(cur.hasItems && cur.viewportPresent && cur.itemWidthPositive)
+            {
+                return "\(stepLabel): revealed without items/viewport/positive width"
+            }
+            if cur.urgentGen < prev.urgentGen || cur.backfillGen < prev.backfillGen {
+                return "\(stepLabel): non-monotonic generations (\(prev.urgentGen),\(prev.backfillGen)) -> (\(cur.urgentGen),\(cur.backfillGen))"
+            }
+            if prev.backfill != "running", cur.backfill == "running", cur.backfillGen <= prev.backfillGen {
+                return "\(stepLabel): backfill entered running without advancing backfillGen"
+            }
+            if cur.phase == "awaitingReveal", cur.backfill != "idle" {
+                return "\(stepLabel): backfill \(cur.backfill) during awaitingReveal"
+            }
+            if !cur.viewportPresent, cur.endJump {
+                return "\(stepLabel): endJump active while viewport is nil"
+            }
+            return nil
+        }
         let mounter = DisplayItemMounter(container: CALayer())
         var nextID = 0
         var savedViewport = DisplayViewport(size: CGSize(width: 400, height: 300))
@@ -465,6 +495,7 @@ struct StateMachineFuzzTests {
             case .viewportNilToggle:
                 if host.viewport != nil {
                     host.viewport = nil
+                    controller.viewportDidChange()
                 } else {
                     host.viewport = savedViewport
                     controller.viewportDidChange()
@@ -525,7 +556,10 @@ struct StateMachineFuzzTests {
                 placeIfPossible()
             }
 
-            // Per-step invariant checks.
+            // Per-step invariant & TLA+ transition checks.
+            if let transitionErr = recordAndCheckTransition(stepLabel: "step \(step) (\(action))") {
+                return transitionErr
+            }
             let violations = controller.checkInvariants(checkFullIndex: true)
             if !violations.isEmpty {
                 return "step \(step) (\(action)): \(violations.joined(separator: "; "))"
@@ -584,6 +618,10 @@ struct StateMachineFuzzTests {
             try? await Task.sleep(for: .milliseconds(2))
         }
 
+        if let transitionErr = recordAndCheckTransition(stepLabel: "final convergence") {
+            return transitionErr
+        }
+        traceOut?.pointee = trace
         let finalViolations = controller.checkInvariants(checkFullIndex: true)
         if !finalViolations.isEmpty {
             return "final invariants: \(finalViolations.joined(separator: "; "))"
@@ -640,6 +678,51 @@ struct StateMachineFuzzTests {
                 Shrunk (\(minimal.count) steps): \(shrunkError)
                 Trace: \(minimal.map { String(describing: $0) }.joined(separator: " -> "))
                 """)
+        }
+    }
+
+    @Test func controllerTraceRefinesTLASpec() async throws {
+        // Exercises every abstract transition in ControllerQueue.tla in a real DisplayController
+        // and optionally writes a TLA+ TraceData module for TLC trace validation.
+        let actions: [Action] = [
+            .themeBump,
+            .append(count: 16, customGroup: false),
+            .waitReveal,
+            .tick(4),
+            .mountAndPlace,
+            .scroll(frac: 0),
+            .jumpToEnd(animated: true),
+            .viewportNilToggle,
+            .viewportNilToggle,
+            .resizeWidth(20),
+            .resizeWidth(420),
+            .selectRange(aFrac: 10, bFrac: 60),
+            .streamLast,
+            .clearSelection,
+            .liveResizeToggle,
+            .resizeWidth(500),
+            .liveResizeToggle,
+            .liveScrollToggle,
+            .scroll(frac: 40),
+            .liveScrollToggle,
+            .themeBump,
+            .tick(6),
+            .mountAndPlace,
+        ]
+        var trace: [DisplayController.AbstractState] = []
+        let err = await Self.replay(actions, pinsToEnd: true, traceOut: &trace)
+        #expect(err == nil, "Trace replay error: \(err ?? "")")
+        #expect(trace.count >= 20)
+        if let outPath = ProcessInfo.processInfo.environment["AQUADISPLAY_TLA_TRACE_OUT"], !outPath.isEmpty {
+            let body = trace.map { "  " + $0.tlaRecord }.joined(separator: ",\n")
+            let module = """
+                ---------------------------- MODULE TraceData ----------------------------
+                Trace == <<
+                \(body)
+                >>
+                ==========================================================================
+                """
+            try module.write(toFile: outPath, atomically: true, encoding: .utf8)
         }
     }
 }

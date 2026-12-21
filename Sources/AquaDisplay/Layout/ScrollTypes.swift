@@ -157,38 +157,31 @@ public struct DisplayMeasuredSizes: Equatable, Sendable {
     }
 }
 
-struct FollowState: Equatable, Sendable {
-    private(set) var isFollowing: Bool
-    private(set) var resumesWhenEndBecomesVisible: Bool
+enum FollowState: Equatable, Sendable {
+    case following
+    case pausedForExpansion
+    case detached
 
     init(isFollowing: Bool = true) {
-        self.isFollowing = isFollowing
-        self.resumesWhenEndBecomesVisible = isFollowing
+        self = isFollowing ? .following : .detached
     }
 
+    var isFollowing: Bool { self == .following }
+
     mutating func note(_ scroll: ScrollFollowPolicy.ReaderScroll) {
-        switch scroll {
-        case .awayFromEnd:
-            isFollowing = false
-            resumesWhenEndBecomesVisible = false
-        case .reachedEnd:
-            isFollowing = true
-            resumesWhenEndBecomesVisible = true
-        }
+        self = scroll == .reachedEnd ? .following : .detached
     }
 
     mutating func noteEndVisible(_ isVisible: Bool) {
-        if isVisible, resumesWhenEndBecomesVisible { isFollowing = true }
+        if isVisible, self == .pausedForExpansion { self = .following }
     }
 
     mutating func noteExpansion() {
-        isFollowing = false
-        resumesWhenEndBecomesVisible = true
+        self = .pausedForExpansion
     }
 
     mutating func noteJumpToEnd() {
-        isFollowing = true
-        resumesWhenEndBecomesVisible = true
+        self = .following
     }
 }
 

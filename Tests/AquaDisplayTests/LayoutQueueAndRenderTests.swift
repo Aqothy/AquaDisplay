@@ -41,6 +41,7 @@ struct LayoutQueueAndRenderTests {
         }
         queue.enqueueUrgent([job1], generation: 1)
         queue.enqueueUrgent([job2], generation: 2)
+        await queue.flushMailbox()
         gate.open()
 
         for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
@@ -120,6 +121,7 @@ private struct DirectTextPrepared: DisplayPreparedItem {
     }
 }
 
+@Suite(.serialized)
 @MainActor
 struct BandPlacementTests {
     // Pooled surfaces are rounded up to size buckets, so a band's bitmap is often taller than the band:
@@ -271,6 +273,7 @@ struct BandPlacementTests {
             rect: CGRect(x: 0, y: 0, width: 333, height: 333), scale: 2,
             colorSpace: DisplayRasterizer.defaultColorSpace)
         let band = DisplayBandLayer()
+        defer { band.release() }
         let freed = FreedThread()
         do {
             let bitmap = try #require(BandRasterizer.bitmap(raster))

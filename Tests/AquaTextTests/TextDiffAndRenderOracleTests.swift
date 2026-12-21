@@ -1,0 +1,290 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Testing
+
+@testable import AquaText
+
+/// Pixel-level `TextDiff.unchangedHeight` oracle, `TextRenderer` real-`CGContext` raster + hit-test
+/// round-trip oracle, and `PreparedText(code:)` differential oracle.
+@Suite(.serialized) struct TextDiffAndRenderOracleTests {
+    private static let scale: Int = max(
+        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+
+    private static let pieces: [String] = [
+        "hello ", "world ", "alpha-beta ", "12:34 ", "AVTo ", "fluffy ",
+        "日本語", "مرحبا ", "بِسْمِ ", "שלום ", "👩🏽‍💻 ", "café ", "e\u{301} ",
+        "a\tb ", "   ", "\n", "\r\n", "\u{2028}",
+    ]
+
+    private static let colors: TextColorMap = {
+        let primary = CGColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
+        let secondary = CGColor(srgbRed: 0.15, green: 0.45, blue: 0.85, alpha: 1)
+        let tertiary = CGColor(srgbRed: 0.85, green: 0.25, blue: 0.2, alpha: 1)
+        return TextColorMap(primary: primary, secondary: secondary, tertiary: tertiary)
+    }()
+
+    private static func makeStyled(
+        from chunks: [(text: String, font: TextFont, style: TextRunStyle)],
+        alignment: TextAlignment = .natural
+    ) -> StyledText {
+        var styled = StyledText()
+        for chunk in chunks {
+            styled.append(chunk.text, font: chunk.font, style: chunk.style)
+        }
+        styled.paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
+        return styled
+    }
+
+    @Test(arguments: 0..<3)
+    func textDiffUnchangedHeightMatchesActualRenderedPixels(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xD1FF_0000 ^ seed)
+        let fonts: [TextFont] = [
+            TextTestFonts.body,
+            TextTestFonts.body.with(bold: true, italic: false),
+            TextTestFonts.code,
+        ]
+        let palette: [TextColor] = [.primary, .secondary, .tertiary]
+        let widths: [CGFloat] = [140, 220, 320]
+        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
+
+        for iteration in 0..<(10 * Self.scale) {
+            let chunkCount = rng.int(in: 4..<12)
+            var chunks: [(text: String, font: TextFont, style: TextRunStyle)] = []
+            for _ in 0..<chunkCount {
+                let text = rng.pick(Self.pieces)
+                let font = rng.pick(fonts)
+                let style = TextRunStyle(
+                    color: rng.pick(palette),
+                    backgroundColor: rng.int(in: 0..<6) == 0 ? .tertiary : nil,
+                    isUnderlined: rng.int(in: 0..<6) == 0,
+                    isStruck: rng.int(in: 0..<8) == 0)
+                chunks.append((text, font, style))
+            }
+
+            let align = rng.pick(alignments)
+            let beforeStyled = Self.makeStyled(from: chunks, alignment: align)
+            let wBefore = rng.pick(widths)
+            let optionsBefore = TextLayoutOptions(
+                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2, wraps: true)
+            let beforeLayout = PreparedText(beforeStyled, options: optionsBefore).fit(width: wBefore)
+
+            // Apply a realistic mutation: streaming append, middle edit, style-only tweak, or width change.
+            var afterChunks = chunks
+            var wAfter = wBefore
+            var optionsAfter = optionsBefore
+            switch rng.int(in: 0..<6) {
+            case 0:
+                afterChunks.append((rng.pick(Self.pieces), rng.pick(fonts), TextRunStyle()))
+            case 1 where !afterChunks.isEmpty:
+                let idx = rng.int(in: 0..<afterChunks.count)
+                afterChunks[idx].text = rng.pick(Self.pieces)
+            case 2 where !afterChunks.isEmpty:
+                let idx = rng.int(in: 0..<afterChunks.count)
+                afterChunks[idx].style.color = rng.pick(palette)
+                afterChunks[idx].style.isUnderlined.toggle()
+            case 3 where !afterChunks.isEmpty:
+                let idx = rng.int(in: 0..<afterChunks.count)
+                afterChunks[idx].style.backgroundColor =
+                    afterChunks[idx].style.backgroundColor == nil ? .secondary : nil
+            case 4:
+                wAfter = rng.pick(widths)
+            default:
+                optionsAfter = TextLayoutOptions(lineSpacing: optionsBefore.lineSpacing + 1, wraps: true)
+            }
+
+            let afterStyled = Self.makeStyled(from: afterChunks, alignment: align)
+            let afterLayout = PreparedText(
+                afterStyled, options: optionsAfter, previous: beforeLayout.prepared
+            ).fit(width: wAfter)
+
+            let unchanged = TextDiff.unchangedHeight(beforeLayout, afterLayout)
+            #expect(unchanged >= 0 && !unchanged.isNaN, "seed=\(seed) iter=\(iteration)")
+            if unchanged <= 0 { continue }
+
+            let canvasW = Int(ceil(max(wBefore, wAfter, beforeLayout.size.width, afterLayout.size.width))) + 8
+            let canvasH = Int(ceil(max(beforeLayout.size.height, afterLayout.size.height))) + 4
+            guard canvasW > 0, canvasH > 0, canvasW <= 800, canvasH <= 1200 else { continue }
+
+            let scale = 2
+            let ctxBefore = try TextTestRender.drawTopDown(
+                beforeLayout, origin: .zero, width: canvasW * scale, height: canvasH * scale,
+                scale: scale, colors: Self.colors)
+            let ctxAfter = try TextTestRender.drawTopDown(
+                afterLayout, origin: .zero, width: canvasW * scale, height: canvasH * scale,
+                scale: scale, colors: Self.colors)
+
+            let pxBefore = TextTestRender.pixels(ctxBefore)
+            let pxAfter = TextTestRender.pixels(ctxAfter)
+            let rowBytes = ctxBefore.bytesPerRow
+            let maxCheckY =
+                unchanged.isInfinite
+                ? canvasH * scale
+                : min(canvasH * scale, Int(floor(unchanged * CGFloat(scale))))
+            guard maxCheckY > 0 else { continue }
+
+            // Core Graphics bitmap memory starts at the top visual row (row 0) under our top-down CTM.
+            var mismatchedBytes = 0
+            for visualRow in 0..<maxCheckY {
+                let start = visualRow * rowBytes
+                let end = start + rowBytes
+                for i in start..<end where abs(Int(pxBefore[i]) - Int(pxAfter[i])) > 4 {
+                    mismatchedBytes += 1
+                }
+            }
+            #expect(
+                mismatchedBytes == 0,
+                "TextDiff.unchangedHeight=\(unchanged) over-reported pixel invariance (\(mismatchedBytes) bytes differ in top \(maxCheckY)px): seed=\(seed) iter=\(iteration)"
+            )
+        }
+    }
+
+    @Test(arguments: 0..<3)
+    func rendererHitTestCaretAndSelectionRectsOracle(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xAE4D_0000 ^ seed)
+        let fonts: [TextFont] = [
+            TextTestFonts.body,
+            TextTestFonts.code,
+            TextFont(font: CTFontCreateWithName("GeezaPro" as CFString, 15, nil)),
+        ]
+        let widths: [CGFloat] = [90, 180, 320]
+        let url = URL(string: "https://example.com/a")!
+
+        for iteration in 0..<(10 * Self.scale) {
+            var styled = StyledText()
+            let linkIdx = styled.link(url)
+            for j in 0..<rng.int(in: 2..<10) {
+                let piece = rng.pick(Self.pieces)
+                styled.append(
+                    piece, font: rng.pick(fonts),
+                    style: TextRunStyle(
+                        color: .primary,
+                        backgroundColor: j.isMultiple(of: 3) ? .secondary : nil,
+                        isUnderlined: j.isMultiple(of: 2),
+                        isStruck: j.isMultiple(of: 4),
+                        linkIndex: j == 1 ? linkIdx : nil,
+                        baselineOffset: j == 2 ? 2 : 0))
+            }
+            let maxLines = rng.int(in: 0..<4) == 0 ? 2 : 0
+            let wraps = rng.int(in: 0..<4) != 0
+            let layout = PreparedText(
+                styled, options: TextLayoutOptions(wraps: wraps, maximumNumberOfLines: maxLines)
+            ).fit(width: rng.pick(widths))
+            let ns = styled.text as NSString
+            let ctx = "seed=\(seed) iter=\(iteration) text=\(styled.text.debugDescription)"
+
+            // 1. Render into a real CGContext (exercises fast ASCII, Core Text, decorations under ASan).
+            let rw = max(16, min(800, Int(ceil(max(layout.size.width, layout.availableWidth))) + 8))
+            let rh = max(16, min(1200, Int(ceil(layout.size.height)) + 8))
+            _ = try TextTestRender.drawTopDown(
+                layout, origin: .zero, width: rw, height: rh, scale: 1, colors: Self.colors)
+
+            // 2. Caret rect for every grapheme cluster boundary must be finite and non-negative height.
+            var pos = 0
+            var boundaries: [Int] = [0]
+            while pos < ns.length {
+                let r = TextLayoutEngine.clusterRange(in: ns, at: pos)
+                pos = max(pos + 1, NSMaxRange(r))
+                boundaries.append(pos)
+            }
+            for offset in boundaries {
+                if let caret = layout.caretRect(for: offset) {
+                    #expect(caret.minX.isFinite && caret.minY.isFinite, "caret NaN at \(offset) \(ctx)")
+                    #expect(caret.height > 0 && caret.height.isFinite, "caret height \(caret) \(ctx)")
+                }
+            }
+
+            // 3. Hit-testing across grid points (including outside bounds) must yield valid offsets.
+            let probeXs: [CGFloat] = [-20, 0, layout.availableWidth * 0.25, layout.availableWidth * 0.75, layout.availableWidth + 40]
+            let probeYs: [CGFloat] = [-10, 0, layout.size.height * 0.5, layout.size.height + 20]
+            for py in probeYs {
+                for px in probeXs {
+                    let hit = layout.offset(closestTo: CGPoint(x: px, y: py))
+                    #expect(hit >= 0 && hit <= ns.length, "hit \(hit) out of range 0...\(ns.length) \(ctx)")
+                    _ = layout.link(at: CGPoint(x: px, y: py))
+                }
+            }
+
+            // 4. Selection rects for random ranges must be finite and non-negative size.
+            if boundaries.count >= 2 {
+                for _ in 0..<4 {
+                    let a = rng.pick(boundaries)
+                    let b = rng.pick(boundaries)
+                    let range = min(a, b)..<max(a, b)
+                    let rects = layout.selectionRects(for: range)
+                    for rect in rects {
+                        #expect(
+                            rect.minX.isFinite && rect.minY.isFinite && rect.width >= 0 && rect.height > 0,
+                            "bad selection rect \(rect) for \(range) \(ctx)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(arguments: 0..<3)
+    func preparedCodeWideSliceAndColorSpansOracle(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xC0DE_0000 ^ seed)
+        let tokens = [
+            "let x = 42; ", "\tfunc foo(bar: Int) -> String ", "return \"ok\" ",
+            "/* 日本語 */ ", "// مرحبا ", "😀 ", "\r\n", "\n", "\r",
+        ]
+
+        for iteration in 0..<(8 * Self.scale) {
+            var code = ""
+            // Include at least one very wide ASCII line (>300 chars) to exercise `visibleASCIICodeSlice`.
+            if iteration.isMultiple(of: 2) {
+                code += String(repeating: "abcdef0123456789\t", count: 24) + "\n"
+            }
+            for _ in 0..<rng.int(in: 3..<16) {
+                code += rng.pick(tokens)
+            }
+            let totalUTF16 = code.utf16.count
+            var spans: [TextColorSpan] = []
+            var cursor = 0
+            while cursor < totalUTF16, spans.count < 8 {
+                let start = cursor + rng.int(in: 0..<min(12, totalUTF16 - cursor))
+                let end = min(totalUTF16, start + rng.int(in: 1..<16))
+                if start < end {
+                    spans.append(TextColorSpan(range: start..<end, color: .secondary))
+                }
+                // Occasionally inject an out-of-order span to verify graceful skipping.
+                if rng.int(in: 0..<5) == 0, start > 2 {
+                    spans.append(TextColorSpan(range: 0..<2, color: .tertiary))
+                }
+                cursor = end
+            }
+
+            let tabInterval: CGFloat = rng.int(in: 0..<2) == 0 ? 0 : TextTestFonts.codeTabInterval
+            let prepared = PreparedText(
+                code: code, font: TextTestFonts.code, tabInterval: tabInterval, colorSpans: spans)
+            let layout = prepared.fit(width: 240)
+
+            // Every line must cover the full UTF-16 range contiguously without gaps.
+            var expectedStart = 0
+            for line in layout.lines {
+                #expect(line.range.lowerBound == expectedStart, "code gap seed=\(seed) iter=\(iteration)")
+                #expect(line.width >= 0 && line.width.isFinite)
+                #expect(line.height > 0 && line.height.isFinite)
+                expectedStart = line.range.upperBound
+            }
+            #expect(expectedStart == totalUTF16)
+
+            // Render a clipped window in the middle of the wide line (exercises horizontal slicing).
+            let ctx = try #require(TextTestRender.bitmapContext(width: 260, height: 180))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.translateBy(x: 0, y: -180)
+            ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            TextRenderer.draw(
+                layout, at: CGPoint(x: -180, y: 0),
+                clip: CGRect(x: 0, y: 0, width: 260, height: 180),
+                colors: Self.colors, in: ctx)
+
+            // Hit-testing on wide code lines must always stay in bounds.
+            for x: CGFloat in [-10, 0, 120, 900, 3000] {
+                let hit = layout.offset(closestTo: CGPoint(x: x, y: 8))
+                #expect(hit >= 0 && hit <= totalUTF16)
+            }
+        }
+    }
+}

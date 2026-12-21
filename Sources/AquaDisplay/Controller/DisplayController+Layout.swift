@@ -212,7 +212,7 @@ extension DisplayController {
             clearMeasuredItemSizes()
             if configuration.laysOutItems {
                 scheduleWork()
-                markBackfillNeedsRebuild()
+                backfill = .needsRebuild
                 syncBackfillPause()
             }
             requestPlacement()
@@ -239,17 +239,12 @@ extension DisplayController {
     static let trimDistanceScreens: CGFloat = 2
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
-    func markBackfillNeedsRebuild() {
-        guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
-        backfill = .needsRebuild
-    }
-
     func viewportDidMove() {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         let moved = abs(viewportTop - lastScheduledTop)
         let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
-        if shouldReschedule { markBackfillNeedsRebuild() }
+        if shouldReschedule { backfill = .needsRebuild }
         noteActivity()
         if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
         if shouldReschedule { scheduleWork() }
@@ -432,7 +427,7 @@ extension DisplayController {
     func scheduleBackfill() {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         if updateDepth > 0 {
-            needsBackfillAfterUpdate = true
+            deferredUpdates.insert(.backfill)
             return
         }
         guard itemWidth > 0, let viewport = host?.viewport ?? lastViewport else {

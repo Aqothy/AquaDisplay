@@ -389,6 +389,7 @@ final class RegressionTests {
         queue.enqueueBackfill([first, second], generation: 2)
         #expect(await eventually { gate.runs == 1 })
         queue.enqueueCancelAll(urgentGeneration: 1, backfillGeneration: 1)
+        await queue.flushMailbox()
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["first", "second"] })
     }
@@ -406,6 +407,7 @@ final class RegressionTests {
         #expect(await eventually { gate.runs == 1 })
         queue.enqueueUrgent([Self.job(GatedItem(id: "prefetched"))], generation: 2)
         queue.enqueueUrgent([Self.job(GatedItem(id: "scheduled"))], generation: 2)
+        await queue.flushMailbox()
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["held", "prefetched", "scheduled"] })
     }

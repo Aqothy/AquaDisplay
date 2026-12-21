@@ -135,6 +135,13 @@ actor LayoutQueue {
         }
     }
 
+    #if DEBUG
+        /// Waits until all commands previously enqueued into the FIFO mailbox have been applied.
+        func flushMailbox() {
+            drainMailbox()
+        }
+    #endif
+
     private func drainMailbox() {
         while true {
             let batch = mailbox.withLock { s -> [Command] in
