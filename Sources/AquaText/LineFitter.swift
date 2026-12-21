@@ -37,7 +37,7 @@ struct LineFitter {
     private var hasSpecialEmit = false
     private var justifiesWrapped = false
     private var defaultMetrics = LineFontMetrics.zero
-    private var alignsRight = false
+    private var alignsRTL = false
     private var hasInlineDecorations = false
     private var hasBiDiUnits = false
     private var isFirstLine = true
@@ -67,8 +67,9 @@ struct LineFitter {
         spacingBefore = para.styled.spacingBefore
         alignment = para.styled.alignment
         defaultMetrics = para.defaultMetrics
-        alignsRight = wraps && alignsRTLToWidth && width.isFinite && para.isRTL
-        let simpleIndentOnly = alignment == .leading || (alignment == .natural && !alignsRight)
+        alignsRTL = wraps && alignsRTLToWidth && width.isFinite
+        let simpleIndentOnly =
+            alignment == .leading || (alignment == .natural && !(alignsRTL && para.hasBiDiUnits))
         hasSpecialEmit = maxLines > 0 || !simpleIndentOnly
         justifiesWrapped = alignment == .justified && finiteWidth
         hasInlineDecorations = para.hasInlineDecorations
@@ -181,7 +182,8 @@ struct LineFitter {
             isJustified
             ? indent
             : TextLayoutEngine.lineOriginX(
-                indent: indent, lineWidth: lineWidth, availableWidth: width, isRTL: alignsRight,
+                indent: indent, lineWidth: lineWidth, availableWidth: width,
+                isRTL: alignsRTL && bidiIsRTL,
                 alignment: alignment)
         lines.append(
             TextLine(

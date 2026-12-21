@@ -224,6 +224,24 @@ final class RegressionTests {
         controller.storePreparedItem(
             PreparedEntry(itemID: "a", key: oldKey, content: EmptyPreparedItem(width: 400, height: 99)))
         #expect(controller.preparedEntry(forItemID: "a")?.key == currentKey)
+
+        // Storing an entry for an item that was removed must not leave an orphan in the cache.
+        controller.setItems([])
+        controller.storePreparedItem(
+            PreparedEntry(itemID: "a", key: currentKey, content: EmptyPreparedItem(width: 400, height: 99)))
+        #expect(controller.preparedCount == 0)
+        #expect(controller.preparedEntry(forItemID: "a") == nil)
+    }
+
+    @Test func paragraphRangeExcludesCRLFAndParagraphSeparators() throws {
+        let controller = makeController(laysOutItems: false)
+        controller.setItems([TestTextItem(id: "a", text: "First\r\nSecond\u{2029}Third\rFourth")])
+        let first = try #require(controller.paragraphRange(around: TextPosition(itemID: "a", offset: 2)))
+        #expect(controller.text(from: first.anchor, to: first.focus) == "First")
+        let second = try #require(controller.paragraphRange(around: TextPosition(itemID: "a", offset: 9)))
+        #expect(controller.text(from: second.anchor, to: second.focus) == "Second")
+        let third = try #require(controller.paragraphRange(around: TextPosition(itemID: "a", offset: 16)))
+        #expect(controller.text(from: third.anchor, to: third.focus) == "Third")
     }
 
     // MARK: - Placement

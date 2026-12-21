@@ -318,11 +318,8 @@ final class FontWidthTable: @unchecked Sendable {
     static let coreTextTabInterval: CGFloat = 28
 
     @inline(__always)
-    static func nextTabX(after x: CGFloat, tabInterval: CGFloat, fallbackAdvance: CGFloat)
-        -> CGFloat
-    {
-        guard tabInterval > 0 else { return x + fallbackAdvance }
-        return (floor((x + 0.001) / tabInterval) + 1) * tabInterval
+    static func nextTabX(after x: CGFloat, tabInterval: CGFloat) -> CGFloat {
+        (floor((x + 0.001) / tabInterval) + 1) * tabInterval
     }
 
     @inline(__always)

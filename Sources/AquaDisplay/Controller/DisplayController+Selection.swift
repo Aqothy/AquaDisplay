@@ -821,12 +821,14 @@ extension DisplayController {
         guard let i = itemIndex.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
         let ns = text as NSString
-        var r = ns.paragraphRange(
+        var start = 0
+        var contentsEnd = 0
+        ns.getParagraphStart(
+            &start, end: nil, contentsEnd: &contentsEnd,
             for: NSRange(location: min(max(0, position.offset), ns.length), length: 0))
-        while r.length > 0, ns.character(at: NSMaxRange(r) - 1) == 0x0A { r.length -= 1 }
         return DisplaySelection(
-            anchor: .init(itemID: position.itemID, offset: r.location),
-            focus: .init(itemID: position.itemID, offset: NSMaxRange(r)))
+            anchor: .init(itemID: position.itemID, offset: start),
+            focus: .init(itemID: position.itemID, offset: contentsEnd))
     }
 
     private func rangeAround(_ position: TextPosition, range: (NSString, Int) -> NSRange)

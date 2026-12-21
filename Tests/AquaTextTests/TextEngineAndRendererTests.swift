@@ -546,8 +546,7 @@ struct TextEngineAndRendererTests {
                 #expect(layout.offset(closestTo: CGPoint(x: expectedX, y: caret.midY)) == i)
                 expectedX =
                     byte == 0x09
-                    ? FontWidthTable.nextTabX(
-                        after: expectedX, tabInterval: tabInterval, fallbackAdvance: adv)
+                    ? FontWidthTable.nextTabX(after: expectedX, tabInterval: tabInterval)
                     : expectedX + adv
             }
             let endCaret = try #require(layout.caretRect(for: raw.utf16.count))
@@ -691,21 +690,72 @@ struct TextEngineAndRendererTests {
     }
 
     @Test func multiLineBiDiResizePreservesPerLineDirectionAcrossWidths() {
-        let text = "مرحبا بالعالم Hello world 123\nEnglish line with عربي inside\nשלום עולם!\nPlain line"
-        let prepared = PreparedText(StyledText(text, font: TextTestFonts.body))
-        for width: CGFloat in [120, 220, 400, 800] {
-            let layout = prepared.fit(width: width)
-            let ns = text as NSString
-            var expectedRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: 0)
-            for line in layout.lines {
-                #expect(line.bidiIsRTL == expectedRTL, "width \(width) range \(line.range)")
-                if line.endsWithNewline, line.range.upperBound < ns.length,
-                    TextLayoutEngine.isBiDiParagraphSeparator(ns.character(at: line.range.upperBound - 1))
-                {
-                    expectedRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: line.range.upperBound)
+        for text in [
+            "مرحبا بالعالم Hello world 123\nEnglish line with عربي inside\nשלום עולם!\nPlain line",
+            "English first\nمرحبا بالعالم\nBack to LTR",
+        ] {
+            let prepared = PreparedText(StyledText(text, font: TextTestFonts.body))
+            for width: CGFloat in [120, 220, 400, 800] {
+                let layout = prepared.fit(width: width)
+                let ns = text as NSString
+                var expectedRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: 0)
+                for line in layout.lines {
+                    #expect(line.bidiIsRTL == expectedRTL, "width \(width) range \(line.range)")
+                    let expectedX = expectedRTL ? max(0, width - line.width) : 0
+                    #expect(abs(line.x - expectedX) < 0.01, "width \(width) range \(line.range)")
+                    if line.endsWithNewline, line.range.upperBound < ns.length,
+                        TextLayoutEngine.isBiDiParagraphSeparator(
+                            ns.character(at: line.range.upperBound - 1))
+                    {
+                        expectedRTL = TextLayoutEngine.paragraphIsRTL(
+                            ns, startingAt: line.range.upperBound)
+                    }
                 }
             }
         }
+    }
+
+    @Test func defaultTabIntervalCodeMatchesCoreTextGeometryAndRendering() throws {
+        let font = TextFont.monospaced(size: 13)
+        let code = "\thello\n\t日本語\n\t\tlet x = 1"
+        let layout = PreparedText(code: code, font: font).fit(width: .infinity)
+        let adv = try #require(layout.prepared.codeFontTable).uniformASCIIAdvance
+        let asciiLine = layout.lines[0]
+        let nonASCIILine = layout.lines[1]
+        let ctLine0 = TextLayoutEngine.shapedCTLine(
+            for: layout.prepared, line: asciiLine, layoutWidth: .infinity, colors: nil,
+            includeStyleIndex: false)
+        #expect(abs(asciiLine.width - CGFloat(LineFitter.visibleWidth(of: ctLine0))) < 0.05)
+        let caret1 = try #require(layout.caretRect(for: 1))
+        #expect(abs(caret1.minX - adv) < 0.05)
+        #expect(layout.offset(closestTo: CGPoint(x: adv, y: caret1.midY)) == 1)
+        // Non-ASCII line's leading tab must align with the ASCII line's leading tab.
+        let nonASCIICaret1 = try #require(layout.caretRect(for: nonASCIILine.range.lowerBound + 1))
+        #expect(abs(nonASCIICaret1.minX - caret1.minX) < 0.05)
+
+        let scale = 2
+        let width = Int(ceil(layout.size.width) + 16) * scale
+        let height = Int(ceil(layout.size.height) + 16) * scale
+        let colors = TextTestFonts.blackColors
+        let ours = try TextTestRender.drawTopDown(
+            layout, origin: CGPoint(x: 8, y: 8), width: width, height: height, scale: scale,
+            colors: colors)
+        let ref = try #require(TextTestRender.bitmapContext(width: width, height: height))
+        ref.translateBy(x: 0, y: CGFloat(height))
+        ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+        ref.translateBy(x: 8, y: 8)
+        for line in layout.lines {
+            let ct = TextLayoutEngine.shapedCTLine(
+                for: layout.prepared, line: line, layoutWidth: .infinity, colors: colors,
+                includeStyleIndex: false)
+            ref.saveGState()
+            ref.scaleBy(x: 1, y: -1)
+            ref.textMatrix = .identity
+            ref.textPosition = CGPoint(x: line.x, y: -line.baseline)
+            CTLineDraw(ct, ref)
+            ref.restoreGState()
+        }
+        TextTestRender.assertPixelParity(ours, ref)
     }
 
     @Test func crlfProseUsesArithmeticPathAndDrawsLikeCoreText() throws {

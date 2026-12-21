@@ -110,17 +110,6 @@ struct ParagraphMeasurer {
                 tokEnd -= 1
                 pos = tokEnd
             }
-            if isASCII, tokEnd < count, units[tokEnd] >= 0x80, tokEnd > tokStart,
-                units[tokEnd - 1] != 0x20, units[tokEnd - 1] != 0x0A, units[tokEnd - 1] != 0x0D
-            {
-                isASCII = false
-                while pos < count {
-                    let u = units[pos]
-                    pos += 1
-                    if u == 0x20 || u == 0x0A || u == 0x0D { break }
-                }
-                tokEnd = pos
-            }
             if isASCII {
                 measureASCII(tokStart..<tokEnd)
                 continue

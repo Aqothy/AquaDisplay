@@ -285,8 +285,7 @@ extension TextLayout {
                         for idx in byteRange {
                             let nextX =
                                 s[idx] == 0x09
-                                ? FontWidthTable.nextTabX(
-                                    after: curX, tabInterval: tab, fallbackAdvance: adv)
+                                ? FontWidthTable.nextTabX(after: curX, tabInterval: tab)
                                 : curX + adv
                             if dx < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
                             curX = nextX
@@ -339,7 +338,7 @@ extension TextLayout {
                 for idx in byteRange.prefix(clamped) {
                     x =
                         s[idx] == 0x09
-                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab, fallbackAdvance: adv)
+                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab)
                         : x + adv
                 }
                 return line.x + x

@@ -14,7 +14,6 @@ extension PreparedText {
         var totalUTF16 = 0
         var anyBiDi = false
         let (asciiWidths, uniformAdv) = (table.asciiWidths, table.uniformASCIIAdvance)
-        let fallbackAdv = max(1, CGFloat(asciiWidths[0x30]))
 
         func scanBytes(_ bytes: UnsafeBufferPointer<UInt8>) {
             guard let base = bytes.baseAddress else { return }
@@ -97,8 +96,7 @@ extension PreparedText {
                             textStart = idx + 1
                         }
                         lineHasTabs = true
-                        colX = FontWidthTable.nextTabX(
-                            after: colX, tabInterval: tabInterval, fallbackAdvance: fallbackAdv)
+                        colX = FontWidthTable.nextTabX(after: colX, tabInterval: tabInterval)
                     } else if b >= 0x20 && b <= 0x7E {
                         colX += CGFloat(asciiWidths[Int(b)])
                         if b != 0x20 { visibleX = colX }
@@ -262,8 +260,7 @@ extension PreparedText {
                 let c = Int(units[i])
                 if c == 0x09 {
                     x = FontWidthTable.nextTabX(
-                        after: x, tabInterval: interval > 0 ? interval : FontWidthTable.coreTextTabInterval,
-                        fallbackAdvance: 0)
+                        after: x, tabInterval: interval > 0 ? interval : FontWidthTable.coreTextTabInterval)
                     if interval <= 0, x > FontWidthTable.coreTextTabInterval * FontWidthTable.coreTextTabStopCount {
                         return nil
                     }

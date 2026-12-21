@@ -42,14 +42,15 @@ extension DisplayController {
     /// out items prepares it again. Offscreen background preparation yields while updates arrive,
     /// and the initial reveal happens as soon as the visible items are prepared.
     public func storePreparedItem(_ entry: PreparedEntry) {
-        let index = itemIndex.index(for: entry.itemID)
-        let isCurrent = index.map { entry.key == currentKey(forItemAt: $0) } ?? false
-        if !isCurrent, let index, preparedCache[entry.itemID]?.key == currentKey(forItemAt: index) {
+        guard let index = itemIndex.index(for: entry.itemID) else { return }
+        let expectedKey = currentKey(forItemAt: index)
+        let isCurrent = entry.key == expectedKey
+        if !isCurrent, preparedCache[entry.itemID]?.key == expectedKey {
             return
         }
         if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
         // Keep recorded sizes and layout in sync with a current prepared entry.
-        if isCurrent, let index {
+        if isCurrent {
             measuredItemSizes[entry.itemID] = entry.size
             if layout.size(at: index) != entry.size {
                 if entry.size.height.isFinite { setSizes([(index, entry.size)]) }

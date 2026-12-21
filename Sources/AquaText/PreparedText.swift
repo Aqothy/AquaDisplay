@@ -328,6 +328,14 @@ public final class PreparedText: Sendable {
         defaultColor: TextColor = .primary
     ) {
         let table = FontWidthTable.table(for: font)
+        let effectiveTabInterval =
+            tabInterval > 0
+            ? tabInterval
+            : (table.uniformASCIIAdvance > 0
+                ? table.uniformASCIIAdvance : max(1, CGFloat(table.asciiWidths[0x30])))
+        let scanned = Self.scanCodeLines(code: code, table: table, tabInterval: effectiveTabInterval)
+        let runTabInterval =
+            tabInterval > 0 || scanned.lines.contains(where: \.hasTabs) ? effectiveTabInterval : 0
         var runs: [StyledRun] = []
         let total = code.utf16.count
         var cursor = 0
@@ -336,7 +344,7 @@ public final class PreparedText: Sendable {
             runs.append(
                 .init(
                     range: cursor..<end, font: font, style: TextRunStyle(color: color),
-                    tabInterval: tabInterval))
+                    tabInterval: runTabInterval))
             cursor = end
         }
         for span in colorSpans
@@ -346,8 +354,6 @@ public final class PreparedText: Sendable {
         }
         appendRun(to: total)
 
-        let scanned = Self.scanCodeLines(code: code, table: table, tabInterval: tabInterval)
-
         text = scanned.text
         length = total
         self.runs = runs
@@ -355,7 +361,7 @@ public final class PreparedText: Sendable {
         options = TextLayoutOptions(
             lineSpacing: 0, wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight)
         codeFontTable = table
-        codeTabInterval = tabInterval
+        codeTabInterval = effectiveTabInterval
         paragraphs = [
             Paragraph(
                 styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,

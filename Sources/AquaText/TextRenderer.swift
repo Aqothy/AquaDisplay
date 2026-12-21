@@ -213,8 +213,7 @@ public enum TextRenderer {
                     if colX > clipMaxX { break }
                 }
                 guard segEnd < endByte else { break }
-                let nextX = FontWidthTable.nextTabX(
-                    after: colX, tabInterval: tabInterval, fallbackAdvance: advance)
+                let nextX = FontWidthTable.nextTabX(after: colX, tabInterval: tabInterval)
                 if nextX >= clipMinX {
                     let tabCol = segEnd - startByte
                     if firstCol == nil {
@@ -324,7 +323,7 @@ public enum TextRenderer {
                     x =
                         tabOriginX
                         + FontWidthTable.nextTabX(
-                            after: x - tabOriginX, tabInterval: lineTabInterval, fallbackAdvance: 0)
+                            after: x - tabOriginX, tabInterval: lineTabInterval)
                     continue
                 }
                 if dr.color != nil, b > 0x20, tbl.asciiGlyphs[b] != 0 {

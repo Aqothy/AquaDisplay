@@ -314,6 +314,7 @@ final class DisplayItemLayer: CALayer {
         itemID = nil
         layoutKey = nil
         content = EmptyPreparedItem()
+        appearance = nil
         bandColorSpace = nil
         placedFrame = .null
         hasScrollableRegion = false
