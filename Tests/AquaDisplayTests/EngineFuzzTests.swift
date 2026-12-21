@@ -82,13 +82,17 @@ struct EngineFuzzTests {
                 // as Core Text sets it, trailing whitespace excluded.
                 var expected: [(range: Range<Int>, width: CGFloat)] = []
                 for (paragraph, typesetter) in zip(paragraphs, typesetters) {
+                    let paraIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: paragraph.lowerBound)
                     var offset = 0
                     while offset < paragraph.count {
                         let len = CTTypesetterSuggestLineBreak(typesetter, offset, Double(width))
                         guard len > 0 else { break }
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
+                        let total = CTLineGetTypographicBounds(line, nil, nil, nil)
                         let visible =
-                            CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+                            paraIsRTL
+                            ? total - CTLineGetPenOffsetForFlush(line, 1.0, total)
+                            : total - CTLineGetTrailingWhitespaceWidth(line)
                         let lower = paragraph.lowerBound + offset
                         expected.append((lower..<(lower + len), CGFloat(visible)))
                         offset += len

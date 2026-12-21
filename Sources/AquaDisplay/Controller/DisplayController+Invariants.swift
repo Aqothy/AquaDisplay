@@ -5,8 +5,8 @@ import Foundation
     extension DisplayController {
         /// Verifies structural and cross-cache invariants on `DisplayController`.
         ///
-        /// Called automatically at the exit of `updating(_:)` in DEBUG builds (for lists up to
-        /// `maxDebugCheckItems`) and directly from tests and state-machine fuzzers.
+        /// Called automatically at the exit of `updating(_:)` in DEBUG builds (full index scan for
+        /// lists up to 512 items) and directly from tests and state-machine fuzzers.
         func checkInvariants(checkFullIndex: Bool = false) -> [String] {
             var violations: [String] = []
             let count = items.count
@@ -58,6 +58,14 @@ import Foundation
                         )
                     }
                 }
+            }
+
+            // Backfill lifecycle invariants.
+            if isAwaitingInitialAlignment, backfill != .idle {
+                violations.append("backfill is \(backfill) while isAwaitingInitialAlignment is true")
+            }
+            if !configuration.laysOutItems, backfill != .idle {
+                violations.append("backfill is \(backfill) while configuration.laysOutItems is false")
             }
 
             // Frame-update sync invariant when attached.

@@ -73,7 +73,7 @@ custom_rules:
   no_unstructured_queue_task:
     name: "No Unstructured LayoutQueue Task"
     included: "Sources/AquaDisplay/.*\\.swift"
-    regex: "Task\\s*\\{\\s*await\\s+queue\\."
+    regex: "Task\\b[^\\{\\n]*\\{[^\\}]*\\bawait\\s+queue\\."
     message: "Send LayoutQueue commands through the FIFO mailbox (queue.enqueueUrgent / enqueueBackfill / enqueueResumeBackfill / enqueueCancelAll), not bare unstructured Tasks."
     severity: error
 

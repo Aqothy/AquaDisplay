@@ -170,7 +170,7 @@
         /// scheduling off-main work, so the visible item is prepared once, not twice.
         @Test func replaceItemsPreparesVisibleItemOnceOnMacOS() async throws {
             let config = DisplayConfiguration(
-                layout: ListLayout(maxWidth: 680, horizontalPadding: 16),
+                layout: ListLayout(maxWidth: 640, horizontalPadding: 16),
                 laysOutItems: true,
                 scrollBehavior: .default)
             let controller = DisplayController(configuration: config)

@@ -61,6 +61,7 @@ public final class DisplayController {
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
     @ObservationIgnored private var needsWorkAfterUpdate = false
+    @ObservationIgnored var needsBackfillAfterUpdate = false
     @ObservationIgnored private var needsPlacementAfterUpdate = false
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
     // Owned by the controller during a drag so item mutations keep the drag anchor on its text.
@@ -281,14 +282,17 @@ public final class DisplayController {
         finishSelectionEdit()
         let needsPlacement = needsPlacementAfterUpdate
         let needsWork = needsWorkAfterUpdate
+        let needsBackfill = needsBackfillAfterUpdate
         needsPlacementAfterUpdate = false
         needsWorkAfterUpdate = false
+        needsBackfillAfterUpdate = false
         updateFrameUpdates()
         // Place before scheduling off-main work: a host that places synchronously (macOS) prepares
-        // visible items in `ensureVisibleItemsReady`, so `scheduleWork()` skips them instead of
-        // duplicating them in the background.
+        // visible items in `ensureVisibleItemsReady`, so `scheduleWork()` and `scheduleBackfill()`
+        // skip them instead of duplicating them in the background.
         if needsPlacement { host?.setNeedsItemPlacement() }
         if needsWork { scheduleWork() }
+        if needsBackfill { scheduleBackfill() }
         #if DEBUG
             assertInvariants()
         #endif
@@ -474,7 +478,10 @@ public final class DisplayController {
                 isNearBottom: isNearEnd(top: top, viewport))
         {
             if configuration.scrollBehavior.pinsToEnd { follow.note(scroll) }
-            endJump = nil
+            if endJump != nil {
+                endJump = nil
+                updateFrameUpdates()
+            }
             onReaderScroll?(scroll)
         }
         updateEndVisibility()
@@ -601,10 +608,10 @@ public final class DisplayController {
             }
             releaseOffMain(consume dropped, consume oldItems)
             if selection != nil, orderedSelection() == nil { setSelection(nil) }
-            if !isAwaitingInitialAlignment,
+            if configuration.laysOutItems, !isAwaitingInitialAlignment,
                 hasChangedContent || matchedPrefix < oldCount || newItems.count != oldCount
             {
-                backfill = .needsRebuild
+                markBackfillNeedsRebuild()
                 syncBackfillPause()
             }
             requestWork()
@@ -680,7 +687,7 @@ public final class DisplayController {
     ) {
         updating {
             splice(range, with: replacement, sizes: sizes, prepared: prepared)
-            if replacement.contains(where: { prepared[$0.id] == nil }) { backfill = .needsRebuild }
+            if replacement.contains(where: { prepared[$0.id] == nil }) { markBackfillNeedsRebuild() }
             noteActivity()
             requestWork()
         }
@@ -848,7 +855,7 @@ public final class DisplayController {
             releaseOffMain(consume discardedEntries, consume discardedItems)
             if !prepared.isEmpty { trimPreparedItems() }
             if needsPreparation {
-                backfill = .needsRebuild
+                markBackfillNeedsRebuild()
                 if !skipPlacement { requestWork() }
             }
             noteActivity()

@@ -216,10 +216,10 @@ final class DisplayItemMounter {
         for (id, layer) in mounted where layer.placementStamp != stamp {
             if let index = controller.itemIndex.index(for: id) {
                 let frame = geometry.frame(forItemAt: index)
-                // Moving keeps the height the layer was drawn at. An item whose height changed
-                // outside the drawn rect (re-prepared after a width change) would cover the items
-                // after it, so its layer is dropped and drawn again once it's in the drawn rect.
-                if frame.intersects(kept), layer.placedFrame.height == frame.height {
+                // Moving keeps the size the layer was drawn at. An item whose size changed
+                // outside the drawn rect (re-prepared after a width change) would cover or
+                // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
+                if frame.intersects(kept), layer.placedFrame.size == frame.size {
                     if layer.hasImageLayers {
                         imageHost.demoteToOffscreen(itemID: id, layer: layer)
                     }

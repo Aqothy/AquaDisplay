@@ -7,14 +7,16 @@ This repository is designed so autonomous agents can make changes safely and ver
 Before finishing any change or creating a commit, run:
 
 ```sh
-./scripts/verify.sh
+make verify        # or ./scripts/verify.sh
 ```
 
 For architectural, concurrency, or PR-ready changes, run the full Tier 2 gate:
 
 ```sh
-./scripts/verify.sh --full
+make verify-full   # or ./scripts/verify.sh --full
 ```
+
+Run `make help` for individual targets (`test`, `lint`, `ios`, `proofs`, `fuzz`, `tsan`, `asan`, `bench`).
 
 A change is **not done** unless `./scripts/verify.sh` exits `0` with:
 - **0 compiler warnings** on macOS and iOS Simulator,

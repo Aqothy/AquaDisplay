@@ -386,9 +386,9 @@ final class RegressionTests {
         let gate = Gate()
         let first = Self.job(GatedItem(id: "first", gate: gate), priority: 0)
         let second = Self.job(GatedItem(id: "second"), priority: 1)
-        await queue.setBackfill([first, second], generation: 2)
+        queue.enqueueBackfill([first, second], generation: 2)
         #expect(await eventually { gate.runs == 1 })
-        await queue.cancelAll(urgentGeneration: 1, backfillGeneration: 1)
+        queue.enqueueCancelAll(urgentGeneration: 1, backfillGeneration: 1)
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["first", "second"] })
     }
@@ -402,10 +402,10 @@ final class RegressionTests {
             if case .prepared(let entry) = result { delivered.withLock { _ = $0.insert(entry.itemID) } }
         }
         let gate = Gate()
-        await queue.submit(urgent: [Self.job(GatedItem(id: "held", gate: gate))], generation: 1)
+        queue.enqueueUrgent([Self.job(GatedItem(id: "held", gate: gate))], generation: 1)
         #expect(await eventually { gate.runs == 1 })
-        await queue.submit(urgent: [Self.job(GatedItem(id: "prefetched"))], generation: 2)
-        await queue.submit(urgent: [Self.job(GatedItem(id: "scheduled"))], generation: 2)
+        queue.enqueueUrgent([Self.job(GatedItem(id: "prefetched"))], generation: 2)
+        queue.enqueueUrgent([Self.job(GatedItem(id: "scheduled"))], generation: 2)
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["held", "prefetched", "scheduled"] })
     }
@@ -451,7 +451,7 @@ final class RegressionTests {
     }
 
     @Test func wideningFromZeroItemWidthAfterRevealInvalidatesStaleSizes() async {
-        let paddedHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        let paddedHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 350)))
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: ListLayout(horizontalPadding: 20), laysOutItems: true, concurrency: 4,
@@ -465,16 +465,74 @@ final class RegressionTests {
         #expect(initialWidth == 360)
 
         // Narrow below horizontalPadding * 2 so itemWidth becomes 0, then widen to a different width.
-        paddedHost.viewport = DisplayViewport(size: CGSize(width: 30, height: 300))
+        paddedHost.viewport = DisplayViewport(size: CGSize(width: 30, height: 350))
         controller.viewportDidChange()
         #expect(controller.itemWidth == 0)
 
-        paddedHost.viewport = DisplayViewport(size: CGSize(width: 240, height: 300))
+        paddedHost.viewport = DisplayViewport(size: CGSize(width: 240, height: 350))
         controller.viewportDidChange()
         #expect(controller.itemWidth == 200)
         // Visible item w0 (0..<1200) is re-prepared immediately, and offscreen keptBand item w1 (1200..<2400) via backfill.
         #expect(controller.preparedEntry(forItemID: "w0")?.key.width == 200)
         #expect(await eventually { controller.preparedEntry(forItemID: "w1")?.key.width == 200 })
+    }
+
+    @Test func urgentCompletionDuringPausedBackfillStillCompletesBackfillOnResume() async {
+        let controller = makeController()
+        let items = (0..<20).map { TestTextItem(id: "b\($0)", text: "Row \($0)") }
+        controller.setItems(items)
+        await settle(controller)
+        #expect(await eventually { controller.backfill == .idle })
+
+        // Pause backfill with a selection while simulating an urgent completion that carries
+        // `finishedBackfillGeneration` with empty deferred results.
+        select(controller, "b0", 0..<3)
+        controller.backfill = .running
+        let gen = controller.backfillGeneration
+        controller.layoutInbox.state.withLock { s in
+            s.finishedBackfillGeneration = gen
+        }
+        controller.drainInbox()
+        #expect(controller.backfill == .running)
+
+        // Clearing selection unpauses backfill and must drain the stranded completion.
+        controller.setSelection(nil)
+        #expect(await eventually { controller.backfill == .idle })
+    }
+
+    @Test func readerScrollCancellingEndJumpClearsFrameUpdatesWithoutFrameTicks() async {
+        let controller = makeController()
+        host.animatesJumps = true
+        host.deliversFrameTicks = false
+        let items = (0..<60).map { GatedItem(id: "j\($0)", height: 40) }
+        controller.setItems(items)
+        await settle(controller)
+
+        controller.jumpToEnd(animated: true)
+        #expect(controller.endJump != nil)
+        #expect(host.needsFrameUpdates)
+
+        // Non-live-scroll reader scroll cancels endJump and must immediately turn off frame updates.
+        host.simulateReaderScroll(to: 120, controller: controller)
+        #expect(controller.endJump == nil)
+        #expect(!host.needsFrameUpdates)
+    }
+
+    @Test func preRevealAndNoLayoutMutationsNeverLeaveBackfillNeedsRebuild() {
+        let preReveal = makeController()
+        #expect(preReveal.isAwaitingInitialAlignment)
+        preReveal.replaceItems(0..<0, with: [GatedItem(id: "p0", height: 40)])
+        #expect(preReveal.backfill == .idle)
+        preReveal.updateItems([(0, GatedItem(id: "p0", height: 60))])
+        #expect(preReveal.backfill == .idle)
+        preReveal.setItems([])
+        #expect(preReveal.backfill == .idle)
+
+        let noLayout = makeController(laysOutItems: false)
+        noLayout.setItems([TestTextItem(id: "n0", text: "Hello")])
+        noLayout.replaceItems(1..<1, with: [TestTextItem(id: "n1", text: "World")])
+        noLayout.updateItems([(0, TestTextItem(id: "n0", text: "Updated"))])
+        #expect(noLayout.backfill == .idle)
     }
 }
 

@@ -202,7 +202,7 @@ extension PreparedText {
                     of: nsString, range: (pStart + pos)..<(pStart + hardEnd), runs: runs,
                     baseWritingDirection: dir)
                 let line = CTLineCreateWithAttributedString(slice)
-                width = Float(LineFitter.visibleWidth(of: line))
+                width = Float(LineFitter.visibleWidth(of: line, isRTL: bidiIsRTL))
                 metrics = LineFitter.metrics(of: line)
             } else {
                 (width, metrics) = (.infinity, .zero)

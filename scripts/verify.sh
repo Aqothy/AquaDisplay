@@ -44,17 +44,28 @@ else
 fi
 echo "    OK"
 
-echo "==> [4/6] iOS Simulator build"
-xcodebuild -scheme AquaDisplay-Package \
+echo "==> [4/6] iOS Simulator build (0 warnings enforced)"
+ios_out=$(xcodebuild -scheme AquaDisplay-Package \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "${TMPDIR:-/tmp}/aqua-dd-ios" \
-  build -quiet
-echo "    OK"
+  OTHER_SWIFT_FLAGS='$(inherited) -warnings-as-errors' \
+  build 2>&1) || { echo "$ios_out" | grep -E "error:|warning:" | head -40; exit 1; }
+ios_warnings=$(echo "$ios_out" | grep -cE "^/.+warning:" || true)
+if [[ "$ios_warnings" -ne 0 ]]; then
+  echo "$ios_out" | grep -E "^/.+warning:" | sort -u
+  echo "FAIL: $ios_warnings compiler warning(s) on iOS Simulator build" >&2
+  exit 1
+fi
+echo "    OK (0 warnings)"
 
 echo "==> [5/6] Formal proofs (Lean 4 & TLA+)"
+if grep -rn '\bsorry\b' Specs/lean/AquaProofs/ >/dev/null 2>&1; then
+  echo "FAIL: sorry found in Specs/lean/AquaProofs/" >&2
+  exit 1
+fi
 if command -v lake >/dev/null 2>&1; then
   (cd Specs/lean && lake build)
-  echo "    Lean 4 proofs: OK (0 sorry)"
+  echo "    Lean 4 proofs: OK (0 sorry, warnings-as-errors)"
 elif [[ "$FULL" -eq 1 ]]; then
   echo "FAIL: lake (Lean 4) required in --full mode" >&2
   exit 1
@@ -62,23 +73,35 @@ else
   echo "    Lean 4 skipped (lake not found)"
 fi
 
+find_java() {
+  if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]]; then
+    echo "${JAVA_HOME}/bin/java"; return 0
+  fi
+  if command -v java >/dev/null 2>&1 && java -version >/dev/null 2>&1; then
+    command -v java; return 0
+  fi
+  if [[ -x /usr/libexec/java_home ]]; then
+    local jh
+    jh=$(/usr/libexec/java_home 2>/dev/null || true)
+    if [[ -n "$jh" && -x "$jh/bin/java" ]]; then echo "$jh/bin/java"; return 0; fi
+  fi
+  local candidate
+  for candidate in /opt/homebrew/opt/openjdk*/bin/java(N) /usr/local/opt/openjdk*/bin/java(N) "${HOME}/.local/share/mise/installs/java"/*/bin/java(N); do
+    if [[ -x "$candidate" ]]; then echo "$candidate"; return 0; fi
+  done
+  return 1
+}
+
 TLA_JAR="${TLA2TOOLS_JAR:-${HOME}/.cache/tla/tla2tools.jar}"
-JAVA_BIN=""
-if java -version >/dev/null 2>&1; then
-  JAVA_BIN="java"
-elif command -v mise >/dev/null 2>&1; then
-  JAVA_BIN=$(mise exec java@temurin-25.0.5.1+2.0.LTS -- which java 2>/dev/null || ls "${HOME}/.local/share/mise/installs/java"/*/bin/java 2>/dev/null | head -n 1 || true)
-fi
+JAVA_BIN=$(find_java || true)
 if [[ -f "$TLA_JAR" && -n "$JAVA_BIN" ]]; then
   for cfg in Specs/tla/*.cfg; do
     mod="${cfg%.cfg}.tla"
     "$JAVA_BIN" -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers auto -cleanup -config "$cfg" "$mod"
   done
   echo "    TLA+ TLC model check: OK"
-elif [[ "$FULL" -eq 1 ]]; then
-  echo "    TLA+ TLC skipped (set TLA2TOOLS_JAR and install Java to run locally; always enforced in CI)"
 else
-  echo "    TLA+ TLC skipped (set TLA2TOOLS_JAR and install Java to run locally; always enforced in CI)"
+  echo "    TLA+ TLC skipped (set TLA2TOOLS_JAR and install a JDK to run locally; always enforced in CI)"
 fi
 
 if [[ "$FULL" -eq 1 ]]; then

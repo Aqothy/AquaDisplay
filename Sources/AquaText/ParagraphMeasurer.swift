@@ -71,7 +71,9 @@ struct ParagraphMeasurer {
                 of: text, range: (start + low)..<(start + high), runs: runs,
                 baseWritingDirection: direction)
             accumulate(
-                CTLineCreateWithAttributedString(slice), valid: windowStart..<windowEnd
+                CTLineCreateWithAttributedString(slice),
+                isRTL: direction == .rightToLeft,
+                valid: windowStart..<windowEnd
             ) { low + $0 }
             fillClusterMetrics(windowStart..<windowEnd)
             if hasBiDi && windowEnd < count
@@ -248,7 +250,7 @@ struct ParagraphMeasurer {
         }
         var unit = range.lowerBound
         while unit < range.upperBound {
-            guard metrics[unit].isZero && units[unit] != 0x2060 else {
+            guard metrics[unit].isZero && !FontWidthTable.isTrailingIgnorable(units[unit]) else {
                 unit += 1
                 continue
             }
@@ -265,8 +267,10 @@ struct ParagraphMeasurer {
     }
 
     private mutating func accumulate(
-        _ line: CTLine, valid: Range<Int>, unitForStringIndex: (CFIndex) -> Int
+        _ line: CTLine, isRTL lineIsRTL: Bool = false, valid: Range<Int>,
+        unitForStringIndex: (CFIndex) -> Int
     ) {
+        var runOriginX = Double(TextLayoutEngine.visualStartX(of: line, lineX: 0, isRTL: lineIsRTL))
         for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
             let glyphCount = CTRunGetGlyphCount(run)
             guard glyphCount > 0 else { continue }
@@ -274,20 +278,34 @@ struct ParagraphMeasurer {
             var descent: CGFloat = 0
             var leading: CGFloat = 0
             let runWidth = CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, &leading)
+            let runStart = runOriginX
+            let runRight = runStart + runWidth
+            runOriginX = runRight
             let runMetrics = LineFontMetrics(
                 ascent: Float(ascent), descent: Float(descent), leading: Float(leading))
             let isRTL = CTRunGetStatus(run).contains(.rightToLeft)
             func add(_ positions: UnsafePointer<CGPoint>, _ indices: UnsafePointer<CFIndex>) {
-                let runRight = Double(positions[0].x) + runWidth
                 for g in 0..<glyphCount {
-                    let w =
-                        g + 1 < glyphCount
-                        ? Double(positions[g + 1].x - positions[g].x)
-                        : runRight - Double(positions[g].x)
+                    let prevX = g == 0 ? runStart : Double(positions[g].x)
+                    let nextX = g + 1 < glyphCount ? Double(positions[g + 1].x) : runRight
+                    let w = nextX - prevX
+                    let prevIdx = g > 0 ? indices[g - 1] : indices[g]
                     let idx =
-                        isRTL && w < 0 && g > 0 && indices[g - 1] > indices[g]
-                        ? indices[g - 1] : indices[g]
-                    let unit = unitForStringIndex(idx)
+                        isRTL && w < 0 && g > 0 && prevIdx > indices[g]
+                        ? prevIdx : indices[g]
+                    var unit = unitForStringIndex(idx)
+                    if isRTL, w > 0, g > 0, prevIdx > indices[g],
+                        valid.contains(unit),
+                        let scalar = Unicode.Scalar(units[unit]),
+                        scalar.properties.generalCategory == .nonspacingMark
+                    {
+                        let prevUnit = unitForStringIndex(prevIdx)
+                        if valid.contains(prevUnit),
+                            FontWidthTable.isTrailingWhitespace(units[prevUnit])
+                        {
+                            unit = prevUnit
+                        }
+                    }
                     guard valid.contains(unit) else { continue }
                     widths[unit] += Float(w)
                     metrics[unit].formMax(runMetrics)

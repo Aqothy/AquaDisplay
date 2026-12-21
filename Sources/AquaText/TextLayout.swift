@@ -11,7 +11,7 @@ struct ShapedLineInfo: Sendable {
         let range: Range<Int>
         let linkIndex: Int?
         let isRightToLeft: Bool
-        /// Visual advance width in points (populated only when ``ShapedLineInfo/hasComplexBiDi`` is `true`).
+        /// Visual advance width in points.
         let visualWidth: CGFloat
     }
 
@@ -181,8 +181,7 @@ public struct TextLayout: Sendable {
                     range: start..<(line.range.lowerBound + localEnd),
                     linkIndex: linkIndex,
                     isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft),
-                    visualWidth: lineComplexBiDi
-                        ? CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil)) : 0))
+                    visualWidth: CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))))
         }
         let visualStartX = TextLayoutEngine.visualStartX(
             of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
@@ -498,15 +497,7 @@ extension TextLayout {
             let runRight = runLeft + run.visualWidth
             defer { runLeft = runRight }
             guard let link = run.linkIndex, links.indices.contains(link) else { continue }
-            let (minX, maxX): (CGFloat, CGFloat)
-            if shaped.hasComplexBiDi {
-                (minX, maxX) = (runLeft, runRight)
-            } else {
-                let from = shaped.caretOffsets[run.range.lowerBound - line.range.lowerBound]
-                let to = shaped.caretOffsets[run.range.upperBound - line.range.lowerBound]
-                (minX, maxX) = (min(from, to), max(from, to))
-            }
-            if point.x >= minX, point.x < maxX { return links[link] }
+            if point.x >= runLeft, point.x < runRight { return links[link] }
         }
         return nil
     }

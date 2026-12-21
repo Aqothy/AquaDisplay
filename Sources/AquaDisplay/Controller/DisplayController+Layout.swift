@@ -212,10 +212,8 @@ extension DisplayController {
             clearMeasuredItemSizes()
             if configuration.laysOutItems {
                 scheduleWork()
-                if !isAwaitingInitialAlignment {
-                    backfill = .needsRebuild
-                    syncBackfillPause()
-                }
+                markBackfillNeedsRebuild()
+                syncBackfillPause()
             }
             requestPlacement()
         } else if visualChanged {
@@ -241,12 +239,17 @@ extension DisplayController {
     static let trimDistanceScreens: CGFloat = 2
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
+    func markBackfillNeedsRebuild() {
+        guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
+        backfill = .needsRebuild
+    }
+
     func viewportDidMove() {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         let moved = abs(viewportTop - lastScheduledTop)
         let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
-        if shouldReschedule { backfill = .needsRebuild }
+        if shouldReschedule { markBackfillNeedsRebuild() }
         noteActivity()
         if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
         if shouldReschedule { scheduleWork() }
@@ -383,7 +386,11 @@ extension DisplayController {
         guard !paused else { return }
         // Callers are often mid-mutation (a selection edit landing inside a splice, or an
         // `updating` batch), so held results are applied on the next frame, not under them.
-        if !deferredBackfillResults.isEmpty { scheduleInboxDrain() }
+        let hasPendingCompletion =
+            !deferredBackfillResults.isEmpty
+            || (backfill == .running
+                && layoutInbox.state.withLock { $0.finishedBackfillGeneration == backfillGeneration })
+        if hasPendingCompletion { scheduleInboxDrain() }
         switch backfill {
         case .needsRebuild:
             scheduleBackfill()
@@ -424,6 +431,10 @@ extension DisplayController {
 
     func scheduleBackfill() {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
+        if updateDepth > 0 {
+            needsBackfillAfterUpdate = true
+            return
+        }
         guard itemWidth > 0, let viewport = host?.viewport ?? lastViewport else {
             backfill = .needsRebuild
             return
@@ -475,7 +486,13 @@ extension DisplayController {
     // Skips `updating(_:)` when all results are held back so paused frames don't trigger placement.
     func drainInbox() {
         let (results, hasMore, finishedBackfillGeneration) = takeResults()
-        guard !results.isEmpty else { return }
+        guard !results.isEmpty else {
+            if let finishedBackfillGeneration {
+                completeBackfillIfNeeded(
+                    hasMore: hasMore, finishedBackfillGeneration: finishedBackfillGeneration)
+            }
+            return
+        }
         updating {
             apply(
                 results, hasMore: hasMore,
@@ -602,19 +619,23 @@ extension DisplayController {
             backfill = .needsRebuild
             if wasIdle, !shouldPauseBackfill { scheduleBackfill() }
         }
-        if !hasMore, deferredBackfillResults.isEmpty, !shouldPauseBackfill,
-            finishedBackfillGeneration == backfillGeneration
-        {
-            switch backfill {
-            case .needsRebuild:
-                scheduleBackfill()
-            case .running:
-                backfill = .idle
-            case .idle:
-                break
-            }
-        }
+        completeBackfillIfNeeded(
+            hasMore: hasMore, finishedBackfillGeneration: finishedBackfillGeneration)
         checkWarm()
+    }
+
+    private func completeBackfillIfNeeded(hasMore: Bool, finishedBackfillGeneration: Int?) {
+        guard !hasMore, deferredBackfillResults.isEmpty, !shouldPauseBackfill,
+            finishedBackfillGeneration == backfillGeneration
+        else { return }
+        switch backfill {
+        case .needsRebuild:
+            scheduleBackfill()
+        case .running:
+            backfill = .idle
+        case .idle:
+            break
+        }
     }
 
     // Where an expandable still shows the content a finished expansion was built from. Versions

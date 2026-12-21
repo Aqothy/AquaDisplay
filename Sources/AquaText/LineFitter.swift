@@ -226,43 +226,66 @@ struct LineFitter {
                 let firstStart = idx == 0 ? 0 : Int(segments[idx - 1].end)
                 if firstStart < start { idx += 1 }
             }
+            var segmentBound: Int?
             while idx < segments.count {
                 let seg = segments[idx]
                 if seg.isHardBreak {
-                    maxChars = min(maxChars, max(1, Int(seg.end) - start))
+                    segmentBound = max(1, Int(seg.end) - start)
                     break
                 }
                 let visW = seg.visibleWidth > 0 ? cumW + Double(seg.visibleWidth) : cumW
                 if visW > limitW {
-                    maxChars = min(maxChars, max(1, Int(seg.end) - start))
+                    segmentBound = max(1, Int(seg.end) - start)
                     break
                 }
                 cumW += Double(seg.totalWidth)
                 idx += 1
             }
+            maxChars = min(
+                Self.unboundedTruncationSlice,
+                segmentBound ?? max(1, paragraphLength - start))
         }
         let remaining = max(0, paragraphLength - start)
-        let scanLen = min(remaining, maxChars)
-        var scanEnd = start
-        if scanLen > 0 {
+        func scanSliceEnd(limit: Int) -> Int {
+            let scanLen = min(remaining, limit)
+            guard scanLen > 0 else { return start }
+            var end = start
             withUnsafeTemporaryAllocation(of: UInt16.self, capacity: scanLen) { buf in
                 guard let basePtr = buf.baseAddress else { return }
                 ns.getCharacters(basePtr, range: NSRange(location: base + start, length: scanLen))
                 var offset = 0
                 while offset < scanLen && !TextLayoutEngine.endsLine(basePtr[offset]) { offset += 1 }
-                scanEnd = start + offset
-                if scanEnd < paragraphLength, offset > 0,
+                end = start + offset
+                if end < paragraphLength, offset > 0,
                     UTF16.isLeadSurrogate(basePtr[offset - 1])
                 {
-                    scanEnd += 1
+                    end += 1
                 }
             }
+            return end
         }
-        let sourceRange = (base + start)..<(base + scanEnd)
-        let ctLine = TextLayoutEngine.truncatedCTLine(
+        var scanEnd = scanSliceEnd(limit: maxChars)
+        var sourceRange = (base + start)..<(base + scanEnd)
+        var ctLine = TextLayoutEngine.truncatedCTLine(
             for: prepared, range: sourceRange, availableWidth: availableWidth,
             baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
-        return (sourceRange, max(0, CGFloat(Self.visibleWidth(of: ctLine))), Self.metrics(of: ctLine))
+        // If a non-segmented slice hit `maxChars` (e.g. dense zero-width characters) before filling
+        // `availableWidth` or reaching a line break, expand up to the safety cap once.
+        if isFiniteLimit, maxChars < Self.unboundedTruncationSlice,
+            scanEnd < paragraphLength, !TextLayoutEngine.endsLine(ns.character(at: base + scanEnd)),
+            Self.visibleWidth(of: ctLine, isRTL: bidiIsRTL) <= Double(availableWidth)
+        {
+            scanEnd = scanSliceEnd(limit: Self.unboundedTruncationSlice)
+            sourceRange = (base + start)..<(base + scanEnd)
+            ctLine = TextLayoutEngine.truncatedCTLine(
+                for: prepared, range: sourceRange, availableWidth: availableWidth,
+                baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
+        }
+        return (
+            sourceRange,
+            max(0, CGFloat(Self.visibleWidth(of: ctLine, isRTL: bidiIsRTL))),
+            Self.metrics(of: ctLine)
+        )
     }
 
     // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to chunked CTTypesetter.
@@ -306,7 +329,7 @@ struct LineFitter {
                     let segStart = chunkStart + local
                     let segEnd = segStart + count
                     emit(
-                        segStart, segEnd, visibleWidth: Self.visibleWidth(of: line),
+                        segStart, segEnd, visibleWidth: Self.visibleWidth(of: line, isRTL: bidiIsRTL),
                         metrics: Self.metrics(of: line),
                         isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + segEnd - 1)))
                     if reachedLineLimit { return }
@@ -571,7 +594,7 @@ struct LineFitter {
                     typesetter, CFRange(location: localStart, length: count))
                 let end = lineStart + count
                 emit(
-                    lineStart, end, visibleWidth: Self.visibleWidth(of: line),
+                    lineStart, end, visibleWidth: Self.visibleWidth(of: line, isRTL: bidiIsRTL),
                     metrics: Self.metrics(of: line),
                     isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + end - 1)))
                 emittedInWindow += 1
@@ -587,11 +610,12 @@ struct LineFitter {
         }
     }
 
-    static func visibleWidth(of line: CTLine) -> Double {
-        max(
-            0,
-            CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
-        )
+    static func visibleWidth(of line: CTLine, isRTL: Bool = false) -> Double {
+        let total = CTLineGetTypographicBounds(line, nil, nil, nil)
+        if isRTL {
+            return max(0, total - CTLineGetPenOffsetForFlush(line, 1.0, total))
+        }
+        return max(0, total - CTLineGetTrailingWhitespaceWidth(line))
     }
 
     static func metrics(of line: CTLine) -> LineFontMetrics {

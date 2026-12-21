@@ -1,5 +1,6 @@
 name = "AquaProofs"
 defaultTargets = ["AquaProofs"]
+moreLeanArgs = ["-DwarningAsError=true"]
 
 [[lean_lib]]
 name = "AquaProofs"

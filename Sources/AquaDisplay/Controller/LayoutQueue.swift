@@ -166,7 +166,7 @@ actor LayoutQueue {
     /// first submission of a generation replaces the queue and later ones add to it, and
     /// submissions older than the newest are ignored. Callers' Tasks can reach the actor out of
     /// order, because it runs queued jobs by priority; the outcome depends only on generations.
-    func submit(urgent jobs: [Job], generation: Int) {
+    private func submit(urgent jobs: [Job], generation: Int) {
         guard generation >= latestUrgentGeneration else { return }
         if generation > latestUrgentGeneration {
             urgent.removeAll(keepingCapacity: true)
@@ -180,7 +180,7 @@ actor LayoutQueue {
         pump()
     }
 
-    func setBackfill(_ jobs: [Job], generation: Int) {
+    private func setBackfill(_ jobs: [Job], generation: Int) {
         guard generation >= latestBackfillGeneration else { return }
         latestBackfillGeneration = generation
         backfillStack = jobs
@@ -188,13 +188,13 @@ actor LayoutQueue {
         pump()
     }
 
-    func resumeBackfillIfNeeded() {
+    private func resumeBackfillIfNeeded() {
         pump()
     }
 
     /// Drops queued work as empty submissions at these generations would, so like them it yields
     /// to newer generations.
-    func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
+    private func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
         submit(urgent: [], generation: urgentGeneration)
         setBackfill([], generation: backfillGeneration)
     }

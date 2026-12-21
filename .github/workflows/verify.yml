@@ -2,21 +2,19 @@ name: Verify AquaDisplay
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
-  schedule:
-    # Nightly extended chaos fuzz & sanitizer soak (07:00 UTC)
-    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       fuzz_scale:
-        description: "AQUADISPLAY_FUZZ_SCALE multiplier"
+        description: "AQUADISPLAY_FUZZ_SCALE multiplier for deep soak"
         default: "25"
         required: false
 
 jobs:
   pr-gate:
-    name: Build, Oracles, Fuzz, Sanitizers & Formal Proofs
+    name: Build, Oracles, Fuzz, TSan & Formal Proofs
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -39,11 +37,13 @@ jobs:
       - name: Run Full Verification Gate (Tier 2)
         env:
           TLA2TOOLS_JAR: ${{ runner.home }}/.cache/tla/tla2tools.jar
-        run: ./scripts/verify.sh --full
+        run: make verify-full
 
-  nightly-soak:
-    name: Extended Chaos Fuzz & ASan/TSan Soak
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+  deep-soak:
+    name: Deep Chaos Fuzz & ASan/TSan Soak (On-Demand / Label)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'deep-fuzz')
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -51,11 +51,11 @@ jobs:
 
       - name: Extended Fuzz & Oracle Soak
         env:
-          AQUADISPLAY_FUZZ_SCALE: ${{ inputs.fuzz_scale || '50' }}
-        run: swift test --filter "CoreTextDifferentialOracleTests|DataStructureOracleTests|StateMachineFuzzTests|EngineFuzzTests"
+          SCALE: ${{ inputs.fuzz_scale || '25' }}
+        run: make fuzz
 
       - name: Address Sanitizer (ASan)
-        run: swift test --sanitize=address --filter "AquaTextTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests"
+        run: make asan
 
       - name: Thread Sanitizer (TSan)
-        run: swift test --sanitize=thread --filter "LayoutQueueAndRenderTests|RegressionTests|StateMachineFuzzTests"
+        run: make tsan

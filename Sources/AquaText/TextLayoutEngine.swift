@@ -239,10 +239,12 @@ public enum TextLayoutEngine {
     }
 
     /// Visual x-origin of the leftmost glyph run in `ctLine`, accounting for Core Text's negative
-    /// left shift on RTL lines with trailing whitespace.
+    /// left shift on RTL lines with trailing spaces (while leaving unshifted RTL trailing tabs at `lineX`).
     @inline(__always)
     static func visualStartX(of ctLine: CTLine, lineX: CGFloat, isRTL: Bool) -> CGFloat {
-        lineX - (isRTL ? CGFloat(CTLineGetTrailingWhitespaceWidth(ctLine)) : 0)
+        guard isRTL else { return lineX }
+        let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
+        return lineX - CGFloat(CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW))
     }
 
     /// Explicit baseline shift (`kCTBaselineOffsetAttributeName`) on `run`, ignoring GPOS mark
@@ -304,8 +306,9 @@ public enum TextLayoutEngine {
             includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection)
         let baseLine = CTLineCreateWithAttributedString(baseAttr)
 
+        let isRTL = baseWritingDirection == .rightToLeft
         let finiteLimit = hasFiniteWidth(availableWidth)
-        if finiteLimit, LineFitter.visibleWidth(of: baseLine) > Double(availableWidth) {
+        if finiteLimit, LineFitter.visibleWidth(of: baseLine, isRTL: isRTL) > Double(availableWidth) {
             let sampleOffset: Int
             if let first = run(at: trimmedRange.lowerBound, in: runs),
                 first.range.upperBound >= trimmedRange.upperBound
@@ -333,7 +336,7 @@ public enum TextLayoutEngine {
         let combined = NSMutableAttributedString(attributedString: baseAttr)
         combined.append(tokenAttr)
         let combinedLine = CTLineCreateWithAttributedString(combined)
-        if finiteLimit, LineFitter.visibleWidth(of: combinedLine) > Double(availableWidth) {
+        if finiteLimit, LineFitter.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
             return CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
                 ?? tokenLine
         }

@@ -35,12 +35,12 @@ struct LayoutQueueAndRenderTests {
             id: "prepare|r1", work: .prepare(.init(item: item, key: key2, context: context)),
             priority: 0)
 
-        await queue.submit(urgent: [job1], generation: 1)
+        queue.enqueueUrgent([job1], generation: 1)
         for _ in 0..<100 where gate.runs == 0 {
             try await Task.sleep(for: .milliseconds(2))
         }
-        await queue.submit(urgent: [job1], generation: 1)
-        await queue.submit(urgent: [job2], generation: 2)
+        queue.enqueueUrgent([job1], generation: 1)
+        queue.enqueueUrgent([job2], generation: 2)
         gate.open()
 
         for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
@@ -66,14 +66,14 @@ struct LayoutQueueAndRenderTests {
         let backItem = TestTextItem(id: "b1", text: "Backfill content")
         let urgItem = TestTextItem(id: "u1", text: "Urgent content")
         let key = LayoutKey(contentVersion: 0, width: 400, themeVersion: context.themeVersion)
-        await queue.setBackfill(
+        queue.enqueueBackfill(
             [
                 LayoutQueue.Job(
                     id: "prepare|b1", work: .prepare(.init(item: backItem, key: key, context: context)),
                     priority: 100)
             ], generation: 1)
-        await queue.submit(
-            urgent: [
+        queue.enqueueUrgent(
+            [
                 LayoutQueue.Job(
                     id: "prepare|u1",
                     work: .prepare(.init(item: urgItem, key: key, context: context)),
@@ -87,7 +87,7 @@ struct LayoutQueueAndRenderTests {
         #expect(backfillDelivered.withLock { $0 } == 0)
 
         queue.setBackfillPaused(false)
-        await queue.resumeBackfillIfNeeded()
+        queue.enqueueResumeBackfill()
         for _ in 0..<50 where backfillDelivered.withLock({ $0 }) == 0 {
             try await Task.sleep(for: .milliseconds(10))
         }

@@ -19,7 +19,7 @@ import Testing
     private static let corpusPieces: [String] = [
         "alpha ", "beta-gamma ", "12:34 ", "$(.5) ", "AVToWaVe ", "office fluffy ",
         "日本語の文章。", "「引用」", "Кириллица ",
-        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ", "مرحبا بالعالم ",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ ", "الْحَمْدُ،لِلَّهِ،رَبِّ،الْعَالَمِينَ ", "مرحبا بالعالم ",
         "שָׁלוֹם עוֹלָם ", "שלום ", "हिन्दी ", "ภาษาไทยไม่มีช่องว่าง",
         "👩🏽‍💻 ", "🇨🇦🇯🇵 ", "café ", "e\u{301}\u{302} ",
         "a\tb ", "\tindent ", "     ", "word\u{200E} ", "soft\u{00AD}hyphen ",
@@ -33,7 +33,7 @@ import Testing
             TextTestFonts.body.with(bold: true, italic: false),
             TextTestFonts.code,
         ]
-        let named = ["Georgia", "Futura-Medium", "Didot"].map {
+        let named = ["Georgia", "Futura-Medium", "Didot", "GeezaPro"].map {
             TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil))
         }
         return base + named
@@ -127,7 +127,9 @@ import Testing
                 var prevTop: CGFloat = -1
                 for (li, line) in layout.lines.enumerated() {
                     #expect(line.range.lowerBound == cursor, "\(ctx) line \(li)")
-                    #expect(line.range.upperBound > line.range.lowerBound, "\(ctx) line \(li)")
+                    if !line.isTruncated {
+                        #expect(line.range.upperBound > line.range.lowerBound, "\(ctx) line \(li)")
+                    }
                     #expect(line.height > 0 && line.height.isFinite, "\(ctx) line \(li)")
                     #expect(line.width >= 0 && line.width.isFinite, "\(ctx) line \(li)")
                     #expect(line.x.isFinite, "\(ctx) line \(li)")
@@ -201,29 +203,42 @@ import Testing
                         of: ns, range: para, runs: styled.runs, baseWritingDirection: nil)
                     var expected: [(range: Range<Int>, width: CGFloat, height: CGFloat)] = []
                     if wraps {
+                        let paraIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: para.lowerBound)
                         let ts = CTTypesetterCreateWithAttributedString(attr)
                         var off = 0
                         while off < para.count {
                             let len = CTTypesetterSuggestLineBreak(ts, off, Double(width))
                             guard len > 0 else { break }
                             let ctLine = CTTypesetterCreateLine(ts, CFRange(location: off, length: len))
+                            let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
                             let visW = CGFloat(
-                                max(0, CTLineGetTypographicBounds(ctLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(ctLine)))
+                                max(
+                                    0,
+                                    paraIsRTL
+                                        ? totalW - CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW)
+                                        : totalW - CTLineGetTrailingWhitespaceWidth(ctLine)))
                             let m = LineFitter.metrics(of: ctLine)
                             let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
                             expected.append(((para.lowerBound + off)..<(para.lowerBound + off + len), visW, h))
                             off += len
                         }
                     } else {
+                        let lineIsRTL =
+                            lineCursor < layout.lines.count && layout.lines[lineCursor].bidiIsRTL
                         let baseDir: CTWritingDirection? =
                             lineCursor < layout.lines.count
-                            ? (layout.lines[lineCursor].bidiIsRTL ? .rightToLeft : .leftToRight)
+                            ? (lineIsRTL ? .rightToLeft : .leftToRight)
                             : nil
                         let noWrapAttr = StyledText.attributedSlice(
                             of: ns, range: para, runs: styled.runs, baseWritingDirection: baseDir)
                         let ctLine = CTLineCreateWithAttributedString(noWrapAttr)
+                        let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
                         let visW = CGFloat(
-                            max(0, CTLineGetTypographicBounds(ctLine, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(ctLine)))
+                            max(
+                                0,
+                                lineIsRTL
+                                    ? totalW - CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW)
+                                    : totalW - CTLineGetTrailingWhitespaceWidth(ctLine)))
                         let m = LineFitter.metrics(of: ctLine)
                         let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
                         expected.append((para, visW, h))
@@ -248,10 +263,13 @@ import Testing
         var rng = TextTestRNG(seed: 0xDEC0_2000 ^ seed)
         let url = try #require(URL(string: "https://example.com/oracle"))
 
-        // 1. Decorations & hit-testing on decorated multi-script text (Arabic harakat, Hebrew niqqud, BiDi, CRLF).
+        // 1. Decorations & hit-testing on decorated multi-script text (Arabic harakat, Hebrew niqqud, BiDi, CRLF, RTL trailing tab).
         let tricky = [
             "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+            "الْحَمْدُ،لِلَّهِ،رَبِّ،الْعَالَمِينَ",
             "שָׁלוֹם עוֹלָם שָׁלוֹם",
+            "مرحبا\t",
+            "שלום\t",
             "Hello مرحبا 123\r\nשָׁלוֹם world",
             "Alpha\r\nBeta\rGamma\u{2028}Delta",
         ]
@@ -269,9 +287,18 @@ import Testing
                     let decs = layout.decorations(forLineAt: i)
                     let underlines = decs.filter { $0.kind == .underline }
                     #expect(!underlines.isEmpty)
+                    let ctLine = TextLayoutEngine.shapedCTLine(
+                        for: prepared, line: line, layoutWidth: width, colors: nil,
+                        includeStyleIndex: true)
+                    let ctEndX =
+                        TextLayoutEngine.visualStartX(of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
+                        + CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
                     for u in underlines {
                         #expect(u.rect.width >= 0 && u.rect.minY.isFinite)
-                        #expect(u.rect.maxX <= line.x + line.width + 0.5)
+                        #expect(u.rect.maxX <= ctEndX + 0.5)
+                        if line.bidiIsRTL, sample.contains("\t") || sample.contains(" ") {
+                            #expect(u.rect.maxX <= width + 0.5, "RTL decoration overflowed width in \(sample.debugDescription)")
+                        }
                     }
                     // Every caret and hit-test offset must respect grapheme cluster boundaries (including CRLF GB3).
                     for probeX in [line.x - 10, line.x, line.x + line.width / 2, line.x + line.width + 10] {
@@ -290,6 +317,33 @@ import Testing
                 }
             }
         }
+
+        // 1b. Justified LTR link hit-testing must match rendered underline bounds (not stretched inter-word space).
+        var justified = StyledText()
+        let jLink = justified.link(url)
+        justified.append("Hello ", font: TextTestFonts.body)
+        justified.append("world", font: TextTestFonts.body, style: TextRunStyle(isUnderlined: true, linkIndex: jLink))
+        justified.append(" alpha beta gamma delta epsilon zeta eta theta iota", font: TextTestFonts.body)
+        justified.paragraphs = [StyledParagraph(start: 0, alignment: .justified)]
+        let jLayout = PreparedText(justified).fit(width: 240)
+        #expect(jLayout.lines.count >= 2)
+        let jLine0 = jLayout.lines[0]
+        let jUnderlines = jLayout.decorations(forLineAt: 0).filter { $0.kind == .underline }
+        #expect(jUnderlines.count == 1)
+        let jRect = jUnderlines[0].rect
+        let jMidY = jLine0.top + jLine0.height / 2
+        #expect(jLayout.link(at: CGPoint(x: jRect.midX, y: jMidY)) == url)
+        #expect(jLayout.link(at: CGPoint(x: jRect.minX - 2, y: jMidY)) == nil)
+        #expect(jLayout.link(at: CGPoint(x: jRect.maxX + 2, y: jMidY)) == nil)
+
+        // 1c. Truncation with >1 UTF-16 unit per point (dense zero-width spaces) must not drop visible text.
+        let zwspPrefix = String(repeating: "\u{200B}", count: 140)
+        let zwspLayout = TextLayoutEngine.layout(
+            StyledText(zwspPrefix + "Hello world\nLine 2", font: TextTestFonts.body),
+            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 1))
+        #expect(zwspLayout.isTruncated)
+        #expect(zwspLayout.lines.count == 1)
+        #expect(zwspLayout.lines[0].width > 50 && zwspLayout.lines[0].width <= 130.75)
 
         // 2. Code mode tabInterval <= 0 resolves to single-character advance identically across ASCII & non-ASCII.
         for tabInterval in [CGFloat(-8), 0, TextTestFonts.codeTabInterval] {
