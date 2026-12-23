@@ -560,6 +560,28 @@ struct ReaderInputTests {
         }
     }
 
+    /// A reload while the view is away can put the edge of a new row at its top. The list must not take
+    /// that row, which the reader never saw, for the place to keep once the row gets its real height.
+    @Test func aRowThatPeeksInAfterAReloadDoesNotTakeThePlace() async throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(
+                layout: WaterfallLayout(columns: .fixed(1), rowSpacing: 6, insets: DisplayEdgeInsets(all: 10))))
+        let rig = HostRig(controller: controller, size: CGSize(width: 420, height: 420))
+        defer { rig.detach() }
+        let rows = (0..<40).map { TestTextItem(id: "r\($0)", text: "row \($0)") }
+        controller.setItems(rows)
+        #expect(await rig.settle() == nil)
+        let sizes = rows.indices.map { (rows[$0].id, controller.layout.size(at: $0)) }
+        rig.detach()
+        controller.setItems([])
+        controller.setItems(
+            [TestTextItem(id: "new", text: String(repeating: "much taller than its estimate ", count: 40))] + rows,
+            measuredSizes: Dictionary(uniqueKeysWithValues: sizes))
+        rig.attach()
+        #expect(await rig.settle() == nil)
+        #expect(abs(controller.layout.frame(forItemAt: 1).minY - controller.viewportTop - 10) < 1)
+    }
+
     /// A view keeps its place while it is folded shut, out of its window, or moved to another one,
     /// whatever changes meanwhile.
     @Test(arguments: ["folded", "detached", "moved"])

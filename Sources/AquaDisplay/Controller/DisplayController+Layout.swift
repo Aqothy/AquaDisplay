@@ -49,7 +49,7 @@ extension DisplayController {
             return
         }
         let old = preparedCache.insert(entry)
-        let unseen: Set<Int> = isUnseen(old, before: entry) ? [index] : []
+        let unseen: Set<Int> = isUnseen(old, before: entry, at: index) ? [index] : []
         if let old { releaseOffMain(consume old) }
         // Keep recorded sizes and layout in sync with a current prepared entry.
         if isCurrent {
@@ -180,7 +180,7 @@ extension DisplayController {
         var discarded: [PreparedEntry] = []
         for (target, entry) in zip(targets, prepared) {
             let old = preparedCache.insert(entry)
-            if isUnseen(old, before: entry) { unseen.insert(target.index) }
+            if isUnseen(old, before: entry, at: target.index) { unseen.insert(target.index) }
             if let old { discarded.append(old) }
             measuredItemSizes[entry.itemID] = entry.size
             if entry.size.height.isFinite { updates.append((target.index, entry.size)) }
@@ -190,9 +190,10 @@ extension DisplayController {
         trimPreparedItems()
     }
 
-    /// Whether the size an item had before `entry` is one the reader never saw: a guess, or from before the
-    /// width or theme that the items in view were last prepared for.
-    private func isUnseen(_ old: PreparedEntry?, before entry: PreparedEntry) -> Bool {
+    /// Whether `entry` replaces a size that the reader never saw: a guess, or from before the width or theme
+    /// that the items in view were last prepared for.
+    private func isUnseen(_ old: PreparedEntry?, before entry: PreparedEntry, at index: Int) -> Bool {
+        guard entry.size != layout.size(at: index) else { return false }
         guard let old else { return true }
         return entry.key.constraint == shownFor?.constraint && entry.key.themeVersion == shownFor?.themeVersion
             && (old.key.constraint != entry.key.constraint || old.key.themeVersion != entry.key.themeVersion)
@@ -615,7 +616,7 @@ extension DisplayController {
                 heightDeltaSum += abs(delta)
                 netHeightDelta += delta
                 let old = preparedCache.insert(entry)
-                if isUnseen(old, before: entry) { unseen.insert(i) }
+                if isUnseen(old, before: entry, at: i) { unseen.insert(i) }
                 if let old { discarded.append(old.content) }
             }
         }
