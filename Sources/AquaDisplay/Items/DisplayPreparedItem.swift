@@ -190,6 +190,18 @@ extension SelectablePreparedItem {
         return false
     }
 
+    /// The line at `utf16Offset` with `selected` highlighted, in item coordinates, or `nil` if its text
+    /// runs in one direction.
+    func mixedLine(at utf16Offset: Int, selected: Range<Int>) -> TextLayout.MixedLine? {
+        guard let segment = textSegments.first(where: { utf16Offset >= $0.start && utf16Offset <= $0.end })
+        else { return nil }
+        let inSegment = selected.clamped(to: segment.start..<segment.end)
+        return segment.layout.mixedLine(
+            at: utf16Offset - segment.start,
+            selected: (inSegment.lowerBound - segment.start)..<(inSegment.upperBound - segment.start)
+        )?.shifted(by: segment.start) { $0 + segment.origin.x }
+    }
+
     /// Returns selection highlight rectangles in item coordinates covering the UTF-16 `range`,
     /// clipped vertically to ``DisplayPreparedItem/size``.
     public func selectionRects(for range: Range<Int>) -> [CGRect] {

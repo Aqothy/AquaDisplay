@@ -576,6 +576,58 @@ struct SelectionEditTests {
         #expect(!all.isEmpty && all.allSatisfy { $0.minX >= 0 && $0.maxX <= 200 })
     }
 
+    /// A wrapped line can hold only text that runs against its paragraph's direction. The highlight must
+    /// still cover the selected side.
+    @Test(arguments: [("Hello there friend مرحبا بالعالم الجميل", 24), ("مرحبا بالعالم الجميل hello there friend", 26)])
+    func highlightsCoverTheSelectedSideOfOppositeLines(text: String, middle: Int) throws {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(layout: ListLayout(horizontalPadding: 30), laysOutItems: false))
+        controller.setViewportWidth(190)
+        controller.setItems([TextItem(id: "a", text: text), TextItem(id: "b", text: "next")])
+        for i in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: i).prepare()) }
+        let split = TextPosition(itemID: "a", offset: middle)
+        let y = try #require(controller.caretRect(for: split)).midY
+        for (start, end) in [
+            (TextPosition(itemID: "a", offset: 0), split), (split, TextPosition(itemID: "b", offset: 2)),
+        ] {
+            func covers(_ rects: [CGRect], _ x: CGFloat) -> Bool { rects.contains { $0.contains(CGPoint(x: x, y: y)) } }
+            let selected = controller.selectionRects(from: start, to: end).filter { $0.minY < y && $0.maxY > y }
+            let bands = controller.columnSelectionRects(from: start, to: end).map(\.rect)
+            #expect(!selected.isEmpty && !bands.contains { $0.isEmpty })
+            for rect in selected { #expect(covers(bands, rect.midX)) }
+            let other = start == split ? middle - 1 : middle + 1
+            let caret = try #require(controller.caretRect(for: TextPosition(itemID: "a", offset: other)))
+            if caret.midY == y { #expect(!covers(bands, caret.midX)) }
+        }
+    }
+
+    /// Nothing on a line is highlighted when the selection ends where that line starts.
+    @Test(arguments: [19, 40])
+    func aLineAfterTheSelectionStaysPlain(end: Int) throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(130)
+        controller.setItems([TextItem(id: "a", text: "Hello there friend مرحبا بالعالم الجميل مرحبا بالعالم الجميل end")])
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        let position = TextPosition(itemID: "a", offset: end)
+        let y = try #require(controller.caretRect(for: position)).midY
+        let bands = controller.columnSelectionRects(from: TextPosition(itemID: "a", offset: 0), to: position)
+        #expect(bands.last?.isEnd == true && bands.last?.rect.width == 0)
+        #expect(bands.dropLast().allSatisfy { $0.rect.maxY < y })
+    }
+
+    /// A selection from one column to the next covers both, also where each mixes directions.
+    @Test func highlightsReachFromColumnToColumn() throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(400)
+        controller.setItems([ColumnsTestItem(id: "a", columns: ["one שלום two", "three עולם four"], hasHitRects: true)])
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        let (start, end) = (TextPosition(itemID: "a", offset: 1), TextPosition(itemID: "a", offset: 27))
+        let bands = controller.columnSelectionRects(from: start, to: end)
+        let (from, to) = (try #require(controller.caretRect(for: start)), try #require(controller.caretRect(for: end)))
+        #expect(bands.count == 1 && bands[0].isStart && bands[0].isEnd)
+        #expect(abs(bands[0].rect.minX - from.minX) < 0.01 && abs(bands[0].rect.maxX - to.minX) < 0.01)
+    }
+
     /// Up and down go one line, also where the next line is shorter and wraps.
     @Test(arguments: [
         "The quick brown fox jumps over extraordinarily lazy dogs", "日本語のテキストは、どこでも、改行できます。次の行も。",

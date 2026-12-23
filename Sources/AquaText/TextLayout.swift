@@ -378,6 +378,41 @@ extension TextLayout {
         lineIndex(forUTF16Offset: utf16Offset).map { lines[$0].bidiIsRTL }
     }
 
+    /// A line with text that runs against its paragraph's direction, where selected text isn't all on the
+    /// side of a caret that the paragraph's direction suggests.
+    package struct MixedLine {
+        /// The line's offsets, without a line break at its end.
+        package let range: Range<Int>
+        /// The horizontal extent of the line and its highlight.
+        package let extent: ClosedRange<CGFloat>
+        /// The parts of the line that a selection highlights.
+        package let highlight: [ClosedRange<CGFloat>]
+
+        package func shifted(by offset: Int = 0, x: (CGFloat) -> CGFloat) -> MixedLine {
+            MixedLine(
+                range: (range.lowerBound + offset)..<(range.upperBound + offset),
+                extent: x(extent.lowerBound)...x(extent.upperBound),
+                highlight: highlight.map { x($0.lowerBound)...x($0.upperBound) })
+        }
+    }
+
+    /// The line at `utf16Offset` with `selected` highlighted, or `nil` if all its text runs in
+    /// its paragraph's direction.
+    package func mixedLine(at utf16Offset: Int, selected: Range<Int>) -> MixedLine? {
+        guard let index = lineIndex(forUTF16Offset: utf16Offset) else { return nil }
+        let line = lines[index]
+        guard prepared.paragraphs[line.paragraphIndex].hasBiDiUnits else { return nil }
+        let runs = shapedLine(at: index).runs
+        guard runs.contains(where: { $0.isRightToLeft != line.bidiIsRTL }) else { return nil }
+        let range = line.range.lowerBound..<(line.range.upperBound - (line.endsWithNewline ? 1 : 0))
+        var rects = [CGRect(x: line.x, y: line.top, width: line.width, height: line.height)]
+        let shown = selected.clamped(to: range)
+        if !shown.isEmpty { appendSelectionRects(forLineAt: index, range: shown, to: &rects) }
+        let extent = rects.reduce(rects[0]) { $0.union($1) }
+        return MixedLine(
+            range: range, extent: extent.minX...extent.maxX, highlight: rects.dropFirst().map { $0.minX...$0.maxX })
+    }
+
     /// Returns highlight rectangles in layout coordinates covering the UTF-16 `range`.
     ///
     /// Produces disjoint per-run rectangles on mixed bidirectional lines. For selections spanning
@@ -420,10 +455,13 @@ extension TextLayout {
             (line.endsWithNewline && range.upperBound >= line.range.upperBound)
             ? line.height / Self.lineBreakSelectionDivisor : 0
 
+        // A line break is after its line, which in a right-to-left one is on the left.
+        let (padLeft, padRight) = line.bidiIsRTL ? (newlinePad, 0) : (0, newlinePad)
+
         if selected == line.range {
             rects.append(
                 CGRect(
-                    x: line.x, y: line.top, width: max(0, line.width) + newlinePad,
+                    x: line.x - padLeft, y: line.top, width: max(0, line.width) + newlinePad,
                     height: bottom - line.top))
             return
         }
@@ -469,7 +507,9 @@ extension TextLayout {
                 }
             }
             if !lineRects.isEmpty {
-                lineRects[lineRects.count - 1].size.width += newlinePad
+                lineRects[0].origin.x -= padLeft
+                lineRects[0].size.width += padLeft
+                lineRects[lineRects.count - 1].size.width += padRight
                 rects += lineRects
                 return
             }
@@ -479,9 +519,9 @@ extension TextLayout {
         let truncatedTailX =
             (line.isTruncated && range.upperBound > line.range.upperBound)
             ? max(max(c0, c1), line.x + line.width) : max(c0, c1)
-        let maxX = truncatedTailX + newlinePad
+        let maxX = truncatedTailX + padRight
         rects.append(
-            CGRect(x: minX, y: line.top, width: max(0, maxX - minX), height: bottom - line.top))
+            CGRect(x: minX - padLeft, y: line.top, width: max(0, maxX - minX + padLeft), height: bottom - line.top))
     }
 
     /// Returns the link URL at `point` (in layout coordinates), or `nil` if no link covers `point`.

@@ -584,8 +584,7 @@ extension DisplayController {
         inItemAt index: Int, start: (index: Int, offset: Int), end: (index: Int, offset: Int),
         scrollX: (String) -> CGFloat
     ) -> [CGRect] {
-        guard let entry = preparedCache[items[index].id],
-            let s = entry.content as? any SelectablePreparedItem,
+        guard let (content, dx, region) = selectableContent(ofItemAt: index, scrollX: scrollX),
             let len = selectableLength(ofItemAt: index)
         else { return [] }
         let (from, to) = (
@@ -593,15 +592,12 @@ extension DisplayController {
             index == end.index ? min(max(0, end.offset), len) : len
         )
         guard from < to else { return [] }
-        let frame = layout.frame(forItemAt: index)
-        let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
-        let clip = region.map { $0.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
-        let dx = frame.minX - (region != nil ? scrollX(items[index].id) : 0)
+        let minY = layout.frame(forItemAt: index).minY
         var result: [CGRect] = []
-        for rect in s.selectionRects(for: from..<to) {
-            var shifted = rect.offsetBy(dx: dx, dy: frame.minY)
-            if let clip {
-                shifted = shifted.intersection(clip)
+        for rect in content.selectionRects(for: from..<to) {
+            var shifted = rect.offsetBy(dx: dx, dy: minY)
+            if let region {
+                shifted = shifted.intersection(region)
                 guard !shifted.isNull, shifted.width > 0 else { continue }
             }
             result.append(shifted)
@@ -689,30 +685,56 @@ extension DisplayController {
             }
         }
         let (left, right) = (firstFrame.minX, firstFrame.maxX)
-        func endpoint(_ p: TextPosition) -> (caret: CGRect, x: CGFloat, rtl: Bool)? {
-            guard let caret = caretRect(for: p, scrollX: scrollX),
-                let s = preparedCache[p.itemID]?.content as? any SelectablePreparedItem
+        func endpoint(
+            _ p: TextPosition, ofItemAt index: Int
+        ) -> (caret: CGRect, x: CGFloat, rtl: Bool, mixedLine: TextLayout.MixedLine?)? {
+            guard let (content, dx, region) = selectableContent(ofItemAt: index, scrollX: scrollX),
+                let caret = caretRect(at: p.offset, ofItemAt: index, in: content, dx: dx)
             else { return nil }
-            return (caret, min(max(caret.minX, left), right), s.isRightToLeft(at: p.offset))
+            let low = index == first ? start.offset : 0
+            let line = content.mixedLine(at: p.offset, selected: low..<max(low, index == last ? end.offset : .max))
+                .map { line in
+                    let (low, high) = region.map { ($0.minX, $0.maxX) } ?? (left, right)
+                    return line.shifted { min(max($0 + dx, low), high) }
+                }
+            return (caret, min(max(caret.minX, left), right), content.isRightToLeft(at: p.offset), line)
         }
-        let (from, to) = (endpoint(start), endpoint(end))
+        /// Highlights `band` for a selection that starts at `startX` or ends at `endX` on it. On a line
+        /// that mixes directions, highlights the selected text where it is drawn, and the space from the
+        /// line to the column's `edge`.
+        func highlight(
+            _ band: CGRect, _ line: TextLayout.MixedLine?, to edge: CGFloat? = nil, startX: CGFloat? = nil,
+            endX: CGFloat? = nil
+        ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
+            guard let line else { return [(band, startX != nil, endX != nil)] }
+            var spans = line.highlight
+            let (lineLeft, lineRight) = (line.extent.lowerBound, line.extent.upperBound)
+            if edge == left { spans.append(min(left, lineLeft)...lineLeft) }
+            if edge == right { spans.append(lineRight...max(lineRight, right)) }
+            var pieces = spans.filter { $0.lowerBound < $0.upperBound }.map {
+                CGRect(x: $0.lowerBound, y: band.minY, width: $0.upperBound - $0.lowerBound, height: band.height)
+            }
+            if pieces.isEmpty { pieces = [CGRect(x: startX ?? endX ?? band.minX, y: band.minY, width: 0, height: band.height)] }
+            func nearest(_ x: CGFloat) -> Int? {
+                func distance(_ i: Int) -> CGFloat { min(abs(pieces[i].minX - x), abs(pieces[i].maxX - x)) }
+                return pieces.indices.min { distance($0) < distance($1) }
+            }
+            let (startPiece, endPiece) = (startX.flatMap(nearest), endX.flatMap(nearest))
+            return pieces.indices.map { (pieces[$0], $0 == startPiece, $0 == endPiece) }
+        }
+        let (from, to) = (endpoint(start, ofItemAt: first), endpoint(end, ofItemAt: last))
         if let from, let to, abs(from.caret.minY - to.caret.minY) < 0.5 {
-            return [
-                (
-                    CGRect(
-                        x: min(from.x, to.x), y: from.caret.minY, width: abs(to.x - from.x),
-                        height: from.caret.height), true, true
-                )
-            ]
+            let band = CGRect(
+                x: min(from.x, to.x), y: from.caret.minY, width: abs(to.x - from.x), height: from.caret.height)
+            let isOneLine = from.mixedLine?.range == to.mixedLine?.range
+            return highlight(band, isOneLine ? from.mixedLine : nil, startX: from.x, endX: to.x)
         }
         var result: [(rect: CGRect, isStart: Bool, isEnd: Bool)] = []
         if let from {
             let (x0, x1) = from.rtl ? (left, from.x) : (from.x, right)
-            result.append(
-                (
-                    CGRect(x: x0, y: from.caret.minY, width: x1 - x0, height: from.caret.height),
-                    true, false
-                ))
+            result = highlight(
+                CGRect(x: x0, y: from.caret.minY, width: x1 - x0, height: from.caret.height),
+                from.mixedLine, to: from.rtl ? left : right, startX: from.x)
             if firstOnly { return result }
         }
         let bandsBottom = to?.caret.minY ?? lastFrame.maxY
@@ -736,11 +758,9 @@ extension DisplayController {
         if firstOnly, !result.isEmpty { return result }
         if let to {
             let (x0, x1) = to.rtl ? (to.x, right) : (left, to.x)
-            result.append(
-                (
-                    CGRect(x: x0, y: to.caret.minY, width: x1 - x0, height: to.caret.height), false,
-                    true
-                ))
+            result += highlight(
+                CGRect(x: x0, y: to.caret.minY, width: x1 - x0, height: to.caret.height),
+                to.mixedLine, to: to.rtl ? right : left, endX: to.x)
         }
         return result
     }

@@ -29,6 +29,25 @@ struct ParagraphDirectionTests {
         return origin.x > width / 2
     }
 
+    /// A selected line break is highlighted after its line, on the left where that runs right to left.
+    @Test(arguments: [
+        ("שלום עולם\nשלום", true), ("שלום abc עולם\nשלום", true), ("abc def\nabc", false), ("é abc שלום def\nabc", false),
+        ("é def\nabc", false), ("שלום é def\nabc", true),
+    ])
+    func lineBreaksAreHighlightedAfterTheirLine(text: String, isRTL: Bool) throws {
+        for width in [50, 300] as [CGFloat] {
+            let layout = TextLayoutEngine.layout(StyledText(text, font: .system()), width: width)
+            let last = try #require(layout.lines.first { $0.endsWithNewline }).range
+            let end = last.upperBound - 1
+            for start in last.lowerBound..<end {
+                let (line, withBreak) = (layout.selectionRects(for: start..<end), layout.selectionRects(for: start..<(end + 1)))
+                try #require(line.count == withBreak.count && !line.isEmpty)
+                let (left, right) = (withBreak[0].minX - line[0].minX, (withBreak.map(\.maxX).max() ?? 0) - (line.map(\.maxX).max() ?? 0))
+                #expect(isRTL ? left < -3 && abs(right) < 0.01 : abs(left) < 0.01 && right > 3, "\(width) \(start): \(left) \(right)")
+            }
+        }
+    }
+
     /// Each line starts where Core Text's frame puts it, also where a tab the line wrapped at, or a
     /// letter wider than the view, doesn't fit. Left-to-right text differs by design when centered or
     /// trailing: Core Text makes room for a tab at the end, which nobody sees.
