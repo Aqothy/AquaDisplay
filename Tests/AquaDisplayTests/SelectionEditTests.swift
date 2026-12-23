@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 
+import AquaText
 @testable import AquaDisplay
 
 @MainActor
@@ -185,6 +186,36 @@ struct SelectionEditTests {
         select(controller, ("b", 2), ("b", 3))
         controller.updateItems([(0, TestTextItem(id: "b", text: "A b and b!"))])
         #expect(controller.selection == nil)
+    }
+
+    /// When all the text on one side of a caret is still there after an edit, the caret stays beside
+    /// it. Two letters make most edits fit more than one place.
+    @Test(arguments: 0..<UInt64(4))
+    func aCaretStaysBesideTextThatAnEditKeeps(seed: UInt64) {
+        var rng = TestRNG(seed: 0x5E1E_0000 ^ seed)
+        func text(_ range: Range<Int>) -> String { String((0..<rng.int(in: range)).map { _ in rng.pick(["a", "b"]) }) }
+        for _ in 0..<300 {
+            let old = text(1..<9)
+            let start = rng.int(in: 0..<(old.count + 1))
+            let end = rng.int(in: start..<(old.count + 1))
+            let new = old.prefix(start) + text(0..<4) + old.dropFirst(end)
+            let caret = rng.int(in: 1..<(old.count + 1))
+            let same = zip(old, new).prefix { $0 == $1 }.count
+            let shifted = new.count - (old.count - caret)
+            let expected: Int
+            if same >= caret {
+                expected = caret
+            } else if shifted >= max(1, same), new.hasSuffix(old.dropFirst(caret - 1)) {
+                expected = shifted
+            } else {
+                continue
+            }
+            let (controller, _) = makeController([TestTextItem(id: "a", text: old)])
+            let position = TextPosition(itemID: "a", offset: caret)
+            controller.setSelection(DisplaySelection(anchor: position, focus: position))
+            controller.updateItems([(0, TestTextItem(id: "a", text: String(new)))])
+            #expect(controller.selection?.focus.offset == expected, "\(old) to \(new), caret \(caret)")
+        }
     }
 
     @Test func changesStartingInsideACharacterOrAtAnItemEdgeLandOnWholeCharacters() {
@@ -519,5 +550,68 @@ struct SelectionEditTests {
             controller.dragAnchor = nil
             if current.count > 60 { controller.setItems(groups(14)) }
         }
+    }
+
+    /// Carets, highlights, and hits follow text scrolled sideways, and only that.
+    @Test
+    func scrolledCodeMovesWhatPointsAtIt() throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(200)
+        let code = WideCodeTestItem(id: "code", code: String(repeating: "let x = 1; ", count: 20))
+        controller.setItems([TextItem(id: "text", text: "plain words"), code])
+        for i in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: i).prepare()) }
+        for (id, moves) in [("text", 0.0), ("code", 25.0)] {
+            let (start, end) = (TextPosition(itemID: id, offset: 5), TextPosition(itemID: id, offset: 9))
+            let caret = try #require(controller.caretRect(for: start))
+            let scrolled = try #require(controller.caretRect(for: start, scrollX: { _ in 25 }))
+            #expect(scrolled == caret.offsetBy(dx: -moves, dy: 0))
+            let point = CGPoint(x: scrolled.minX + 1, y: scrolled.midY)
+            #expect(controller.textPosition(atDocumentPoint: point, scrollX: { _ in 25 }) == start)
+            let highlight = try #require(controller.columnSelectionRects(from: start, to: end, scrollX: { _ in 25 }).first)
+            #expect(abs(highlight.rect.minX - scrolled.minX) < 0.01)
+        }
+        // Text scrolled out of the block is not highlighted beside it.
+        let all = controller.selectionRects(
+            from: TextPosition(itemID: "code", offset: 0), to: TextPosition(itemID: "code", offset: 200), scrollX: { _ in 25 })
+        #expect(!all.isEmpty && all.allSatisfy { $0.minX >= 0 && $0.maxX <= 200 })
+    }
+
+    /// Up and down go one line, also where the next line is shorter and wraps.
+    @Test(arguments: [
+        "The quick brown fox jumps over extraordinarily lazy dogs", "日本語のテキストは、どこでも、改行できます。次の行も。",
+        "שלום עולם זה משפטמאודמאודארוך עם מילים", "one 👩🏽‍💻👩🏽‍💻👩🏽‍💻👩🏽‍💻👩🏽‍💻👩🏽‍💻 two\nthree",
+    ])
+    func verticalMovesGoOneLine(text: String) throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        for width in [70, 110, 170] as [CGFloat] {
+            controller.setViewportWidth(width)
+            controller.setItems([TextItem(id: "a", text: text)])
+            controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+            let content = try #require(controller.preparedEntry(forItemID: "a")?.content as? any SelectablePreparedItem)
+            let lines = content.textSegments[0].layout.lines
+            func line(_ offset: Int) throws -> Int {
+                let y = try #require(controller.caretRect(for: TextPosition(itemID: "a", offset: offset))).midY
+                return try #require(lines.firstIndex { ($0.top...$0.bottom).contains(y - content.textSegments[0].origin.y) })
+            }
+            for offset in 0...text.utf16.count where !UTF16.isTrailSurrogate(Array(text.utf16 + [0])[offset]) {
+                let start = try line(offset)
+                for step in [-1, 1] where lines.indices.contains(start + step) {
+                    let moved = try #require(
+                        controller.positionVertically(from: TextPosition(itemID: "a", offset: offset), lineOffset: step))
+                    #expect(try line(moved.offset) == start + step, "\(offset) \(step) at \(width)")
+                }
+            }
+        }
+    }
+
+    /// Where two columns touch, a caret at the start of the second stays in it.
+    @Test func verticalMovesStayInAColumnThatTouchesAnother() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(240)
+        controller.setItems(["a", "b"].map { ColumnsTestItem(id: $0, columns: ["left cell that wraps", "right"], hasHitRects: true) })
+        for index in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        let (above, below) = (TextPosition(itemID: "a", offset: 21), TextPosition(itemID: "b", offset: 21))
+        #expect(controller.positionVertically(from: above, lineOffset: 1) == below)
+        #expect(controller.positionVertically(from: below, lineOffset: -1) == above)
     }
 }

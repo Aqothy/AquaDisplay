@@ -449,10 +449,11 @@ extension DisplayController {
         /// The column of `segments` nearest item-local `x`, for items that set text in columns.
         func nearestColumn(to x: CGFloat, in segments: [TextSegment]) -> CGFloat? {
             func distance(_ segment: TextSegment) -> CGFloat {
-                guard let rect = segment.hitRect else { return abs(segment.origin.x - x) }
-                return x < rect.minX ? rect.minX - x : max(0, x - rect.maxX)
+                let box = segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)
+                return max(box.minX - x, 0, x - box.maxX)
             }
-            return segments.min { distance($0) < distance($1) }.map(colKey)
+            // Where two columns touch, `x` is the start of the second, as for `CGRect.contains`.
+            return segments.reversed().min { distance($0) < distance($1) }.map(colKey)
         }
 
         func itemLines(in idx: Int, matchingColumnX: CGFloat? = nil) -> [(
@@ -486,15 +487,19 @@ extension DisplayController {
                         (position.offset >= $0.start && position.offset <= $0.end)
                     }.map(colKey) : nil
             }
-        guard var lines = itemLines(in: current, matchingColumnX: startCol),
-            var lineIdx = lines.lastIndex(where: {
-                position.offset >= $0.segment.start + $0.line.range.lowerBound
-                    && position.offset <= $0.segment.start + $0.line.range.upperBound
-            })
+        var lines = itemLines(in: current, matchingColumnX: startCol) ?? []
+        // An item without text counts as one line.
+        guard
+            var lineIdx = lines.isEmpty
+                ? 0
+                : lines.lastIndex(where: {
+                    position.offset >= $0.segment.start + $0.line.range.lowerBound
+                        && position.offset <= $0.segment.start + $0.line.range.upperBound
+                })
         else { return nil }
 
         while remaining > 0 {
-            let avail = step > 0 ? (lines.count - 1 - lineIdx) : lineIdx
+            let avail = step > 0 ? max(0, lines.count - 1 - lineIdx) : lineIdx
             if remaining <= avail {
                 lineIdx += step * remaining
                 break
@@ -506,18 +511,27 @@ extension DisplayController {
                 let b = step < 0 ? firstTextPosition : lastTextPosition
                 return b == position ? nil : b
             }
-            guard let nextLines = itemLines(in: next) else {
+            let isEmpty = selectableLength(ofItemAt: next) == 0
+            guard let nextLines = itemLines(in: next) ?? (isEmpty && remaining > 0 ? [] : nil) else {
                 return TextPosition(
                     itemID: items[next].id,
                     offset: step < 0 ? (selectableLength(ofItemAt: next) ?? 0) : 0)
             }
             current = next
             lines = nextLines
-            lineIdx = step > 0 ? 0 : nextLines.count - 1
+            lineIdx = step > 0 ? 0 : max(0, nextLines.count - 1)
         }
-        return self.position(
-            inItemAt: current, point: CGPoint(x: targetX, y: lines[lineIdx].midY),
-            scrollX: scrollX)
+        let target = lines[lineIdx]
+        let found = self.position(
+            inItemAt: current, point: CGPoint(x: targetX, y: target.midY), scrollX: scrollX)
+        // The end of a wrapped line is the start of the next one, where its caret would be drawn.
+        if let found, lines.indices.contains(lineIdx + 1), !target.line.range.isEmpty,
+            found.offset == target.segment.start + target.line.range.upperBound,
+            found.offset == lines[lineIdx + 1].segment.start + lines[lineIdx + 1].line.range.lowerBound
+        {
+            return self.position(from: found, offset: -1)
+        }
+        return found
     }
 
     /// Returns the UTF-16 range of the segment (or item) bounding `position`, used to keep word
@@ -747,20 +761,41 @@ extension DisplayController {
     }
 
     /// Returns the caret rectangle in document coordinates for `position`, or `nil` if the item is
-    /// not currently prepared or has no selectable segments.
+    /// not currently prepared or selectable. An item without text has one along its leading edge.
     public func caretRect(
         for position: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> CGRect? {
         guard let i = itemIndex.index(for: position.itemID),
-            let entry = preparedCache[position.itemID],
-            let local = (entry.content as? any SelectablePreparedItem)?.caretRect(
-                for: position.offset)
+            let (content, dx, _) = selectableContent(ofItemAt: i, scrollX: scrollX)
         else { return nil }
-        let frame = layout.frame(forItemAt: i)
-        let hasRegion =
-            (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-        return local.offsetBy(
-            dx: frame.minX - (hasRegion ? scrollX(position.itemID) : 0), dy: frame.minY)
+        return caretRect(at: position.offset, ofItemAt: i, in: content, dx: dx)
+    }
+
+    private func caretRect(
+        at offset: Int, ofItemAt index: Int, in content: any SelectablePreparedItem, dx: CGFloat
+    ) -> CGRect? {
+        let frame = layout.frame(forItemAt: index)
+        guard let local = content.caretRect(for: offset) else {
+            return selectableLength(ofItemAt: index) == 0
+                ? CGRect(x: frame.minX, y: frame.minY, width: 2, height: frame.height) : nil
+        }
+        return local.offsetBy(dx: dx, dy: frame.minY)
+    }
+
+    /// The prepared text of a selectable item, where its x-coordinates start in the document, and the
+    /// region it scrolls in, if any.
+    private func selectableContent(
+        ofItemAt index: Int, scrollX: (String) -> CGFloat
+    ) -> (content: any SelectablePreparedItem, dx: CGFloat, region: CGRect?)? {
+        guard itemIndex.isSelectable(at: index), let entry = preparedCache[items[index].id],
+            let content = entry.content as? any SelectablePreparedItem
+        else { return nil }
+        let frame = layout.frame(forItemAt: index)
+        let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion?.frame
+        return (
+            content, frame.minX - (region != nil ? scrollX(entry.itemID) : 0),
+            region?.offsetBy(dx: frame.minX, dy: frame.minY)
+        )
     }
 
     func isBefore(_ a: TextPosition, _ b: TextPosition) -> Bool? {

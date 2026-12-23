@@ -458,3 +458,42 @@ enum TestImageHelpers {
         #expect(condition())
     }
 }
+
+/// Two columns of text separated by a tab, as a table row sets its cells.
+struct ColumnsTestItem: SelectableDisplayItem, Equatable {
+    let id: String
+    let columns: [String]
+    let hasHitRects: Bool
+    var text: String { columns.joined(separator: "\t") }
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { text.utf16.count }
+    func selectableText(context: DisplayContext) -> String? { text }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 20)
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        let width = constraint.width / CGFloat(columns.count)
+        var segments: [TextSegment] = []
+        for (index, column) in columns.enumerated() {
+            let layout = TextLayoutEngine.layout(StyledText(column, font: .system()), width: width - 12)
+            let x = CGFloat(index) * width
+            segments.append(
+                TextSegment(
+                    layout: layout, origin: CGPoint(x: x, y: 0), start: segments.last.map { $0.end + 1 } ?? 0,
+                    hitRect: hasHitRects ? CGRect(x: x, y: 0, width: width, height: layout.size.height) : nil))
+        }
+        let height = segments.map(\.layout.size.height).max() ?? 1
+        return Prepared(
+            textSegments: segments, selectableString: text, size: CGSize(width: constraint.width, height: height))
+    }
+
+    nonisolated struct Prepared: SelectablePreparedItem {
+        let textSegments: [TextSegment]
+        let selectableString: String
+        let size: CGSize
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+    }
+}

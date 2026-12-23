@@ -716,6 +716,19 @@ struct DisplayControllerTests {
         #expect(!host.needsFrameUpdates)
     }
 
+    @Test func verticalMovesCountAnEmptyItemAsOneLine() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(500)
+        controller.setItems(["one", "", "two", "three"].enumerated().map { TextItem(id: "i\($0.offset)", text: $0.element) })
+        for index in 0..<4 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for from in 0..<4 {
+            for to in 0..<4 where from != to {
+                let start = TextPosition(itemID: "i\(from)", offset: 0)
+                #expect(controller.positionVertically(from: start, lineOffset: to - from)?.itemID == "i\(to)")
+            }
+        }
+    }
+
     /// A resting finger lifts without a callback. Whatever runs before the next frame sees, the work
     /// it held back has to resume.
     @Test func workHeldByASilentTouchResumesAfterAnyUpdate() async throws {
