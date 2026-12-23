@@ -161,6 +161,8 @@ final class FontWidthTable: @unchecked Sendable {
     let asciiKern: [Float]
     let hasASCIIKerning: Bool
     let hasASCIILigatures: Bool
+    /// What `raisedColonShift` adds for the character before a colon and for the one after it.
+    private let raisedColonShifts: (before: [Float], after: [Float])
 
     static func table(for font: TextFont) -> FontWidthTable {
         table(for: font.font)
@@ -243,6 +245,7 @@ final class FontWidthTable: @unchecked Sendable {
         if !hasPositioningTables {
             self.asciiKern = []
             self.hasASCIIKerning = false
+            self.raisedColonShifts = ([], [])
             self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
             return
         }
@@ -256,6 +259,7 @@ final class FontWidthTable: @unchecked Sendable {
             if abs(actual - expected) < 1e-4 {
                 self.asciiKern = []
                 self.hasASCIIKerning = false
+                self.raisedColonShifts = ([], [])
                 self.hasASCIILigatures = Self.probesASCIILigatures(
                     font: font, glyphTable: glyphTable)
                 return
@@ -268,8 +272,6 @@ final class FontWidthTable: @unchecked Sendable {
 
         var kern = [Float](repeating: 0, count: Self.asciiCount * Self.asciiCount)
         var anyKern = false
-        let fontAttrs = [kCTFontAttributeName: font] as CFDictionary
-
         // Keep each batched CTLine below Core Text's 10,240-unit long-mode threshold.
         let rowsPerBatch = 6
         var rowStart = 0
@@ -286,27 +288,7 @@ final class FontWidthTable: @unchecked Sendable {
                     units.append(separator)
                 }
             }
-            guard let cfStr = CFStringCreateWithCharacters(nil, units, units.count),
-                let cfAttr = CFAttributedStringCreate(nil, cfStr, fontAttrs)
-            else {
-                rowStart = rowEnd
-                continue
-            }
-            let line = CTLineCreateWithAttributedString(cfAttr)
-            var unitAdv = [Double](repeating: 0, count: units.count)
-            for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
-                let gc = CTRunGetGlyphCount(run)
-                guard gc > 0 else { continue }
-                if let advPtr = CTRunGetAdvancesPtr(run), let idxPtr = CTRunGetStringIndicesPtr(run) {
-                    for m in 0..<gc { unitAdv[idxPtr[m]] += Double(advPtr[m].width) }
-                } else {
-                    var ra = [CGSize](repeating: .zero, count: gc)
-                    var ridx = [CFIndex](repeating: 0, count: gc)
-                    CTRunGetAdvances(run, CFRange(), &ra)
-                    CTRunGetStringIndices(run, CFRange(), &ridx)
-                    for m in 0..<gc { unitAdv[ridx[m]] += Double(ra[m].width) }
-                }
-            }
+            let unitAdv = Self.advances(of: units, font: font)
             var off = 0
             for ri in rowStart..<rowEnd {
                 let a = Int(ascii[ri])
@@ -326,6 +308,48 @@ final class FontWidthTable: @unchecked Sendable {
         self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
         self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+
+        // "A:0" and "0:A" for every character that raises a colon, with "0" first.
+        let raising = ascii.filter { Self.raisesColon(Int($0)) }
+        let triples: [UInt16] = raising.flatMap { [$0, 0x3A, 0x30, separator, 0x30, 0x3A, $0, separator] }
+        let advances = Self.advances(of: triples, font: font)
+        func shift(_ first: Int) -> Float {
+            let (a, b) = (Int(triples[first]), Int(triples[first + 2]))
+            let pairs = widths[a] + kern[Self.kernIndex(a, 0x3A)] + widths[0x3A] + kern[Self.kernIndex(0x3A, b)] + widths[b]
+            return Float(advances[first] + advances[first + 1] + advances[first + 2]) - pairs
+        }
+        var shifts = (before: [Float](repeating: 0, count: Self.asciiCount), after: [Float](repeating: 0, count: Self.asciiCount))
+        for (index, unit) in raising.enumerated() {
+            shifts.before[Int(unit)] = shift(8 * index)
+            shifts.after[Int(unit)] = shift(8 * index + 4) - shift(4)
+        }
+        self.raisedColonShifts = shifts
+    }
+
+    /// The widths Core Text gives `units` in one line.
+    private static func advances(of units: [UInt16], font: CTFont) -> [Double] {
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: String(decoding: units, as: UTF16.self), attributes: [Self.fontKey: font]))
+        var result = [Double](repeating: 0, count: units.count)
+        for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var advances = [CGSize](repeating: .zero, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetAdvances(run, CFRange(), &advances)
+            CTRunGetStringIndices(run, CFRange(), &indices)
+            for i in 0..<count { result[indices[i]] += Double(advances[i].width) }
+        }
+        return result
+    }
+
+    /// The system font raises a colon that stands between two of these characters, as in "12:30".
+    static func raisesColon(_ unit: Int) -> Bool { (0x30...0x39).contains(unit) || (0x41...0x5A).contains(unit) }
+
+    /// How much wider a colon between `before` and `after` makes its line than the kerning of its pairs says.
+    func raisedColonShift(_ before: Int, _ after: Int) -> Float {
+        guard Self.raisesColon(before), Self.raisesColon(after) else { return 0 }
+        return raisedColonShifts.before[before] + raisedColonShifts.after[after]
     }
 
     private static func measureOverhang(

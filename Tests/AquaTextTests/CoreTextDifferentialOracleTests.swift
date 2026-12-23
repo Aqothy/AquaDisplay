@@ -192,6 +192,136 @@ import Testing
         }
     }
 
+    /// Core Text kerns text that changes only its color, in all ways lines are measured and drawn.
+    @Test(arguments: ["Arial", "Times New Roman", "Helvetica", ""])
+    func colorsLeaveKerningAlone(family: String) throws {
+        let font = family.isEmpty ? TextTestFonts.body : TextFont(font: CTFontCreateWithName(family as CFString, 15, nil))
+        for (separator, isLong, underlines) in [
+            (" ", false, false), (" ", true, false), ("\t", false, false), (" é ", false, false), ("é ", false, false),
+            (" ", false, true),
+        ] {
+            let words = ["You", "RT", ":AV", "Are", "V", "ery", "T", "ruly", "AV", "A", "To"]
+            var (styled, plain) = (StyledText(), StyledText())
+            for i in 0..<(isLong ? 900 : 18) {
+                let piece = words[i % words.count] + (i % 3 == 1 ? "" : separator)
+                styled.append(piece, font: font, style: TextRunStyle(
+                    color: i.isMultiple(of: 2) ? .primary : .secondary, isUnderlined: underlines && i.isMultiple(of: 3)))
+                plain.append(piece, font: font)
+            }
+            for width in [130, 600, 100_000] as [CGFloat] {
+                let (ours, expected) = (TextLayoutEngine.layout(styled, width: width), TextLayoutEngine.layout(plain, width: width))
+                #expect(ours.lines.map(\.range) == expected.lines.map(\.range), "\(separator) \(width)")
+                for line in ours.lines.prefix(3) {
+                    let slice = StyledText.attributedSlice(of: styled.text as NSString, range: line.range, runs: styled.runs)
+                    let set = CTLineCreateWithAttributedString(slice)
+                    let shown = CTLineGetTypographicBounds(set, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(set)
+                    #expect(separator == "\t" || abs(shown - line.width) < 0.05, "\(separator) \(width)")
+                }
+            }
+            if underlines { continue }
+            #expect(TextLayoutEngine.layout(styled, width: 130).lines == TextLayoutEngine.layout(plain, width: 130).lines)
+            // One color for both runs draws what one run does.
+            let colors = TextColorMap(primary: TextTestFonts.blackColors.primary, secondary: TextTestFonts.blackColors.primary, tertiary: TextTestFonts.blackColors.primary)
+            let drawn = try [styled, plain].map {
+                try TextTestRender.drawTopDown(
+                    TextLayoutEngine.layout($0, width: 600), origin: .zero, width: 1_200, height: 60, scale: 2, colors: colors)
+            }
+            TextTestRender.assertPixelParity(drawn[0], drawn[1])
+        }
+    }
+
+    /// Core Text doesn't kern where the font, its size, or the tracking changes, in any paragraph and on any
+    /// of its lines.
+    @Test(arguments: ["Arial", "Times New Roman", ""], [" ", "\t", " é "])
+    func kerningStopsWhereTheShapeChanges(family: String, separator: String) throws {
+        func font(_ size: CGFloat) -> TextFont {
+            family.isEmpty ? .system(size: size) : TextFont(font: CTFontCreateWithName(family as CFString, size, nil))
+        }
+        let shapes: [(TextFont, TextRunStyle)] = [
+            (font(15), TextRunStyle()), (font(19), TextRunStyle()), (font(15), TextRunStyle()),
+            (font(15), TextRunStyle(color: .secondary)), (font(15), TextRunStyle(tracking: 2)),
+            (font(15), TextRunStyle(color: .secondary, tracking: 2)), (font(15), TextRunStyle(baselineOffset: 3)),
+        ]
+        // Every run ends in the middle of a pair. A colon between digits is raised, but not beside other text.
+        let lines = [
+            ["AV", "AV", "A", "V", separator, "AV", "A", "VAV"], ["AVA", "10:45", separator, "RT", ":AV", "A", "VA"],
+            [":4A", "VAV", separator, "A", "V4:", "5A"],
+        ]
+        for count in [2, shapes.count] {
+            var (styled, decorated) = (StyledText(), StyledText())
+            for (i, piece) in (0..<9).flatMap({ lines[$0 % 3] + ["\n"] }).enumerated() {
+                let (font, style) = shapes[i % count]
+                styled.append(piece, font: font, style: style)
+                // Decorated text is drawn by Core Text.
+                decorated.append(piece, font: font, style: TextRunStyle(
+                    color: style.color, backgroundColor: .clear, tracking: style.tracking, baselineOffset: style.baselineOffset))
+            }
+            let starts = [0] + styled.text.utf16.enumerated().filter { $1 == 0x0A }.map { $0.offset + 1 }.dropLast()
+            styled.paragraphs = starts.map { StyledParagraph(start: $0) }
+            decorated.paragraphs = styled.paragraphs
+            for width in [40, 130, 100_000] as [CGFloat] {
+                let layout = TextLayoutEngine.layout(styled, width: width)
+                let typesetters = starts.map { start in
+                    let end = starts.first { $0 > start } ?? styled.length
+                    return CTTypesetterCreateWithAttributedString(
+                        StyledText.attributedSlice(of: styled.text as NSString, range: start..<end, runs: styled.runs))
+                }
+                for line in layout.lines {
+                    let paragraph = try #require(starts.lastIndex { $0 <= line.range.lowerBound })
+                    let (start, end) = (starts[paragraph], (starts + [styled.length])[paragraph + 1] - 1)
+                    // Core Text kerns the last letter with a line break, some of our paths don't.
+                    let shown = [line.range, line.range.clamped(to: start..<end)].map { range in
+                        let set = CTTypesetterCreateLine(
+                            typesetters[paragraph], CFRange(location: range.lowerBound - start, length: range.count))
+                        return CTLineGetTypographicBounds(set, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(set)
+                    }
+                    #expect(shown.contains { abs($0 - line.width) < 0.05 }, "\(count) \(width) \(line.range) \(shown) \(line.width)")
+                }
+                let drawn = try [styled, decorated].map {
+                    try TextTestRender.drawTopDown(
+                        TextLayoutEngine.layout($0, width: width), origin: .zero, width: 1_200, height: 300, scale: 2,
+                        colors: TextTestFonts.blackColors)
+                }
+                TextTestRender.assertPixelParity(drawn[0], drawn[1])
+            }
+        }
+    }
+
+    /// The system font raises a colon between digits and capitals, and spaces it differently.
+    @Test(arguments: [12.0, 17, 28], [false, true])
+    func colonsAreRaisedAndSpacedLikeCoreText(size: Double, isBold: Bool) throws {
+        let font = TextFont(font: try #require(CTFontCreateUIFontForLanguage(isBold ? .emphasizedSystem : .system, size, nil)))
+        let words = ["7:47", "ID:42", "RE:CAP", "T:A", "3:A", "a:b", "A:b", "1:", ":5", "11:11:11", "A:B:C", "a\tA:47:B"]
+        let texts = words + [" ", "\t", ""].map { words.joined(separator: $0) } + [words.joined(separator: " ") + " 1:é"]
+        for text in texts {
+            let (styled, underlined) = (
+                StyledText(text, font: font), StyledText(text, font: font, style: TextRunStyle(backgroundColor: .clear))
+            )
+            for width in [30, 90, 100_000] as [CGFloat] {
+                let layout = TextLayoutEngine.layout(styled, width: width)
+                let typesetter = CTTypesetterCreateWithAttributedString(
+                    StyledText.attributedSlice(of: text as NSString, range: 0..<styled.length, runs: styled.runs))
+                var start = 0
+                for line in layout.lines {
+                    let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(width))
+                    #expect(line.range == start..<(start + count), "\(text) \(width)")
+                    let set = CTTypesetterCreateLine(typesetter, CFRange(location: line.range.lowerBound, length: line.range.count))
+                    let shown = CTLineGetTypographicBounds(set, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(set)
+                    start += count
+                    // Core Text shapes a word again where a line cuts it beside a colon. We only measure it.
+                    let cutsWord = start < styled.length && !" \t".utf16.contains((text as NSString).character(at: start - 1))
+                    #expect(abs(shown - line.width) < (cutsWord ? 0.08 * size : 0.05), "\(text) \(line.range) \(shown) \(line.width)")
+                }
+                let drawn = try [styled, underlined].map {
+                    try TextTestRender.drawTopDown(
+                        TextLayoutEngine.layout($0, width: width), origin: .zero, width: Int(min(800, layout.size.width + 4)) * 2,
+                        height: Int(layout.size.height) * 2, scale: 2, colors: TextTestFonts.blackColors)
+                }
+                TextTestRender.assertPixelParity(drawn[0], drawn[1])
+            }
+        }
+    }
+
     /// Measured words are remembered for their font, which a word in two fonts has not.
     @Test func aWordInTwoFontsIsNotRemembered() {
         let (small, large) = (TextFont.system(size: 13), TextFont.system(size: 31))

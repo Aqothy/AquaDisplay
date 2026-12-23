@@ -519,6 +519,9 @@ struct LineFitter {
                 var w = Double(table.asciiWidths[u])
                 if table.hasASCIIKerning, globalI + 1 < kerned.upperBound, i + 1 < pLen {
                     w += Double(table.asciiKern[FontWidthTable.kernIndex(u, unitAt(globalI + 1))])
+                    if u == 0x3A, kerned.contains(globalI - 1) {
+                        w += Double(table.raisedColonShift(unitAt(globalI - 1), unitAt(globalI + 1)))
+                    }
                 }
                 if tot + w > maxWidth {
                     // Spaces only trail a segment, and Core Text lets them overhang the line.

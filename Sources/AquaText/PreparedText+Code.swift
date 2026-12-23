@@ -272,6 +272,9 @@ extension PreparedText {
                     x += Double(table.asciiWidths[c])
                     if i + 1 < kerningEnd, (0x20..<0x7F).contains(units[i + 1]) {
                         x += Double(table.asciiKern[FontWidthTable.kernIndex(c, Int(units[i + 1]))])
+                        if c == 0x3A, i > range.lowerBound, kerned.contains(pStart + i - 1) {
+                            x += Double(table.raisedColonShift(Int(units[i - 1]), Int(units[i + 1])))
+                        }
                     }
                 } else {
                     return nil

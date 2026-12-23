@@ -256,6 +256,9 @@ struct ParagraphMeasurer {
                 var w = table.asciiWidths[code]
                 if j + 1 < kerningEnd, units[j + 1] < FontWidthTable.asciiCount {
                     w += table.asciiKern[FontWidthTable.kernIndex(code, Int(units[j + 1]))]
+                    if code == 0x3A, j > 0, kerned.contains(start + j - 1) {
+                        w += table.raisedColonShift(Int(units[j - 1]), Int(units[j + 1]))
+                    }
                 }
                 widths[j] = w
             }

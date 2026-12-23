@@ -111,6 +111,9 @@ extension PreparedText {
                                 var w = Double(wBuf[u])
                                 if hasKern, nextIdx < kerningEnd {
                                     w += Double(kBuf[FontWidthTable.kernIndex(u, Int(units[nextIdx]))])
+                                    if u == 0x3A, i > 0, kerned.contains(origin + i - 1) {
+                                        w += Double(table.raisedColonShift(Int(units[i - 1]), Int(units[nextIdx])))
+                                    }
                                 }
                                 tot += w
                                 if c != LineBreakClass.sp {

@@ -296,10 +296,8 @@ public enum TextRenderer {
                 }
                 if u < 0x20 || u >= 0x7F { return false }
                 if u > 0x20, tbl.asciiGlyphs[Int(u)] == 0 { return false }
-                // SF Pro raises ':' vertically between digits via GPOS calt (e.g. "12:34").
-                if u == 0x3A, i > s, i + 1 < e,
-                    units[i - 1] >= 0x30 && units[i - 1] <= 0x39,
-                    units[i + 1] >= 0x30 && units[i + 1] <= 0x39
+                if u == 0x3A, i > 0, i + 1 < len,
+                    FontWidthTable.raisesColon(Int(units[i - 1])), FontWidthTable.raisesColon(Int(units[i + 1]))
                 {
                     return false
                 }
