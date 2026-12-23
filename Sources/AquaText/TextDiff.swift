@@ -7,12 +7,14 @@ public enum TextDiff {
     /// guaranteed to be identical.
     ///
     /// Returns `.infinity` when every line is the same, whatever a line limit hides. Otherwise ends
-    /// above everything the first differing line can paint, including accents past its top.
+    /// above everything the first differing line can paint, including accents past its top. So it is
+    /// negative when those can rise into what is above the text.
     public static func unchangedHeight(_ before: TextLayout, _ after: TextLayout) -> CGFloat {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
             return .infinity
         }
-        guard before.prepared.options == after.prepared.options else { return 0 }
+        let overhang = max(before.prepared.overhang.above, after.prepared.overhang.above)
+        guard before.prepared.options == after.prepared.options else { return -overhang }
 
         let firstDiffUTF16 =
             before.prepared === after.prepared
@@ -21,19 +23,18 @@ public enum TextDiff {
                 before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
                 newRuns: after.prepared.runs, aUTF16Length: before.prepared.length)
         let shared = min(before.lines.count, after.lines.count)
-        let overhang = max(before.prepared.overhang.above, after.prepared.overhang.above)
         for index in 0..<shared {
             let old = before.lines[index]
             let new = after.lines[index]
             // An empty line's ellipsis looks like the character after it.
             let drawnEnd = old.range.upperBound + (old.isTruncated && old.range.isEmpty ? 1 : 0)
             guard old == new, drawnEnd <= firstDiffUTF16 else {
-                return max(0, min(old.top, new.top) - overhang)
+                return min(old.top, new.top) - overhang
             }
         }
         if before.lines.count == after.lines.count { return .infinity }
         let extra = shared < before.lines.count ? before.lines[shared] : after.lines[shared]
-        return max(0, extra.top - overhang)
+        return extra.top - overhang
     }
 
     private static func firstDifferingUTF16(

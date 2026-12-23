@@ -397,7 +397,7 @@ public enum TextLayoutEngine {
 
     static func caretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,
-        isRTL: Bool = false
+        isRTL: Bool
     ) -> [CGFloat] {
         var offsets = [CGFloat](repeating: .nan, count: range.count + 1)
         let start = range.lowerBound

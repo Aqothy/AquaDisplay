@@ -148,10 +148,10 @@ struct TextDiffAndRenderOracleTests {
             let plain = PreparedText(StyledText("a\nb", font: font)).fit(width: 100)
             let tall = PreparedText(StyledText("a\nกู้", font: font)).fit(width: 100)
             let kept = plain.lines[1].top - tall.prepared.overhang.above
-            #expect(TextDiff.unchangedHeight(plain, tall) == max(0, kept))
-            #expect(TextDiff.unchangedHeight(tall, plain) == max(0, kept))
+            #expect(TextDiff.unchangedHeight(plain, tall) == kept)
+            #expect(TextDiff.unchangedHeight(tall, plain) == kept)
             let shorter = PreparedText(StyledText("a\n", font: font)).fit(width: 100)
-            #expect(TextDiff.unchangedHeight(shorter, tall) == max(0, kept))
+            #expect(TextDiff.unchangedHeight(shorter, tall) == kept)
         }
     }
 
@@ -248,19 +248,18 @@ struct TextDiffAndRenderOracleTests {
             ).fit(width: wAfter)
 
             let unchanged = TextDiff.unchangedHeight(beforeLayout, afterLayout)
-            #expect(unchanged >= 0 && !unchanged.isNaN, "seed=\(seed) iter=\(iteration)")
-            if unchanged <= 0 { continue }
-
             let canvasW = Int(ceil(max(wBefore, wAfter, beforeLayout.size.width, afterLayout.size.width))) + 8
-            let canvasH = Int(ceil(max(beforeLayout.size.height, afterLayout.size.height))) + 4
+            // With room above, as the padding of an item, where the first line's ink can rise to.
+            let top = 40
+            let canvasH = top + Int(ceil(max(beforeLayout.size.height, afterLayout.size.height))) + 4
             guard canvasW > 0, canvasH > 0, canvasW <= 800, canvasH <= 1200 else { continue }
 
             let scale = 2
             let ctxBefore = try TextTestRender.drawTopDown(
-                beforeLayout, origin: .zero, width: canvasW * scale, height: canvasH * scale,
+                beforeLayout, origin: CGPoint(x: 0, y: top), width: canvasW * scale, height: canvasH * scale,
                 scale: scale, colors: Self.colors)
             let ctxAfter = try TextTestRender.drawTopDown(
-                afterLayout, origin: .zero, width: canvasW * scale, height: canvasH * scale,
+                afterLayout, origin: CGPoint(x: 0, y: top), width: canvasW * scale, height: canvasH * scale,
                 scale: scale, colors: Self.colors)
 
             let pxBefore = TextTestRender.pixels(ctxBefore)
@@ -269,7 +268,7 @@ struct TextDiffAndRenderOracleTests {
             let maxCheckY =
                 unchanged.isInfinite
                 ? canvasH * scale
-                : min(canvasH * scale, Int(floor(unchanged * CGFloat(scale))))
+                : min(canvasH * scale, Int(floor((CGFloat(top) + unchanged) * CGFloat(scale))))
             guard maxCheckY > 0 else { continue }
 
             // Core Graphics bitmap memory starts at the top visual row (row 0) under our top-down CTM.
