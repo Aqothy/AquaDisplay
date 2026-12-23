@@ -10,7 +10,6 @@ struct LineFitter {
     // Segment widths are measured independently and can differ slightly from the shaped truncated line.
     private static let truncationWidthSlack = 32.0
     private static let breakContextLength = 64
-    private static let breakWindowLength = 2_048
 
     let prepared: PreparedText
     let width: CGFloat
@@ -276,54 +275,64 @@ struct LineFitter {
         )
     }
 
-    // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to chunked CTTypesetter.
+    // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to Core Text.
     private mutating func fit(_ hardLines: [PreparedText.CoreTextHardLine]) {
         for hard in hardLines {
-            let (start, hardEnd) = (Int(hard.start), Int(hard.end))
+            let (start, end) = (Int(hard.start), Int(hard.end))
             bidiIsRTL = hard.bidiIsRTL
             if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth) {
                 emit(
-                    start, hardEnd, visibleWidth: Double(hard.visibleWidth), metrics: hard.metrics,
+                    start, end, visibleWidth: Double(hard.visibleWidth), metrics: hard.metrics,
                     isHardBreak: hard.isHardBreak)
-                if reachedLineLimit { return }
-                continue
+            } else {
+                _ = breakWithCoreText(from: start, past: end)
             }
-            let direction = baseDirection
-            var chunkStart = start
-            let expectedLineLength = Int(min(10_000, 2.75 * availableWidth / defaultMetrics.lineHeight))
-            var chunkLimit = Self.chunkLength(forLinesOf: expectedLineLength)
-            while chunkStart < hardEnd {
-                let chunkEnd = min(hardEnd, chunkStart + chunkLimit)
-                let typesetter = CTTypesetterCreateWithAttributedString(
-                    StyledText.attributedSlice(
-                        of: ns, range: (base + chunkStart)..<(base + chunkEnd),
-                        runs: prepared.runs, baseWritingDirection: direction))
-                let chunkLength = chunkEnd - chunkStart
-                var local = 0
-                var lineCount = 0
-                while local < chunkLength {
-                    let count = suggestedLength(of: typesetter, from: chunkStart, at: local, limit: chunkLength)
-                    // Too near the cut to know where this line breaks: it starts the next chunk, which
-                    // is longer if this one held no whole line.
-                    if chunkEnd < hardEnd, local + count > chunkLength - Self.breakContextLength {
-                        chunkLimit = local == 0 ? chunkLimit * 2 : Self.chunkLength(forLinesOf: local / lineCount)
-                        break
-                    }
-                    let line = CTTypesetterCreateLine(
-                        typesetter, CFRange(location: local, length: count))
-                    let segStart = chunkStart + local
-                    let segEnd = segStart + count
-                    emit(
-                        segStart, segEnd, visibleWidth: Self.visibleWidth(of: line, isRTL: bidiIsRTL),
-                        metrics: Self.metrics(of: line),
-                        isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + segEnd - 1)))
-                    if reachedLineLimit { return }
-                    local += count
-                    lineCount += 1
+            if reachedLineLimit { return }
+        }
+    }
+
+    /// Adds the lines Core Text makes of the text from `start`, up to the first one that ends at `end` or later.
+    /// Returns where that is.
+    private mutating func breakWithCoreText(from start: Int, past end: Int) -> Int {
+        var lineStart = start
+        var lineLength = Int(min(10_000, 2.75 * availableWidth / defaultMetrics.lineHeight))
+        while lineStart < end, !reachedLineLimit {
+            // Letters can join or be kerned with what is before them.
+            var low = max(0, lineStart - Self.breakContextLength)
+            for k in low..<lineStart where TextLayoutEngine.endsLine(ns.character(at: base + k)) { low = k + 1 }
+            if low < lineStart, UTF16.isTrailSurrogate(ns.character(at: base + low)) { low += 1 }
+            let wanted = end - lineStart + lineLength + 2 * Self.breakContextLength
+            var high = min(paragraphLength, lineStart + min(wanted, Self.chunkLength(forLinesOf: lineLength)))
+            var isCut = high < paragraphLength
+            for k in lineStart..<high where TextLayoutEngine.endsLine(ns.character(at: base + k)) {
+                let isPair = ns.character(at: base + k) == 0x0D && k + 1 < paragraphLength && ns.character(at: base + k + 1) == 0x0A
+                (high, isCut) = (isPair ? k + 2 : k + 1, false)
+                break
+            }
+            let typesetter = CTTypesetterCreateWithAttributedString(
+                StyledText.attributedSlice(
+                    of: ns, range: (base + low)..<(base + high), runs: prepared.runs,
+                    baseWritingDirection: baseDirection))
+            let chunkStart = lineStart
+            var lineCount = 0
+            while lineStart < min(end, high), !reachedLineLimit {
+                let count = suggestedLength(of: typesetter, from: low, at: lineStart - low, limit: high - low)
+                // Too near the cut to know where this line breaks: it starts the next chunk, which
+                // is longer if this one held no whole line.
+                if isCut, lineStart + count > high - Self.breakContextLength {
+                    lineLength = lineCount == 0 ? lineLength * 2 : (lineStart - chunkStart) / lineCount
+                    break
                 }
-                chunkStart += local
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: lineStart - low, length: count))
+                emit(
+                    lineStart, lineStart + count, visibleWidth: Self.visibleWidth(of: line, isRTL: bidiIsRTL),
+                    metrics: Self.metrics(of: line),
+                    isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + lineStart + count - 1)))
+                lineStart += count
+                lineCount += 1
             }
         }
+        return lineStart
     }
 
     /// How long Core Text makes the line at `local` in a typesetter for the text from `origin`, with the rest
@@ -371,44 +380,13 @@ struct LineFitter {
             var lineMetrics = LineFontMetrics.zero
 
             if breaksInside {
-                let s0 = segments[segIdx]
-                let segEnd = Int(s0.end)
-                if let res = breakOverwideASCII(para, from: lineStart, to: segEnd, maxWidth: availW) {
-                    if !res.fitsWhole {
-                        emit(
-                            lineStart, res.end, visibleWidth: res.visW, metrics: res.metrics,
-                            isHardBreak: s0.isHardBreak && res.end >= segEnd)
-                        lineStart = res.end
-                        if res.end >= segEnd {
-                            segIdx += 1
-                            breaksInside = false
-                        }
-                        continue
-                    }
-                    breaksInside = false
-                    if s0.isHardBreak {
-                        emit(
-                            lineStart, segEnd, visibleWidth: res.visW, metrics: res.metrics,
-                            isHardBreak: true, nextBiDiIsRTL: s0.nextLineIsRTL)
-                        lineStart = segEnd
-                        segIdx += 1
-                        continue
-                    }
-                    lineMetrics = res.metrics
-                    lineVisW = res.visW
-                    if s0.isPrimaryOpp {
-                        lastPrimary = segIdx
-                        lastPrimaryVisW = lineVisW
-                        lastPrimaryMetrics = lineMetrics
-                    }
-                    lineW = res.totW
-                    k = segIdx + 1
-                } else {
-                    breakOverwideCoreText(
-                        para, segments: segments, lineStart: &lineStart, segIdx: &segIdx)
-                    breaksInside = false
-                    continue
-                }
+                // Long segments in a row go together, so that Core Text shapes them once.
+                var last = segIdx
+                while last + 1 < count, Double(segments[last + 1].visibleWidth) > availW { last += 1 }
+                lineStart = breakWithCoreText(from: lineStart, past: Int(segments[last].end))
+                while segIdx < count, Int(segments[segIdx].end) <= lineStart { segIdx += 1 }
+                breaksInside = segIdx > 0 && lineStart > Int(segments[segIdx - 1].end)
+                continue
             }
 
             var broke = false
@@ -478,118 +456,6 @@ struct LineFitter {
                     lineStart, length, visibleWidth: lineVisW, metrics: lineMetrics,
                     isHardBreak: false)
                 segIdx = count
-            }
-        }
-    }
-
-    /// Breaks a line inside an over-wide segment by the widths of its characters alone, which is far faster than
-    /// Core Text. `nil` where only that can tell: at anything but ASCII, and in fonts with ligatures.
-    private func breakOverwideASCII(
-        _ para: PreparedText.Paragraph, from start: Int, to end: Int, maxWidth: Double
-    ) -> (end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool)? {
-        let runs = prepared.runs
-        var runIndex = para.runSlice.lowerBound
-        var last = para.runSlice.upperBound - 1
-        while runIndex < last {
-            let mid = (runIndex + last) / 2
-            if runs[mid].range.upperBound <= base + start { runIndex = mid + 1 } else { last = mid }
-        }
-        func unit(_ i: Int) -> Int { Int(ns.character(at: base + i)) }
-        func isBlank(_ u: Int) -> Bool { FontWidthTable.isInvisibleAtLineEnd(UInt16(u)) }
-        var visEnd = end
-        while visEnd > start, isBlank(unit(visEnd - 1)) { visEnd -= 1 }
-        var table = FontWidthTable.table(for: runs[runIndex].font)
-        var kerned = StyledRun.kerningRange(ofRunAt: runIndex, in: runs)
-        var tot: Double = 0
-        var vis: Double = 0
-        var metrics = LineFontMetrics.zero
-        var u = unit(start)
-        for i in start..<end {
-            while base + i >= runs[runIndex].range.upperBound, runIndex + 1 < para.runSlice.upperBound {
-                runIndex += 1
-                table = FontWidthTable.table(for: runs[runIndex].font)
-                kerned = StyledRun.kerningRange(ofRunAt: runIndex, in: runs)
-            }
-            let next = i + 1 < paragraphLength ? unit(i + 1) : 0
-            guard max(u, next) < FontWidthTable.asciiCount, !table.hasASCIILigatures else { return nil }
-            var w = Double(table.asciiWidths[u])
-            if table.hasASCIIKerning, i + 1 < paragraphLength, base + i + 1 < kerned.upperBound {
-                w += Double(table.asciiKern[FontWidthTable.kernIndex(u, next)])
-                if u == 0x3A, kerned.contains(base + i - 1) { w += Double(table.raisedColonShift(unit(i - 1), next)) }
-            }
-            // A line takes at least one character. Spaces only trail a segment, and Core Text lets them
-            // overhang the line.
-            if tot + w > maxWidth, i > start, i < visEnd { return (i, tot, vis, metrics, false) }
-            metrics.formMax(table.baseMetrics)
-            tot += w
-            if !isBlank(u) { vis = tot }
-            u = next
-        }
-        return (end, tot, vis, metrics, tot <= maxWidth)
-    }
-
-    // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide segment
-    // so long unbroken tokens stay O(N) instead of O(N * lines).
-    private mutating func breakOverwideCoreText(
-        _ para: PreparedText.Paragraph, segments: [PreparedSegment],
-        lineStart: inout Int, segIdx: inout Int
-    ) {
-        let pLen = para.range.count
-        let segCount = segments.count
-
-        while segIdx < segCount && !reachedLineLimit {
-            let start = lineStart
-            var contextStart = max(0, start - Self.breakContextLength)
-            for k in stride(from: start - 1, through: contextStart, by: -1)
-            where TextLayoutEngine.endsLine(ns.character(at: base + k)) {
-                contextStart = k + 1
-                break
-            }
-            while contextStart < start && UTF16.isTrailSurrogate(ns.character(at: base + contextStart)) {
-                contextStart += 1
-            }
-            var windowEnd = min(pLen, start + Self.breakWindowLength)
-            var hitWindowHardBreak = false
-            for k in start..<windowEnd {
-                let u = ns.character(at: base + k)
-                if TextLayoutEngine.endsLine(u) {
-                    windowEnd = u == 0x0D && k + 1 < pLen && ns.character(at: base + k + 1) == 0x0A ? k + 2 : k + 1
-                    hitWindowHardBreak = true
-                    break
-                }
-            }
-            if windowEnd < pLen && UTF16.isLeadSurrogate(ns.character(at: base + windowEnd - 1)) { windowEnd += 1 }
-            let direction = baseDirection
-            let typesetter = CTTypesetterCreateWithAttributedString(
-                StyledText.attributedSlice(
-                    of: ns, range: (base + contextStart)..<(base + windowEnd),
-                    runs: prepared.runs, baseWritingDirection: direction))
-            let reuseLimit =
-                (windowEnd < pLen && !hitWindowHardBreak)
-                ? windowEnd - Self.breakContextLength : windowEnd
-            var emittedInWindow = 0
-
-            while lineStart < windowEnd && !reachedLineLimit {
-                let localStart = lineStart - contextStart
-                let count = suggestedLength(
-                    of: typesetter, from: contextStart, at: localStart, limit: windowEnd - contextStart)
-                if emittedInWindow > 0 && lineStart + count > reuseLimit { break }
-                let line = CTTypesetterCreateLine(
-                    typesetter, CFRange(location: localStart, length: count))
-                let end = lineStart + count
-                emit(
-                    lineStart, end, visibleWidth: Self.visibleWidth(of: line, isRTL: bidiIsRTL),
-                    metrics: Self.metrics(of: line),
-                    isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + end - 1)))
-                emittedInWindow += 1
-                lineStart = end
-                while segIdx > 0 && Int(segments[segIdx - 1].end) > end { segIdx -= 1 }
-                while segIdx < segCount && Int(segments[segIdx].end) <= end { segIdx += 1 }
-                let stillInside =
-                    segIdx < segCount
-                    && (segIdx == 0 || lineStart > Int(segments[segIdx - 1].end))
-                if !stillInside { return }
-                if baseDirection != direction { break }
             }
         }
     }
