@@ -1,0 +1,243 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000000000000000000001 = {isa = PBXBuildFile; productRef = A10000000000000000000002; };
+		A10000000000000000000003 = {isa = PBXBuildFile; productRef = A10000000000000000000004; };
+		A10000000000000000000005 = {isa = PBXBuildFile; productRef = A10000000000000000000006; };
+		A10000000000000000000007 = {isa = PBXBuildFile; productRef = A10000000000000000000008; };
+		A10000000000000000000009 = {isa = PBXBuildFile; productRef = A1000000000000000000000A; };
+		A1000000000000000000000B = {isa = PBXBuildFile; productRef = A1000000000000000000000C; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A1000000000000000000000D = {isa = PBXContainerItemProxy; containerPortal = A1000000000000000000000E; proxyType = 1; remoteGlobalIDString = A1000000000000000000000F; remoteInfo = TouchHost; };
+		A10000000000000000000010 = {isa = PBXContainerItemProxy; containerPortal = A1000000000000000000000E; proxyType = 1; remoteGlobalIDString = A10000000000000000000011; remoteInfo = TestHost; };
+		A10000000000000000000012 = {isa = PBXContainerItemProxy; containerPortal = A1000000000000000000000E; proxyType = 1; remoteGlobalIDString = A10000000000000000000011; remoteInfo = TestHost; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		A10000000000000000000013 /* TouchHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TouchHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000014 /* TestHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TestHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000015 /* TouchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TouchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000016 /* AquaTextTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AquaTextTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000017 /* AquaDisplayTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AquaDisplayTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A10000000000000000000018 /* TouchHost */ = {isa = PBXFileSystemSynchronizedRootGroup; name = TouchHost; path = TouchHost; sourceTree = "<group>"; };
+		A10000000000000000000019 /* TestHost */ = {isa = PBXFileSystemSynchronizedRootGroup; name = TestHost; path = TestHost; sourceTree = "<group>"; };
+		A1000000000000000000001A /* TouchTests */ = {isa = PBXFileSystemSynchronizedRootGroup; name = TouchTests; path = TouchTests; sourceTree = "<group>"; };
+		A1000000000000000000001B /* AquaTextTests */ = {isa = PBXFileSystemSynchronizedRootGroup; name = AquaTextTests; path = ../../Tests/AquaTextTests; sourceTree = "<group>"; };
+		A1000000000000000000001C /* AquaDisplayTests */ = {isa = PBXFileSystemSynchronizedRootGroup; name = AquaDisplayTests; path = ../../Tests/AquaDisplayTests; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A1000000000000000000001D = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000003, ); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000001E = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000001F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000020 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000005, A10000000000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000021 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000009, A1000000000000000000000B, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A10000000000000000000022 = {isa = PBXGroup; children = (A10000000000000000000018, A10000000000000000000019, A1000000000000000000001A, A1000000000000000000001B, A1000000000000000000001C, A10000000000000000000023); sourceTree = "<group>"; };
+		A10000000000000000000023 /* Products */ = {isa = PBXGroup; children = (A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016, A10000000000000000000017); name = Products; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1000000000000000000000F /* TouchHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000024;
+			buildPhases = (A10000000000000000000025, A1000000000000000000001D);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A10000000000000000000018);
+			name = TouchHost;
+			packageProductDependencies = (A10000000000000000000002, A10000000000000000000004);
+			productName = TouchHost;
+			productReference = A10000000000000000000013;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000011 /* TestHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000026;
+			buildPhases = (A10000000000000000000027, A1000000000000000000001E);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (A10000000000000000000019);
+			name = TestHost;
+			packageProductDependencies = ();
+			productName = TestHost;
+			productReference = A10000000000000000000014;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000029 /* TouchTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000002A;
+			buildPhases = (A1000000000000000000002B, A1000000000000000000001F);
+			buildRules = ();
+			dependencies = (A10000000000000000000028);
+			fileSystemSynchronizedGroups = (A1000000000000000000001A);
+			name = TouchTests;
+			packageProductDependencies = ();
+			productName = TouchTests;
+			productReference = A10000000000000000000015;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A1000000000000000000002D /* AquaTextTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000002E;
+			buildPhases = (A1000000000000000000002F, A10000000000000000000020);
+			buildRules = ();
+			dependencies = (A1000000000000000000002C);
+			fileSystemSynchronizedGroups = (A1000000000000000000001B);
+			name = AquaTextTests;
+			packageProductDependencies = (A10000000000000000000006, A10000000000000000000008);
+			productName = AquaTextTests;
+			productReference = A10000000000000000000016;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A10000000000000000000031 /* AquaDisplayTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000032;
+			buildPhases = (A10000000000000000000033, A10000000000000000000021);
+			buildRules = ();
+			dependencies = (A10000000000000000000030);
+			fileSystemSynchronizedGroups = (A1000000000000000000001C);
+			name = AquaDisplayTests;
+			packageProductDependencies = (A1000000000000000000000A, A1000000000000000000000C);
+			productName = AquaDisplayTests;
+			productReference = A10000000000000000000017;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A1000000000000000000000E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					A10000000000000000000029 = {CreatedOnToolsVersion = 27.0; TestTargetID = A1000000000000000000000F; };
+					A1000000000000000000002D = {CreatedOnToolsVersion = 27.0; TestTargetID = A10000000000000000000011; };
+					A10000000000000000000031 = {CreatedOnToolsVersion = 27.0; TestTargetID = A10000000000000000000011; };
+				};
+			};
+			buildConfigurationList = A10000000000000000000034;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = A10000000000000000000022;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (A10000000000000000000035);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A10000000000000000000023;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A1000000000000000000000F, A10000000000000000000011, A10000000000000000000029, A1000000000000000000002D, A10000000000000000000031);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A10000000000000000000025 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000027 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000002B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000002F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000033 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A10000000000000000000028 = {isa = PBXTargetDependency; target = A1000000000000000000000F; targetProxy = A1000000000000000000000D; };
+		A1000000000000000000002C = {isa = PBXTargetDependency; target = A10000000000000000000011; targetProxy = A10000000000000000000010; };
+		A10000000000000000000030 = {isa = PBXTargetDependency; target = A10000000000000000000011; targetProxy = A10000000000000000000012; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A10000000000000000000036 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "org.aquadisplay.$(TARGET_NAME)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A10000000000000000000037 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		A10000000000000000000038 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		A10000000000000000000039 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				TEST_TARGET_NAME = TouchHost;
+			};
+			name = Debug;
+		};
+		A1000000000000000000003A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				OTHER_SWIFT_FLAGS = "-package-name aquadisplay -enable-upcoming-feature ExistentialAny -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature MemberImportVisibility";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TestHost.app/TestHost";
+			};
+			name = Debug;
+		};
+		A1000000000000000000003B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				OTHER_SWIFT_FLAGS = "-package-name aquadisplay -enable-upcoming-feature ExistentialAny -enable-upcoming-feature InternalImportsByDefault -enable-upcoming-feature MemberImportVisibility";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TestHost.app/TestHost";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A10000000000000000000034 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000036); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A10000000000000000000024 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000037); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A10000000000000000000026 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000038); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A1000000000000000000002A = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000039); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A1000000000000000000002E = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000003A); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		A10000000000000000000032 = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000003B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A10000000000000000000035 = {isa = XCLocalSwiftPackageReference; relativePath = ../..; };
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000000000000000000002 /* AquaDisplay */ = {isa = XCSwiftPackageProductDependency; productName = AquaDisplay; };
+		A10000000000000000000004 /* AquaText */ = {isa = XCSwiftPackageProductDependency; productName = AquaText; };
+		A10000000000000000000006 /* AquaDisplay */ = {isa = XCSwiftPackageProductDependency; productName = AquaDisplay; };
+		A10000000000000000000008 /* AquaText */ = {isa = XCSwiftPackageProductDependency; productName = AquaText; };
+		A1000000000000000000000A /* AquaDisplay */ = {isa = XCSwiftPackageProductDependency; productName = AquaDisplay; };
+		A1000000000000000000000C /* AquaText */ = {isa = XCSwiftPackageProductDependency; productName = AquaText; };
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A1000000000000000000000E;
+}

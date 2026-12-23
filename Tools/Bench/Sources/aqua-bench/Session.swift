@@ -57,13 +57,13 @@ import QuartzCore
     }
 }
 
-private func prose(_ n: Int) -> String {
+func prose(_ n: Int) -> String {
     let words = ["layout", "the", "quick", "brown", "fox", "(see", "note)", "12.5%", "https://example.com/x", "jumps", "café", "👍🏽"]
     return (0..<(40 + n % 160)).map { words[($0 &* 7 &+ n) % words.count] }.joined(separator: " ")
 }
 
 /// Frame ticks and short sleeps until the controller is revealed and its background work is done.
-@MainActor private func settle(_ c: DisplayController, _ host: BenchHost) async {
+@MainActor func settle(_ c: DisplayController, _ host: BenchHost) async {
     let deadline = ContinuousClock.now + .seconds(30)
     var quiet = 0
     while ContinuousClock.now < deadline {
@@ -80,14 +80,14 @@ private func prose(_ n: Int) -> String {
     print("settle timed out")
 }
 
-@MainActor private func time(_ body: () -> Void) -> Double {
+@MainActor func time(_ body: () -> Void) -> Double {
     let start = ContinuousClock.now
     body()
     let d = ContinuousClock.now - start
     return Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) / 1e15
 }
 
-@MainActor private func report(_ name: String, _ samples: [Double]) {
+@MainActor func report(_ name: String, _ samples: [Double]) {
     let sorted = samples.sorted()
     print(String(format: "%-44@ %10.3f ms  (min %.3f)", name as NSString, sorted[sorted.count / 2], sorted[0]))
 }

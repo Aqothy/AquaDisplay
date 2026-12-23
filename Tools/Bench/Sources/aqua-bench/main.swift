@@ -203,6 +203,12 @@ if CommandLine.arguments.dropFirst().first == "session" {
         exit(0)
     }
     RunLoop.main.run()
+} else if CommandLine.arguments.dropFirst().first == "extreme" {
+    Task { @MainActor in
+        await runExtreme()
+        exit(0)
+    }
+    RunLoop.main.run()
 } else if CommandLine.arguments.dropFirst().first == "audit" {
     Task { @MainActor in
         await runAudit()
