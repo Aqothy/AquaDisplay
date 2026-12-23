@@ -302,28 +302,29 @@ struct LineFitter {
             }
             let direction = baseDirection
             var chunkStart = start
+            let expectedLineLength = Int(min(10_000, 2.75 * availableWidth / defaultMetrics.lineHeight))
+            var chunkLimit = Self.chunkLength(forLinesOf: expectedLineLength)
             while chunkStart < hardEnd {
-                var chunkEnd = min(hardEnd, chunkStart + 4_096)
-                if chunkEnd < hardEnd {
-                    var cut = chunkEnd
-                    while cut > chunkStart + 2_048, ns.character(at: base + cut - 1) != 0x20 { cut -= 1 }
-                    if cut > chunkStart + 2_048 { chunkEnd = cut }
-                    if UTF16.isLeadSurrogate(ns.character(at: base + chunkEnd - 1)) {
-                        chunkEnd += 1
-                    }
-                }
+                let chunkEnd = min(hardEnd, chunkStart + chunkLimit)
                 let typesetter = CTTypesetterCreateWithAttributedString(
                     StyledText.attributedSlice(
                         of: ns, range: (base + chunkStart)..<(base + chunkEnd),
                         runs: prepared.runs, baseWritingDirection: direction))
                 let chunkLength = chunkEnd - chunkStart
                 var local = 0
+                var lineCount = 0
                 while local < chunkLength {
                     let count = max(
                         1,
                         min(
                             CTTypesetterSuggestLineBreak(typesetter, local, availableWidth),
                             chunkLength - local))
+                    // Too near the cut to know where this line breaks: it starts the next chunk, which
+                    // is longer if this one held no whole line.
+                    if chunkEnd < hardEnd, local + count > chunkLength - Self.breakContextLength {
+                        chunkLimit = local == 0 ? chunkLimit * 2 : Self.chunkLength(forLinesOf: local / lineCount)
+                        break
+                    }
                     let line = CTTypesetterCreateLine(
                         typesetter, CFRange(location: local, length: count))
                     let segStart = chunkStart + local
@@ -334,10 +335,21 @@ struct LineFitter {
                         isHardBreak: TextLayoutEngine.endsLine(ns.character(at: base + segEnd - 1)))
                     if reachedLineLimit { return }
                     local += count
+                    lineCount += 1
                 }
-                chunkStart = chunkEnd
+                chunkStart += local
             }
         }
+    }
+
+    /// How much text to shape at once: whole lines and a little more. Core Text goes through all of it for
+    /// each line, but what is left after the last whole line is shaped again. Beyond 10,240 units it
+    /// shapes lazily and misjudges where lines break.
+    private static func chunkLength(forLinesOf length: Int) -> Int {
+        let length = max(1, length)
+        let slack = breakContextLength + 32 + length / 32
+        let lineCount = min(max(5, 2_000 / length), max(1, (10_000 - slack) / length))
+        return lineCount * length + slack
     }
 
     private mutating func fitSegments(

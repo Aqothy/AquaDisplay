@@ -74,16 +74,17 @@ struct TextEngineAndRendererTests {
         reference.setFillColor(colors.primary)
         let tab = CTTextTabCreate(.left, Double(tabInterval), nil)
         let stops = [tab] as CFArray
-        var defaultTab = tabInterval
-        var settings = [
-            CTParagraphStyleSetting(
-                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size,
-                value: withUnsafePointer(to: stops) { $0 }),
-            CTParagraphStyleSetting(
-                spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size,
-                value: withUnsafePointer(to: &defaultTab) { $0 }),
-        ]
-        let paraStyle = CTParagraphStyleCreate(&settings, settings.count)
+        let paraStyle = withUnsafePointer(to: stops) { stops in
+            withUnsafePointer(to: tabInterval) { interval in
+                CTParagraphStyleCreate(
+                    [
+                        CTParagraphStyleSetting(
+                            spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: stops),
+                        CTParagraphStyleSetting(
+                            spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: interval),
+                    ], 2)
+            }
+        }
         let attributed = NSAttributedString(
             string: code,
             attributes: [
@@ -202,10 +203,59 @@ struct TextEngineAndRendererTests {
                 var start = 0
                 while start < st.length {
                     let count = max(1, CTTypesetterSuggestLineBreak(ts, start, Double(width)))
+                    let line = CTTypesetterCreateLine(ts, CFRange(location: start, length: count))
+                    // With Chinese or Japanese among the reader's languages, Core Text draws curly quotes
+                    // wider than it breaks lines for, and overfills a line. Ours break earlier from there.
+                    guard LineFitter.visibleWidth(of: line) <= width else { break }
                     ctRanges.append(start..<(start + count))
                     start += count
                 }
-                #expect(layout.lines.map(\.range) == ctRanges)
+                #expect(layout.lines.map(\.range).prefix(ctRanges.count) == ctRanges[...])
+                #expect(layout.lines.allSatisfy { $0.width <= width })
+            }
+        }
+    }
+
+    /// Long lines are shaped in pieces, which must not show: no line has room for the next word, and
+    /// none splits a character. (Core Text itself misjudges lines this long when given all of the text.)
+    @Test(arguments: [
+        ("word ", 40.0), ("word ", 400), ("word ", 60_000), ("字", 400), ("👨‍👩‍👧‍👦", 400), ("e\u{301}", 400),
+        ("e" + String(repeating: "\u{301}", count: 60), 400),
+    ] as [(String, Double)])
+    func longStyledLinesAreFull(unit: String, width: Double) {
+        let text = "\t" + String(repeating: unit, count: 13_000 / unit.utf16.count)
+        let styled = StyledText(text, font: TextTestFonts.body)
+        let lines = PreparedText(styled).fit(width: width).lines
+        #expect(lines.last?.range.upperBound == text.utf16.count)
+        for line in lines.dropLast() where line.width > 0 {
+            #expect((line.range.upperBound - 1).isMultiple(of: unit.utf16.count))
+            let longer = CTLineCreateWithAttributedString(
+                StyledText.attributedSlice(
+                    of: text as NSString, range: line.range.lowerBound..<(line.range.upperBound + unit.utf16.count),
+                    runs: styled.runs))
+            #expect(line.width <= width && LineFitter.visibleWidth(of: longer) > width, "\(line.range)")
+        }
+    }
+
+    /// The highlight covers each selected character once and no other. The selections include one of
+    /// more than 512 lines, whose middle is a single rectangle.
+    @Test(arguments: ["plain words and more ", "mixed שלום עולם text ", "你好世界 wide "])
+    func highlightCoversExactlyTheSelectedCharacters(unit: String) throws {
+        let text = String(repeating: unit, count: 700)
+        let layout = TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: 120, options: TextLayoutOptions())
+        #expect(layout.lines.count > 600)
+        let units = Array(text.utf16)
+        func isRTL(_ offset: Int) -> Bool { (0x590..<0x600).contains(units[offset]) }
+        let last = units.count - 5
+        for range in [3..<last, 3..<9, 40..<200, (last / 2)..<last] {
+            let rects = layout.selectionRects(for: range)
+            // Beside a change of direction a caret has two places, so only characters inside a run count.
+            for offset in 1..<(units.count - 2) where offset < 300 || offset > units.count - 300 || offset.isMultiple(of: 7) {
+                guard (offset - 1...offset + 1).allSatisfy({ units[$0] != 32 && isRTL($0) == isRTL(offset) }) else { continue }
+                let (from, to) = (try #require(layout.caretRect(for: offset)), try #require(layout.caretRect(for: offset + 1)))
+                guard from.minY == to.minY else { continue }
+                let middle = CGPoint(x: (from.minX + to.minX) / 2, y: from.midY)
+                #expect(rects.count { $0.contains(middle) } == (range.contains(offset) ? 1 : 0), "\(offset) in \(range)")
             }
         }
     }
