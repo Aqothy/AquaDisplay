@@ -582,6 +582,26 @@ struct ReaderInputTests {
         #expect(abs(controller.layout.frame(forItemAt: 1).minY - controller.viewportTop - 10) < 1)
     }
 
+    /// A wide view can show all of a code block, or more of its end than the reader had scrolled to. Narrow
+    /// again, the block is back where the reader left it, whether or not it was in view meanwhile.
+    @Test(arguments: [false, true])
+    func aCodeBlockKeepsItsOffsetThroughAResize(leavesView: Bool) async {
+        let count = CountedItem.Count()
+        let code = WideCodeTestItem(id: "code", code: String(repeating: "x", count: 60))
+        let rig = await Self.makeRig([code] + (0..<200).map { CountedItem(id: "r\($0)", count: count) })
+        defer { rig.detach() }
+        rig.scrollCode(to: 200)
+        if leavesView { rig.scroll(to: 3_000) }
+        #expect(await rig.settle() == nil)
+        rig.resize(to: CGSize(width: 420, height: 300))
+        rig.scroll(to: 0)
+        #expect(await rig.settle() == nil)
+        #expect((rig.view.scrollableRegions["code"]?.scrollX ?? 200) < 200)
+        rig.resize(to: CGSize(width: 220, height: 300))
+        #expect(await rig.settle() == nil)
+        #expect(rig.view.scrollableRegions["code"]?.scrollX == 200)
+    }
+
     /// A view keeps its place while it is folded shut, out of its window, or moved to another one,
     /// whatever changes meanwhile.
     @Test(arguments: ["folded", "detached", "moved"])

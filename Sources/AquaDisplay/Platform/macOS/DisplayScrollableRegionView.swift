@@ -63,7 +63,9 @@
             if !isSettingOffset { onReaderScroll?(self) }
         }
 
-        func scroll(toX x: CGFloat) {
+        /// Shows the reader's offset `x`, or as near to it as fits.
+        private func scroll(toX x: CGFloat) {
+            guard x != scrollX else { return }  // Leaves a rubber band alone.
             let clamped = min(max(0, x), max(0, body.frame.width - contentView.bounds.width))
             guard abs(contentView.bounds.origin.x - clamped) > ScrollableRegionTiles.minimumScrollChange else { return }
             isSettingOffset = true
@@ -78,18 +80,21 @@
         }
 
         func show(
-            itemID: String, offset: CGFloat, region: DisplayScrollableRegion, key: LayoutKey,
+            itemID: String, offset: CGFloat, region: DisplayScrollableRegion, frame: CGRect, key: LayoutKey,
             appearance: DisplayAppearance, scale: CGFloat, colorSpace: CGColorSpace, drawn: CGRect,
             visible: CGRect, frameDraws: FrameBandDraws? = nil
         ) {
-            let isNewItem = self.itemID != itemID
             self.itemID = itemID
+            // AppKit scrolls to what fits the new sizes, which is not the reader scrolling.
+            isSettingOffset = true
+            if self.frame != frame { self.frame = frame }
             let target = NSRect(
                 x: 0, y: 0, width: max(frame.width, region.contentWidth),
                 height: region.frame.height)
             let resized = body.frame != target
             if resized { body.frame = target }
-            if isNewItem { scroll(toX: offset) }
+            isSettingOffset = false
+            scroll(toX: offset)
             let minX = max(0, contentView.bounds.minX)
             body.tiles.show(
                 itemID: itemID, region: region, key: key, appearance: appearance, scale: scale,

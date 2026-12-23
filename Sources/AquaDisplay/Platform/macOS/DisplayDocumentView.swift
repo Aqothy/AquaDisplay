@@ -489,13 +489,12 @@
                 scroller.onReaderScroll = { [weak self] in self?.scrollableRegionDidScroll($0) }
             }
             let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
-            if scroller.frame != frame { scroller.frame = frame }
             let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
             let localVisible =
                 visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
             scroller.show(
                 itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0,
-                region: region, key: key,
+                region: region, frame: frame, key: key,
                 appearance: controller.appearance, scale: scale, colorSpace: colorSpace,
                 drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
         }
