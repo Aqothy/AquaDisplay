@@ -2,10 +2,11 @@ import AquaDisplay
 import AquaText
 import UIKit
 
-/// A list for the UI tests to touch. The first launch argument says what happens to it meanwhile, and a
-/// label tells the tests what the reader sees.
+/// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
+/// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    private let mode = ProcessInfo.processInfo.arguments.dropFirst().first ?? ""
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover"]
+    private let mode: String
     private lazy var controller = DisplayController(
         configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
     private lazy var scrollView = DisplayScrollView(controller: controller)
@@ -16,6 +17,14 @@ final class ListController: UIViewController {
     private var focused: [String] = []
     private var lateFrames = 0
     private var lastFrame: CFTimeInterval = 0
+    private var link: CADisplayLink?
+
+    init(mode: String) {
+        self.mode = mode
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -37,7 +46,19 @@ final class ListController: UIViewController {
             guard let self, ["rest", "drag"].contains(mode) else { return }
             controller.jumpToEnd(animated: false)
         }
-        CADisplayLink(target: self, selector: #selector(frame)).add(to: .main, forMode: .common)
+        for (index, name) in Self.modes.enumerated() {
+            let button = UIButton(frame: CGRect(x: 40 + index * 50, y: 50, width: 44, height: 20))
+            button.accessibilityIdentifier = name
+            button.isAccessibilityElement = mode != "voiceover"
+            button.addAction(
+                UIAction { [weak self] _ in
+                    self?.link?.invalidate()
+                    self?.view.window?.rootViewController = ListController(mode: name)
+                }, for: .touchUpInside)
+            view.addSubview(button)
+        }
+        link = CADisplayLink(target: self, selector: #selector(frame))
+        link?.add(to: .main, forMode: .common)
         NotificationCenter.default.addObserver(
             self, selector: #selector(focusMoved), name: UIAccessibility.elementFocusedNotification, object: nil)
     }
@@ -70,7 +91,7 @@ final class ListController: UIViewController {
         let inset = scrollView.adjustedContentInset
         let end = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
         let text = [
-            "ready=\(!controller.isAwaitingInitialAlignment)", "shrunk=\(hasShrunk)", "streamed=\(streamed)",
+            "ready=\(controller.isAwaitingInitialAlignment ? "" : mode)", "shrunk=\(hasShrunk)", "streamed=\(streamed)",
             "overlaps=\(overlaps)", "following=\(controller.isFollowing)", "late=\(lateFrames)",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
@@ -111,7 +132,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = UIWindow(windowScene: scene)
-        window?.rootViewController = ListController()
+        window?.rootViewController = ListController(mode: "plain")
         window?.makeKeyAndVisible()
     }
 }
