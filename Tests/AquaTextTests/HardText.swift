@@ -1,3 +1,5 @@
+import CoreText
+
 /// The text that is hard to lay out, for every test that builds random text. Both test targets compile it.
 enum HardText {
     static let pieces = [
@@ -7,4 +9,14 @@ enum HardText {
         "مرحبا ", "بِسْمِ ", "بالعالم ", "שלום ", "👩🏽‍💻 ", "👨‍👩‍👧", "🇨🇦 ",
         "\u{2068}bar\u{2069} ", "\u{200E}", "foo\u{2060}bar ", "\u{FEFF}",
     ]
+}
+
+extension CTLine {
+    /// How wide Core Text says the visible text is. It has two ways to leave out the spaces at the end, and
+    /// for right-to-left text neither is always right: one misses some, the other counts spaces inside.
+    func visibleWidths(isRTL: Bool) -> [CGFloat] {
+        let total = CTLineGetTypographicBounds(self, nil, nil, nil)
+        let trimmed = total - CTLineGetTrailingWhitespaceWidth(self)
+        return isRTL ? [trimmed, total - CTLineGetPenOffsetForFlush(self, 1, total)] : [trimmed]
+    }
 }

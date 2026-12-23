@@ -302,11 +302,7 @@ struct LineFitter {
                 var local = 0
                 var lineCount = 0
                 while local < chunkLength {
-                    let count = max(
-                        1,
-                        min(
-                            CTTypesetterSuggestLineBreak(typesetter, local, availableWidth),
-                            chunkLength - local))
+                    let count = suggestedLength(of: typesetter, from: chunkStart, at: local, limit: chunkLength)
                     // Too near the cut to know where this line breaks: it starts the next chunk, which
                     // is longer if this one held no whole line.
                     if chunkEnd < hardEnd, local + count > chunkLength - Self.breakContextLength {
@@ -328,6 +324,21 @@ struct LineFitter {
                 chunkStart += local
             }
         }
+    }
+
+    /// How long Core Text makes the line at `local` in a typesetter for the text from `origin`, with the rest
+    /// of the text line if that shows nothing. Core Text moves such a rest that doesn't fit to a line of
+    /// its own, which would be blank.
+    private func suggestedLength(of typesetter: CTTypesetter, from origin: Int, at local: Int, limit: Int) -> Int {
+        let count = max(1, CTTypesetterSuggestLineBreak(typesetter, local, availableWidth))
+        var end = origin + local + count
+        while end < paragraphLength, FontWidthTable.isInvisibleAtLineEnd(ns.character(at: base + end)) {
+            let last = ns.character(at: base + end - 1)
+            if TextLayoutEngine.endsLine(last), last != 0x0D || ns.character(at: base + end) != 0x0A { break }
+            end += 1
+        }
+        let isWhole = end >= paragraphLength || TextLayoutEngine.endsLine(ns.character(at: base + end - 1))
+        return min(isWhole ? end - origin - local : count, limit - local)
     }
 
     /// How much text to shape at once: whole lines and a little more. Core Text goes through all of it for
@@ -583,11 +594,8 @@ struct LineFitter {
 
             while lineStart < windowEnd && !reachedLineLimit {
                 let localStart = lineStart - contextStart
-                let count = max(
-                    1,
-                    min(
-                        CTTypesetterSuggestLineBreak(typesetter, localStart, availableWidth),
-                        windowEnd - lineStart))
+                let count = suggestedLength(
+                    of: typesetter, from: contextStart, at: localStart, limit: windowEnd - contextStart)
                 if emittedInWindow > 0 && lineStart + count > reuseLimit { break }
                 let line = CTTypesetterCreateLine(
                     typesetter, CFRange(location: localStart, length: count))

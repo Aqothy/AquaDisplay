@@ -31,7 +31,7 @@ struct EngineFuzzTests {
         // Pure-ASCII text takes its own measuring path, so a third of the texts are ASCII only.
         let asciiPieces = pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
         let widths: [CGFloat] = [120, 240, 420, 680]
-        let iterations = 25 * Self.scale
+        let iterations = 200 * Self.scale
 
         for _ in 0..<iterations {
             var styled = StyledText()
@@ -82,7 +82,7 @@ struct EngineFuzzTests {
 
                 // Each paragraph breaks where CTTypesetter breaks it, and each line is as wide
                 // as Core Text sets it, trailing whitespace excluded.
-                var expected: [(range: Range<Int>, width: CGFloat)] = []
+                var expected: [(range: Range<Int>, widths: [CGFloat])] = []
                 for (paragraph, typesetter) in zip(paragraphs, typesetters) {
                     let paraIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: paragraph.lowerBound)
                     var offset = 0
@@ -90,32 +90,32 @@ struct EngineFuzzTests {
                         let len = CTTypesetterSuggestLineBreak(typesetter, offset, Double(width))
                         guard len > 0 else { break }
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
-                        let total = CTLineGetTypographicBounds(line, nil, nil, nil)
-                        let visible =
-                            paraIsRTL
-                            ? total - CTLineGetPenOffsetForFlush(line, 1.0, total)
-                            : total - CTLineGetTrailingWhitespaceWidth(line)
                         let lower = paragraph.lowerBound + offset
                         // Core Text moves invisible characters that don't fit to a line of their own, which
                         // would show as a blank line.
-                        if offset > 0, visible == 0, units[lower..<(lower + len)].contains(where: isInvisible) {
+                        if offset > 0, PreparedText.visibleEnd(in: units, from: lower, to: lower + len) == lower {
                             expected[expected.count - 1].range = expected[expected.count - 1].range.lowerBound..<(lower + len)
                         } else {
-                            expected.append((lower..<(lower + len), CGFloat(visible)))
+                            expected.append((lower..<(lower + len), line.visibleWidths(isRTL: paraIsRTL)))
                         }
                         offset += len
                     }
                 }
                 let context = "width=\(width) text=\(styled.text.debugDescription)"
-                func trimmed(_ range: Range<Int>) -> [Int] {
-                    [range.first { !isInvisible(units[$0]) }, range.last { !isInvisible(units[$0]) }].compactMap(\.self)
+                /// Core Text may start a line with an invisible character and the spaces after it, which belong
+                /// to the end of the line before.
+                func visible(_ range: Range<Int>) -> Range<Int> {
+                    let end = PreparedText.visibleEnd(in: units, from: range.lowerBound, to: range.upperBound)
+                    guard isInvisible(units[range.lowerBound]) else { return range.lowerBound..<end }
+                    let start = range.first { !FontWidthTable.isInvisibleAtLineEnd(units[$0]) } ?? end
+                    return start..<max(start, end)
                 }
-                #expect(layout.lines.map { trimmed($0.range) } == expected.map { trimmed($0.range) }, "\(context)")
+                #expect(layout.lines.map { visible($0.range) } == expected.map { visible($0.range) }, "\(context)")
                 // Core Text counts a space before an invisible character in the width.
                 for (line, core) in zip(layout.lines, expected) where line.range == core.range {
                     let end = PreparedText.visibleEnd(in: units, from: line.range.lowerBound, to: line.range.upperBound)
                     if units[end..<line.range.upperBound].contains(where: isInvisible) { continue }
-                    #expect(abs(line.width - core.width) <= 0.01, "line \(line.range) \(context)")
+                    #expect(core.widths.contains { abs(line.width - $0) <= 0.01 }, "line \(line.range) \(context)")
                 }
             }
         }

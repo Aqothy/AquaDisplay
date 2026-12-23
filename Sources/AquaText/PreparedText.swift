@@ -727,16 +727,7 @@ public final class PreparedText: Sendable {
 
     static func visibleEnd(in units: [UInt16], from start: Int, to end: Int) -> Int {
         var v = end
-        while v > start {
-            let u = units[v - 1]
-            if FontWidthTable.isTrailingWhitespace(u) || TextLayoutEngine.endsLine(u)
-                || FontWidthTable.isTrailingIgnorable(u)
-            {
-                v -= 1
-            } else {
-                break
-            }
-        }
+        while v > start, FontWidthTable.isInvisibleAtLineEnd(units[v - 1]) { v -= 1 }
         return v
     }
 

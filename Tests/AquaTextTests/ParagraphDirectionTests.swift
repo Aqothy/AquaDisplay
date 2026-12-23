@@ -86,6 +86,23 @@ struct ParagraphDirectionTests {
         }
     }
 
+    /// Core Text moves a line end, or characters that show nothing, to a line of their own at some widths.
+    /// That would show as a blank line.
+    @Test(arguments: [
+        "بالعالم of a\tb \r\nx", "بالعالم a\tb\r\nx", "a\tשלום \r\nx", "שלום\tעולם \u{200E}\u{200E}\nx", "a\tb \u{FEFF}\r\nx",
+        "superlongidentifier0123456789 กู้ \u{FEFF}", "superlongidentifier0123456789 กู้ \u{FEFF}\r\nx",
+    ])
+    func aLineEndStaysOnItsLine(text: String) {
+        let units = Array(text.utf16)
+        let prepared = PreparedText(StyledText(text, font: .system(size: 16)))
+        for width in stride(from: CGFloat(4), to: 200, by: 0.5) {
+            let blank = prepared.fit(width: width).lines.filter {
+                PreparedText.visibleEnd(in: units, from: $0.range.lowerBound, to: $0.range.upperBound) == $0.range.lowerBound
+            }
+            #expect(blank.isEmpty, "\(width) \(blank.map(\.range))")
+        }
+    }
+
     /// Each line starts where Core Text's frame puts it, also where a tab the line wrapped at, or a
     /// letter wider than the view, doesn't fit. Left-to-right text differs by design when centered or
     /// trailing: Core Text makes room for a tab at the end, which nobody sees.

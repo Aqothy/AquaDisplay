@@ -431,6 +431,11 @@ final class FontWidthTable: @unchecked Sendable {
     }
 
     @inline(__always)
+    static func isInvisibleAtLineEnd(_ u: UInt16) -> Bool {
+        isTrailingWhitespace(u) || TextLayoutEngine.endsLine(u) || isTrailingIgnorable(u)
+    }
+
+    @inline(__always)
     static func isTrailingIgnorable(_ u: UInt16) -> Bool {
         u == 0x00AD || (u >= 0x200B && u <= 0x200F) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF
             || (u < 0x20 && u != 0x09) || (u >= 0x7F && u <= 0x9F)

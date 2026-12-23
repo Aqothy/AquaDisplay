@@ -385,7 +385,7 @@ import Testing
                 for para in paraRanges {
                     let attr = StyledText.attributedSlice(
                         of: ns, range: para, runs: styled.runs, baseWritingDirection: nil)
-                    var expected: [(range: Range<Int>, width: CGFloat, height: CGFloat)] = []
+                    var expected: [(range: Range<Int>, widths: [CGFloat], height: CGFloat)] = []
                     if wraps {
                         let paraIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: para.lowerBound)
                         let ts = CTTypesetterCreateWithAttributedString(attr)
@@ -394,16 +394,10 @@ import Testing
                             let len = CTTypesetterSuggestLineBreak(ts, off, Double(width))
                             guard len > 0 else { break }
                             let ctLine = CTTypesetterCreateLine(ts, CFRange(location: off, length: len))
-                            let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
-                            let visW = CGFloat(
-                                max(
-                                    0,
-                                    paraIsRTL
-                                        ? totalW - CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW)
-                                        : totalW - CTLineGetTrailingWhitespaceWidth(ctLine)))
                             let m = LineFitter.metrics(of: ctLine)
                             let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
-                            expected.append(((para.lowerBound + off)..<(para.lowerBound + off + len), visW, h))
+                            let range = (para.lowerBound + off)..<(para.lowerBound + off + len)
+                            expected.append((range, ctLine.visibleWidths(isRTL: paraIsRTL), h))
                             off += len
                         }
                     } else {
@@ -416,24 +410,17 @@ import Testing
                         let noWrapAttr = StyledText.attributedSlice(
                             of: ns, range: para, runs: styled.runs, baseWritingDirection: baseDir)
                         let ctLine = CTLineCreateWithAttributedString(noWrapAttr)
-                        let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
-                        let visW = CGFloat(
-                            max(
-                                0,
-                                lineIsRTL
-                                    ? totalW - CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW)
-                                    : totalW - CTLineGetTrailingWhitespaceWidth(ctLine)))
                         let m = LineFitter.metrics(of: ctLine)
                         let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
-                        expected.append((para, visW, h))
+                        expected.append((para, ctLine.visibleWidths(isRTL: lineIsRTL), h))
                     }
                     let actual = Array(layout.lines.dropFirst(lineCursor).prefix(expected.count))
                     #expect(actual.map(\.range) == expected.map(\.range), "break mismatch \(ctx)")
                     for (a, e) in zip(actual, expected) where a.range == e.range {
                         let sub = ns.substring(with: NSRange(location: a.range.lowerBound, length: a.range.count))
-                        let wMsg = "line \(a.range) \(sub.debugDescription) rtl=\(a.bidiIsRTL) width \(a.width) vs \(e.width) \(ctx)"
+                        let wMsg = "line \(a.range) \(sub.debugDescription) rtl=\(a.bidiIsRTL) width \(a.width) vs \(e.widths) \(ctx)"
                         let hMsg = "line \(a.range) \(sub.debugDescription) height \(a.height) vs \(e.height) \(ctx)"
-                        #expect(abs(a.width - e.width) <= 0.05, "\(wMsg)")
+                        #expect(e.widths.contains { abs(a.width - max(0, $0)) <= 0.05 }, "\(wMsg)")
                         #expect(abs(a.height - e.height) <= 1.0, "\(hMsg)")
                     }
                     lineCursor += actual.count
