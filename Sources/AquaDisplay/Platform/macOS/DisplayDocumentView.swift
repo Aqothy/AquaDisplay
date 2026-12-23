@@ -626,6 +626,7 @@
                     element.onPress = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.setAccessibilityRole(.staticText)
+                    element.setAccessibilityLabel(nil)
                     element.setAccessibilityValue(item.label)
                     element.onPress = nil
                 case .image:

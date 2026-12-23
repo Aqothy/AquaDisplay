@@ -417,6 +417,13 @@
     }
 
     extension DisplayTextInputView {
+        /// While VoiceOver runs, UIKit makes a view that takes text input one element, which hides the
+        /// items in it.
+        override var isAccessibilityElement: Bool {
+            get { false }
+            set {}
+        }
+
         override var accessibilityElements: [Any]? {
             get {
                 if let cachedAccessibilityElements { return cachedAccessibilityElements }
