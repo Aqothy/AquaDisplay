@@ -160,7 +160,7 @@
             updateFrameLink()
         }
 
-        @objc private func releaseOffscreenMemory() {
+        @objc func releaseOffscreenMemory() {
             releaseSurfaces(keeping: visibleRect)
             controller.dropFarPreparedItems(from: viewportTop, screen: bounds.height)
         }

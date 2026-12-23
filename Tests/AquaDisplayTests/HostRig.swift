@@ -181,14 +181,8 @@ final class HostRig {
         }
     }
 
-    func releaseMemory() {
-        #if os(macOS)
-            view.releaseOffscreenMemory()
-        #else
-            NotificationCenter.default.post(
-                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        #endif
-    }
+    /// Not by posting a memory warning, which would empty the image caches of the tests beside this one.
+    func releaseMemory() { view.releaseOffscreenMemory() }
 
     /// Runs frames until no work is left, as a display link would. Returns what is still pending if
     /// that takes longer than `timeout` and 500 frames: on a busy machine time passes without any.
