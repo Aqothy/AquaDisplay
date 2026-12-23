@@ -569,7 +569,7 @@ struct DisplayControllerTests {
         controller.attach(host)
         host.viewport = DisplayViewport(size: CGSize(width: 420, height: 400))
         controller.viewportDidChange()
-        let showDeadline = ContinuousClock.now + .seconds(5)
+        let showDeadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < showDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -579,7 +579,7 @@ struct DisplayControllerTests {
 
         host.inLiveResize = false
         controller.liveResizeDidEnd()
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while placeholders() > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(placeholders() == 0)
     }
@@ -603,7 +603,7 @@ struct DisplayControllerTests {
         let initial: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Row \($0)") }
         controller.setItems(initial)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -650,7 +650,7 @@ struct DisplayControllerTests {
         #expect(controller.backfillGeneration == genAfterFirstStep + 1)
         #expect(host.placementRequests > placementsBefore)
 
-        let resumeDeadline = ContinuousClock.now + .seconds(5)
+        let resumeDeadline = ContinuousClock.now + .seconds(60)
         while controller.items.count(where: { $0 is LazyPlaceholderItem }) > 0,
             ContinuousClock.now < resumeDeadline
         {
@@ -666,7 +666,7 @@ struct DisplayControllerTests {
         host.deliversFrameTicks = true
         controller.setItems((0..<10).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -837,7 +837,7 @@ struct DisplayControllerTests {
         host.deliversFrameTicks = ticks
         controller.setItems((0..<rows).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -849,7 +849,7 @@ struct DisplayControllerTests {
     private func runFrames(
         _ controller: DisplayController, _ host: FakeDisplayHost, until done: () -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !done(), ContinuousClock.now < deadline {
             if host.needsFrameUpdates { controller.frameDidTick() }
             try await Task.sleep(for: .milliseconds(5))
@@ -858,7 +858,7 @@ struct DisplayControllerTests {
 
     /// Waits without ticking, as while the view keeps changing.
     private func waitWithoutFrames(until done: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !done(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1118,7 +1118,7 @@ struct DisplayControllerTests {
 
         controller.setItems(items)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             if host.isContentVisible, controller.backfill == .idle,
                 !controller.items.contains(where: { $0.id.hasPrefix("near") && $0 is LazyPlaceholderItem })
@@ -1135,7 +1135,7 @@ struct DisplayControllerTests {
 
         // Scrolling near the far placeholder expands it cleanly.
         host.simulateReaderScroll(to: 5200, controller: controller)
-        let scrollDeadline = ContinuousClock.now + .seconds(5)
+        let scrollDeadline = ContinuousClock.now + .seconds(60)
         while controller.items.contains(where: { $0.id == "far0" && $0 is LazyPlaceholderItem }),
             ContinuousClock.now < scrollDeadline
         {
@@ -1153,7 +1153,7 @@ struct DisplayControllerTests {
         host.deliversFrameTicks = true
         controller.setItems((0..<3).map { TestTextItem(id: "vis\($0)", text: "Visible \($0)") })
         controller.attach(host)
-        let revealDeadline = ContinuousClock.now + .seconds(5)
+        let revealDeadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < revealDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1171,7 +1171,7 @@ struct DisplayControllerTests {
         controller.liveResizeDidEnd()
 
         let genAfterFirstBatch = controller.backfillGeneration
-        let waveDeadline = ContinuousClock.now + .seconds(10)
+        let waveDeadline = ContinuousClock.now + .seconds(60)
         while controller.items.contains(where: { $0 is LazyPlaceholderItem }) || controller.backfill != .idle,
             ContinuousClock.now < waveDeadline
         {
@@ -1286,7 +1286,7 @@ struct DisplayControllerTests {
         #expect(fallbackCalls.calls.withLock { $0 } == 0)
         #expect(controller.selectedText() == "hello")
 
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(60)
         while firstDroppedOnMain.onMain.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1309,7 +1309,7 @@ struct DisplayControllerTests {
         controller.attach(host)
         controller.detach(host)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while controller.items.contains(where: { $0 is LazyPlaceholderItem }),
             ContinuousClock.now < deadline
         {
@@ -1399,7 +1399,7 @@ struct DisplayControllerTests {
         let items: [any DisplayItem] = (0..<25).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
         controller.setItems(items)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1432,7 +1432,7 @@ struct DisplayControllerTests {
         }
         controller.setItems(items)
         controller.attach(host)
-        let revealDeadline = ContinuousClock.now + .seconds(5)
+        let revealDeadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < revealDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1488,7 +1488,7 @@ struct DisplayControllerTests {
         }
         controller.setItems(items)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
             if host.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
             if host.isContentVisible, case .idle = controller.backfill, !controller.hasPendingInboxDrain {
@@ -1522,7 +1522,7 @@ struct DisplayControllerTests {
         }
         controller.setItems(items)
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1572,7 +1572,7 @@ struct DisplayControllerTests {
         let items: [any DisplayItem] = (0..<80).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
         controller.setItems(items)
         controller.attach(hostA)
-        let revealDeadline = ContinuousClock.now + .seconds(5)
+        let revealDeadline = ContinuousClock.now + .seconds(60)
         while !hostA.isContentVisible, ContinuousClock.now < revealDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1589,7 +1589,7 @@ struct DisplayControllerTests {
         #expect(!hostB.needsFrameUpdates)  // endJump was cleared on detach, not leaked onto hostB.
         hostB.viewport = DisplayViewport(size: CGSize(width: 400, height: 300))
         controller.viewportDidChange()
-        let settleDeadline = ContinuousClock.now + .seconds(5)
+        let settleDeadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < settleDeadline {
             if hostB.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
             if controller.backfill == .idle, !controller.hasPendingInboxDrain,

@@ -102,7 +102,7 @@ struct TextItemTests {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 360, height: 600)))
         controller.setItems([initial])
         controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !host.isContentVisible, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }

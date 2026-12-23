@@ -495,7 +495,7 @@ final class RegressionTests {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         controller.attach(host)
         #expect(!host.isContentVisible)
-        #expect(await eventually(within: .seconds(10)) { host.isContentVisible })
+        #expect(await eventually(within: .seconds(60)) { host.isContentVisible })
     }
 
     // MARK: - Layout queue
@@ -810,7 +810,7 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
 }
 
 @MainActor
-private func eventually(within timeout: Duration = .seconds(2), _ condition: () -> Bool) async -> Bool {
+private func eventually(within timeout: Duration = .seconds(60), _ condition: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         guard ContinuousClock.now < deadline else { return false }

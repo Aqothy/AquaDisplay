@@ -317,13 +317,14 @@ struct HostHistoryTests {
             ?? shown.difference(from: rig.reference(), tolerance: Self.blendTolerance).map { "unlike the items drawn directly, \($0)" }
     }
 
-    /// Drops steps while the program still fails.
+    /// Drops steps while the program still fails, for a while: each failure to settle takes long.
     private static func shrink(_ program: Program, _ error: String) async -> (Program, String) {
         var (best, bestError) = (program, error)
         var chunk = max(1, best.steps.count / 2)
+        let deadline = ContinuousClock.now + .seconds(30)
         while chunk >= 1 {
             var start = 0
-            while start < best.steps.count - 1 {
+            while start < best.steps.count - 1, ContinuousClock.now < deadline {
                 var candidate = best
                 candidate.steps.removeSubrange(start..<min(best.steps.count - 1, start + chunk))
                 if let error = await failure(in: candidate) {

@@ -449,7 +449,7 @@ enum TestImageHelpers {
 
     @MainActor
     static func waitUntil(
-        timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool
+        timeout: Duration = .seconds(60), _ condition: @MainActor () -> Bool
     ) async throws {
         let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline {

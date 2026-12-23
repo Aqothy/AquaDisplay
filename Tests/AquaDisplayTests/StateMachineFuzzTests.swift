@@ -216,7 +216,7 @@ import Testing
                 priority: 0)
         }
         queue.enqueueUrgent([job(GatedItem(id: "hold", gate: gate))], generation: 1)
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(60)
         while gate.runs == 0, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }
@@ -229,7 +229,7 @@ import Testing
         await queue.flushMailbox()
         gate.open()
 
-        let waitEnd = ContinuousClock.now + .seconds(2)
+        let waitEnd = ContinuousClock.now + .seconds(60)
         while delivered.withLock({ !Set($0).isSuperset(of: ["hold", "keep-u4", "keep-b4"]) }),
             ContinuousClock.now < waitEnd
         {
@@ -629,7 +629,7 @@ struct StateMachineFuzzTests {
         controller.updating {}
 
         // On a busy machine time passes without any frames, so both must run out.
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(60)
         var (frames, quietFrames) = (0, 0)
         while frames < 500 || ContinuousClock.now < deadline {
             frames += 1

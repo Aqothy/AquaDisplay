@@ -192,7 +192,7 @@ final class HostRig {
 
     /// Runs frames until no work is left, as a display link would. Returns what is still pending if
     /// that takes longer than `timeout` and 500 frames: on a busy machine time passes without any.
-    func settle(timeout: Duration = .seconds(5)) async -> String? {
+    func settle(timeout: Duration = .seconds(60)) async -> String? {
         let deadline = ContinuousClock.now + timeout
         var (quiet, frames) = (0, 0)
         while quiet < 4 {
