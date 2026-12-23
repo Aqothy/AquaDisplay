@@ -63,8 +63,8 @@ final class DisplayItemMounter {
 
     func invalidateOverlays() {
         for layer in mounted.values {
-            layer.overlaysKey = nil
-            layer.overlaysOrigin = nil
+            layer.mounted.overlaysKey = nil
+            layer.mounted.overlaysOrigin = nil
         }
         isStale = true
     }
@@ -85,11 +85,11 @@ final class DisplayItemMounter {
 
     func releaseOffscreen(keeping visible: CGRect) {
         for (id, layer) in mounted {
-            if !layer.placedFrame.intersects(visible) {
+            if !layer.mounted.placedFrame.intersects(visible) {
                 unmount(id, layer)
             } else {
                 let local = visible.offsetBy(
-                    dx: -layer.placedFrame.minX, dy: -layer.placedFrame.minY)
+                    dx: -layer.mounted.placedFrame.minX, dy: -layer.mounted.placedFrame.minY)
                 layer.releaseBands(outside: local)
             }
         }
@@ -220,19 +220,19 @@ final class DisplayItemMounter {
                 // Moving keeps the size the layer was drawn at. An item whose size changed
                 // outside the drawn rect (re-prepared after a width change) would cover or
                 // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
-                if frame.intersects(kept), layer.placedFrame.size == frame.size {
+                if frame.intersects(kept), layer.mounted.placedFrame.size == frame.size {
                     if layer.hasImageLayers {
                         imageHost.demoteToOffscreen(itemID: id, layer: layer)
                     }
-                    if layer.placedFrame.origin != frame.origin {
-                        layer.placedFrame.origin = frame.origin
-                        layer.frame = layer.placedFrame
-                        let origin = layer.placedFrame.origin
-                        if layer.hasOverlays {
-                            layer.overlaysOrigin = origin
+                    if layer.mounted.placedFrame.origin != frame.origin {
+                        layer.mounted.placedFrame.origin = frame.origin
+                        layer.frame = layer.mounted.placedFrame
+                        let origin = layer.mounted.placedFrame.origin
+                        if layer.mounted.hasOverlays {
+                            layer.mounted.overlaysOrigin = origin
                             delegate?.moveOverlays(itemID: id, origin: origin)
                         }
-                        if layer.hasScrollableRegion,
+                        if layer.mounted.hasScrollableRegion,
                             let entry = controller.preparedEntry(forItemID: id),
                             let region = (entry.content as? any ScrollableRegionPreparedItem)?
                                 .scrollableRegion
@@ -276,9 +276,9 @@ final class DisplayItemMounter {
         }
         // Last, as the app's provider can change the list, or have it placed again.
         for itemID in exchange(&newOverlays, with: []) {
-            guard let layer = mounted[itemID], let slots = layer.overlaysToShow, let origin = layer.overlaysOrigin
+            guard let layer = mounted[itemID], let slots = layer.mounted.overlaysToShow, let origin = layer.mounted.overlaysOrigin
             else { continue }
-            layer.overlaysToShow = nil
+            layer.mounted.overlaysToShow = nil
             delegate?.showOverlays(itemID: itemID, slots: slots, origin: origin)
         }
     }
@@ -290,7 +290,7 @@ final class DisplayItemMounter {
             guard let index = controller.itemIndex.index(for: id) else { continue }
             let range = controller.selectedRange(inItemAt: index)
             layer.showSelection(range, color: selectionColor)
-            if layer.hasScrollableRegion {
+            if layer.mounted.hasScrollableRegion {
                 delegate?.showScrollableRegionSelection(
                     itemID: id, range: range, color: selectionColor)
             }
@@ -315,8 +315,8 @@ final class DisplayItemMounter {
         layer.placementStamp = stamp
         let target = CGRect(
             x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
-        if layer.placedFrame != target {
-            layer.placedFrame = target
+        if layer.mounted.placedFrame != target {
+            layer.mounted.placedFrame = target
             layer.frame = target
         }
         let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
@@ -343,29 +343,29 @@ final class DisplayItemMounter {
         }
         let origin = frame.origin
         let overlaysChanged =
-            layer.overlaysKey != entry.key
-            || layer.overlaysVisualRevision != entry.content.visualRevision
+            layer.mounted.overlaysKey != entry.key
+            || layer.mounted.overlaysVisualRevision != entry.content.visualRevision
         if overlaysChanged {
-            layer.overlaysKey = entry.key
-            layer.overlaysVisualRevision = entry.content.visualRevision
-            layer.overlaysOrigin = origin
+            layer.mounted.overlaysKey = entry.key
+            layer.mounted.overlaysVisualRevision = entry.content.visualRevision
+            layer.mounted.overlaysOrigin = origin
             let slots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
-            layer.overlaysToShow = slots.isEmpty ? nil : slots
+            layer.mounted.overlaysToShow = slots.isEmpty ? nil : slots
             if !slots.isEmpty {
-                layer.hasOverlays = true
+                layer.mounted.hasOverlays = true
                 newOverlays.append(item.id)
-            } else if layer.hasOverlays {
-                layer.hasOverlays = false
+            } else if layer.mounted.hasOverlays {
+                layer.mounted.hasOverlays = false
                 delegate?.removeOverlays(itemID: item.id)
             }
-        } else if layer.overlaysOrigin != origin {
-            layer.overlaysOrigin = origin
-            if layer.hasOverlays {
+        } else if layer.mounted.overlaysOrigin != origin {
+            layer.mounted.overlaysOrigin = origin
+            if layer.mounted.hasOverlays {
                 delegate?.moveOverlays(itemID: item.id, origin: origin)
             }
         }
         if let region {
-            layer.hasScrollableRegion = true
+            layer.mounted.hasScrollableRegion = true
             delegate?.showScrollableRegion(
                 itemID: item.id, region: region, key: entry.key, origin: origin, drawn: drawn,
                 visible: showsContent ? visible : .null)
@@ -375,8 +375,8 @@ final class DisplayItemMounter {
                     range: hasSelection ? controller.selectedRange(inItemAt: index) : nil,
                     color: selectionColor)
             }
-        } else if layer.hasScrollableRegion {
-            layer.hasScrollableRegion = false
+        } else if layer.mounted.hasScrollableRegion {
+            layer.mounted.hasScrollableRegion = false
             delegate?.removeScrollableRegion(itemID: item.id)
         }
     }
@@ -384,8 +384,8 @@ final class DisplayItemMounter {
     private func unmount(_ id: String, _ layer: DisplayItemLayer) {
         mounted[id] = nil
         if layer.hasImageLayers { imageHost.remove(itemID: id, layer: layer) }
-        if layer.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
-        if layer.hasOverlays { delegate?.removeOverlays(itemID: id) }
+        if layer.mounted.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
+        if layer.mounted.hasOverlays { delegate?.removeOverlays(itemID: id) }
         layer.removeFromSuperlayer()
         layer.resetForReuse()
         if pool.count < Self.maxPooledLayers { pool.append(layer) }

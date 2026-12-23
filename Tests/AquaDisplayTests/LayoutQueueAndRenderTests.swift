@@ -307,6 +307,8 @@ struct BandPlacementTests {
         layer.releaseBands(outside: .null)
         layer.drawBands(in: CGRect(x: 790, y: 525, width: 10, height: 10), visible: .null)  // Where four meet.
         #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 4)
+        layer.releaseBands(outside: CGRect(x: 100, y: 100, width: 10, height: 10))
+        #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 1)
     }
 
     @Test func bandTakesNewerBitmapOnlyAndIgnoresPreReleaseBitmaps() {

@@ -109,7 +109,7 @@ final class DisplayItemLayer: CALayer {
     }
 
     /// All per-mounted-item state bundled into one value so `resetForReuse()` cannot forget a field.
-    private struct MountedState {
+    struct MountedState {
         var itemID: String?
         var layoutKey: LayoutKey?
         var content: any DisplayPreparedItem = EmptyPreparedItem()
@@ -128,10 +128,11 @@ final class DisplayItemLayer: CALayer {
         var overlaysKey: LayoutKey?
         var overlaysVisualRevision = 0
         var overlaysOrigin: CGPoint?
+        /// The app's overlays that weren't shown yet.
         var overlaysToShow: [DisplayOverlaySlot]?
     }
 
-    private var mounted = MountedState()
+    var mounted = MountedState()
     var itemID: String? { mounted.itemID }
     var layoutKey: LayoutKey? { mounted.layoutKey }
     var content: any DisplayPreparedItem { mounted.content }
@@ -146,35 +147,6 @@ final class DisplayItemLayer: CALayer {
     private static let maxPooledImageLayers = 16
     private var selectionLayer: CAShapeLayer?
     var placementStamp = 0
-    var placedFrame: CGRect {
-        get { mounted.placedFrame }
-        set { mounted.placedFrame = newValue }
-    }
-    var hasScrollableRegion: Bool {
-        get { mounted.hasScrollableRegion }
-        set { mounted.hasScrollableRegion = newValue }
-    }
-    var hasOverlays: Bool {
-        get { mounted.hasOverlays }
-        set { mounted.hasOverlays = newValue }
-    }
-    var overlaysKey: LayoutKey? {
-        get { mounted.overlaysKey }
-        set { mounted.overlaysKey = newValue }
-    }
-    var overlaysVisualRevision: Int {
-        get { mounted.overlaysVisualRevision }
-        set { mounted.overlaysVisualRevision = newValue }
-    }
-    var overlaysOrigin: CGPoint? {
-        get { mounted.overlaysOrigin }
-        set { mounted.overlaysOrigin = newValue }
-    }
-    /// The app's overlays that weren't shown yet.
-    var overlaysToShow: [DisplayOverlaySlot]? {
-        get { mounted.overlaysToShow }
-        set { mounted.overlaysToShow = newValue }
-    }
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
