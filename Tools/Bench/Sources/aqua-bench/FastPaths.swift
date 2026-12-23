@@ -5,10 +5,20 @@ import Foundation
 @testable import AquaDisplay
 @testable import AquaText
 
-// `aqua-bench fastpaths [corpus]`: per-corpus prepare / fit / draw / query times over thousands of
-// distinct messages, each prepared once (no warm repeats), so process-wide caches see the reuse a
-// chat sees and no more. Run under `AQUA_ABLATE=<switch>` against `.scratch/Ablate` to time a fast
-// path against the general path it bypasses; `scripts/ablate.sh` alternates processes.
+// `aqua-bench fastpaths [corpus]`: prepare, fit, draw, and query times per message over hundreds of distinct
+// messages, each prepared once, so process-wide caches see the reuse a chat sees and no more.
+
+struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
 
 private let english = [
     "The quick fix is to move the state into a separate actor so the main thread never waits.",
@@ -202,7 +212,6 @@ private func bitmap(_ size: CGSize) -> CGContext? {
 
 @MainActor func runFastPaths() {
     let args = CommandLine.arguments.dropFirst(2)
-    let count = Int(ProcessInfo.processInfo.environment["FP_COUNT"] ?? "") ?? 600
     let only = args.first
     // Warm the font tables the corpora use, as an app's first message would.
     for font in [TextFont.system(), .system().with(bold: true, italic: false), .monospaced(size: 13)] {
@@ -210,7 +219,7 @@ private func bitmap(_ size: CGSize) -> CGContext? {
     }
     let colors = DisplayContext().colors
     var sink = 0
-    for corpus in corpora(count: count) where only == nil || corpus.name == only {
+    for corpus in corpora(count: 600) where only == nil || corpus.name == only {
         var prepared: [PreparedText] = []
         let clock = ContinuousClock()
         let prep = clock.measure {
@@ -228,17 +237,12 @@ private func bitmap(_ size: CGSize) -> CGContext? {
             }
         }
         let drawn = layouts.prefix(200)
-        // FP_CLIP: draw only this wide a viewport of each layout, as a scrolled code block does.
-        let clipWidth = Double(ProcessInfo.processInfo.environment["FP_CLIP"] ?? "").map { CGFloat($0) }
-        func clip(_ layout: TextLayout) -> CGRect {
-            CGRect(origin: .zero, size: CGSize(width: min(layout.size.width, clipWidth ?? .infinity), height: layout.size.height))
-        }
-        let contexts = drawn.map { bitmap(clip($0).size) }
+        let contexts = drawn.map { bitmap($0.size) }
         let draw = clock.measure {
             for (layout, ctx) in zip(drawn, contexts) {
                 guard let ctx else { continue }
                 TextRenderer.draw(
-                    layout, at: .zero, clip: clip(layout), colors: colors, in: ctx)
+                    layout, at: .zero, clip: CGRect(origin: .zero, size: layout.size), colors: colors, in: ctx)
             }
         }
         var rng = SplitMix64(seed: 77)
@@ -252,86 +256,13 @@ private func bitmap(_ size: CGSize) -> CGContext? {
                 }
             }
         }
-        func us(_ d: Duration) -> Double { Double(d.components.seconds) * 1e6 + Double(d.components.attoseconds) / 1e12 }
-        let n = Double(prepared.count), m = Double(drawn.count)
-        print(String(format: "%-11@ prepare %8.2f  fit %7.2f  draw %8.2f  query %7.2f  (us per message)",
-            corpus.name as NSString, us(prep) / n, us(fit) / (2 * n), us(draw) / m, us(query) / m))
-    }
-    if sink == 42 { print("") }
-}
-
-// `aqua-bench fontdraw`: random ASCII prose in many installed fonts, rendered and hashed per case.
-// Diff a baseline run against `AQUA_ABLATE=fastdraw` (Core Text draws every line) to find fonts
-// whose shaping the fast drawer doesn't reproduce; same for `ascii` with `fontlayout`.
-@MainActor func runFontDraw(layoutOnly: Bool) {
-    let families = [
-        ".AppleSystemUIFont", "Helvetica", "Helvetica Neue", "Avenir Next", "Georgia", "Times New Roman",
-        "Palatino", "Baskerville", "Gill Sans", "Futura", "Optima", "American Typewriter", "Menlo", "Courier New",
-        "Hoefler Text", "Didot", "Charter", "Verdana", "Trebuchet MS", "Arial", "Iowan Old Style", "New York",
-        "SF Mono", "Rockwell", "Seravek", "Avenir", "Cochin", "Copperplate", "Superclarendon", "Zapfino",
-    ]
-    let pieces = ProcessInfo.processInfo.environment["FP_PIECES"] == "mixed" ? accented + emoji + english : english + [
-        "12:34 at 09:30, ratio 3:2 and 1/2 + 3/4 = 5/4; \"quoted\" 'single' (parens) [brackets] {braces}",
-        "AVA WAVE To Ty Yo LT ff fi fl ffi ffl -> => <= >= != == === @handle #tag 50% $9.99 a--b ...",
-        "Office affluent waffle; difficult, fjord! eff-ing? x*y^z ~tilde `tick` |pipe| \\back _under_",
-    ]
-    var rng = SplitMix64(seed: 5)
-    let colors = DisplayContext().colors
-    for family in families {
-        let base = CTFontCreateWithName(family as CFString, 14, nil)
-        guard (CTFontCopyFamilyName(base) as String) == family || family.hasPrefix(".") else { continue }
-        let font = TextFont(font: base)
-        for k in 0..<40 {
-            let text = (0..<3).map { _ in pieces[Int(rng.next() % UInt64(pieces.count))] }.joined(separator: " ")
-            let layout = TextLayoutEngine.layout(StyledText(text, font: font), width: [200, 333, 640][k % 3])
-            var line = "\(family) #\(k) lines \(layout.lines.map { "\($0.range)" }.joined(separator: ","))"
-            line += " size \(layout.size)"
-            if !layoutOnly, let ctx = bitmap(layout.size), let data = ctx.data {
-                TextRenderer.draw(layout, at: .zero, clip: CGRect(origin: .zero, size: layout.size), colors: colors, in: ctx)
-                var h: UInt64 = 0xcbf2_9ce4_8422_2325
-                let bytes = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: ctx.bytesPerRow * ctx.height)
-                for b in bytes { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
-                line += " pixels \(String(h, radix: 16))"
-            }
-            print(line)
+        for (stage, time, count) in [
+            ("prepare", prep, prepared.count), ("fit", fit, 2 * prepared.count), ("draw", draw, drawn.count),
+            ("query", query, drawn.count),
+        ] {
+            let each = time / .microseconds(1) / Double(count)
+            print(String(format: "%-44@ %10.3f us  (min %.3f)", "\(corpus.name) \(stage)" as NSString, each, each))
         }
     }
-}
-
-struct GroupedRow: SelectableDisplayItem, Equatable, Sendable {
-    let id: String
-    let group: String
-    var groupID: String { id }
-    var selectionGroupID: String? { group }
-    var isSelectable: Bool { true }
-    func isContentEqual(to other: any DisplayItem) -> Bool { (other as? GroupedRow) == self }
-    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
-        CGSize(width: constraint.width, height: 40)
-    }
-    func prepare(for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?)
-        -> any DisplayPreparedItem
-    { EmptyPreparedItem(width: constraint.width, height: 40) }
-    func selectableUTF16Length(context: DisplayContext) -> Int? { 10 }
-    func selectableText(context: DisplayContext) -> String? { "0123456789" }
-}
-
-/// `aqua-bench groupmirror`: selectCurrentGroup on 10,000 items (run with and without
-/// AQUA_ABLATE=groupmirror), and the cost of building the mirror itself.
-@MainActor func runGroupMirror() {
-    let items = (0..<10_000).map { GroupedRow(id: "r\($0)", group: "g\($0 / 20)") as any DisplayItem }
-    let c = controller(items)
-    c.setSelection(DisplaySelection(anchor: .init(itemID: "r5010", offset: 2), focus: .init(itemID: "r5010", offset: 4)))
-    measure("selectCurrentGroup 10k items [\(ProcessInfo.processInfo.environment["AQUA_ABLATE"] ?? "")]", iterations: 200) {
-        c.selectCurrentGroup()
-        c.setSelection(DisplaySelection(anchor: .init(itemID: "r5010", offset: 2), focus: .init(itemID: "r5010", offset: 4)))
-    }
-    var sink = 0
-    measure("mirror build: items.map(\\.selectionGroupID) 10k", iterations: 200) {
-        sink &+= items.map(\.selectionGroupID).count
-    }
-    measure("setItems 10k (includes the mirror)", iterations: 20) {
-        c.setItems([])
-        c.setItems(items)
-    }
-    if sink == 1 { print() }
+    if sink == 42 { print("") }
 }

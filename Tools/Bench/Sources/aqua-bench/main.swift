@@ -65,15 +65,6 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
 
 @MainActor func run() {
     let filter = CommandLine.arguments.dropFirst().first
-    switch filter {
-    case "equivalence": return runEquivalence()
-    case "digest": return runDigest()
-    case "fastpaths": return runFastPaths()
-    case "groupmirror": return runGroupMirror()
-    case "fontdraw": return runFontDraw(layoutOnly: false)
-    case "fontlayout": return runFontDraw(layoutOnly: true)
-    default: break
-    }
     func on(_ name: String) -> Bool { filter == nil || name.contains(filter!) }
     var sink = 0
 
@@ -197,30 +188,16 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
     if sink == 42 { print(sink) }
 }
 
-if CommandLine.arguments.dropFirst().first == "session" {
-    Task { @MainActor in
-        await runSession()
-        exit(0)
+// Anything else filters the benchmarks above by name.
+Task { @MainActor in
+    switch CommandLine.arguments.dropFirst().first {
+    case "fastpaths": runFastPaths()
+    case "session": await runSession()
+    case "audit": await runAudit()
+    case "deep": await runDeepBench()
+    case "extreme": await runExtreme()
+    default: run()
     }
-    RunLoop.main.run()
-} else if CommandLine.arguments.dropFirst().first == "extreme" {
-    Task { @MainActor in
-        await runExtreme()
-        exit(0)
-    }
-    RunLoop.main.run()
-} else if CommandLine.arguments.dropFirst().first == "audit" {
-    Task { @MainActor in
-        await runAudit()
-        exit(0)
-    }
-    RunLoop.main.run()
-} else if CommandLine.arguments.dropFirst().first == "deep" {
-    Task { @MainActor in
-        await runDeepBench()
-        exit(0)
-    }
-    RunLoop.main.run()
-} else {
-    MainActor.assumeIsolated { run() }
+    exit(0)
 }
+RunLoop.main.run()

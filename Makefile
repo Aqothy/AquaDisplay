@@ -27,5 +27,5 @@ lint: ## SwiftLint, and checks that nothing is silenced
 tsan: ## Concurrency, host, and state machine tests under Thread Sanitizer
 	@nice ./scripts/verify.sh tsan
 
-bench: ## Release benchmarks
-	@swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing && Tools/Bench/.build/release/aqua-bench
+bench: ## Release benchmarks, or those of ARGS=fastpaths, session, audit, deep, or extreme
+	@swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing && Tools/Bench/.build/release/aqua-bench $(ARGS)
