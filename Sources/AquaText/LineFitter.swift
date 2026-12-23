@@ -373,9 +373,7 @@ struct LineFitter {
             if breaksInside {
                 let s0 = segments[segIdx]
                 let segEnd = Int(s0.end)
-                if para.isPureASCII {
-                    let res = breakOverwideASCII(
-                        para, from: lineStart, to: segEnd, maxWidth: availW)
+                if let res = breakOverwideASCII(para, from: lineStart, to: segEnd, maxWidth: availW) {
                     if !res.fitsWhole {
                         emit(
                             lineStart, res.end, visibleWidth: res.visW, metrics: res.metrics,
@@ -484,74 +482,53 @@ struct LineFitter {
         }
     }
 
+    /// Breaks a line inside an over-wide segment by the widths of its characters alone, which is far faster than
+    /// Core Text. `nil` where only that can tell: at anything but ASCII, and in fonts with ligatures.
     private func breakOverwideASCII(
         _ para: PreparedText.Paragraph, from start: Int, to end: Int, maxWidth: Double
-    ) -> (end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool) {
+    ) -> (end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool)? {
         let runs = prepared.runs
-        let pStart = para.range.lowerBound
-        let pLen = para.range.count
-        let target = pStart + start
-        var lo = para.runSlice.lowerBound
-        var hi = para.runSlice.upperBound - 1
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if runs[mid].range.upperBound <= target { lo = mid + 1 } else { hi = mid }
+        var runIndex = para.runSlice.lowerBound
+        var last = para.runSlice.upperBound - 1
+        while runIndex < last {
+            let mid = (runIndex + last) / 2
+            if runs[mid].range.upperBound <= base + start { runIndex = mid + 1 } else { last = mid }
         }
-        func scan(_ unitAt: (Int) -> Int) -> (
-            end: Int, totW: Double, visW: Double, metrics: LineFontMetrics, fitsWhole: Bool
-        ) {
-            var visEnd = end
-            while visEnd > start {
-                let u = unitAt(pStart + visEnd - 1)
-                if u == 0x20 || u == 0x0A || u == 0x0D { visEnd -= 1 } else { break }
+        func unit(_ i: Int) -> Int { Int(ns.character(at: base + i)) }
+        func isBlank(_ u: Int) -> Bool { FontWidthTable.isInvisibleAtLineEnd(UInt16(u)) }
+        var visEnd = end
+        while visEnd > start, isBlank(unit(visEnd - 1)) { visEnd -= 1 }
+        var table = FontWidthTable.table(for: runs[runIndex].font)
+        var kerned = StyledRun.kerningRange(ofRunAt: runIndex, in: runs)
+        var tot: Double = 0
+        var vis: Double = 0
+        var metrics = LineFontMetrics.zero
+        var u = unit(start)
+        for i in start..<end {
+            while base + i >= runs[runIndex].range.upperBound, runIndex + 1 < para.runSlice.upperBound {
+                runIndex += 1
+                table = FontWidthTable.table(for: runs[runIndex].font)
+                kerned = StyledRun.kerningRange(ofRunAt: runIndex, in: runs)
             }
-            var rIdx = lo
-            var table = FontWidthTable.table(for: runs[rIdx].font)
-            var kerned = StyledRun.kerningRange(ofRunAt: rIdx, in: runs)
-            var tot: Double = 0
-            var vis: Double = 0
-            var m = LineFontMetrics.zero
-            var i = start
-            while i < end {
-                let globalI = pStart + i
-                if globalI >= runs[rIdx].range.upperBound, rIdx + 1 < para.runSlice.upperBound {
-                    while rIdx + 1 < para.runSlice.upperBound,
-                        globalI >= runs[rIdx].range.upperBound
-                    {
-                        rIdx += 1
-                    }
-                    table = FontWidthTable.table(for: runs[rIdx].font)
-                    kerned = StyledRun.kerningRange(ofRunAt: rIdx, in: runs)
-                }
-                let u = unitAt(globalI)
-                var w = Double(table.asciiWidths[u])
-                if table.hasASCIIKerning, globalI + 1 < kerned.upperBound, i + 1 < pLen {
-                    w += Double(table.asciiKern[FontWidthTable.kernIndex(u, unitAt(globalI + 1))])
-                    if u == 0x3A, kerned.contains(globalI - 1) {
-                        w += Double(table.raisedColonShift(unitAt(globalI - 1), unitAt(globalI + 1)))
-                    }
-                }
-                // A line takes at least one character. Spaces only trail a segment, and Core Text lets them
-                // overhang the line.
-                if tot + w > maxWidth, i > start, i < visEnd { return (i, tot, vis, m, false) }
-                m.formMax(table.baseMetrics)
-                tot += w
-                if u != 0x20 && u != 0x0A && u != 0x0D { vis = tot }
-                i += 1
+            let next = i + 1 < paragraphLength ? unit(i + 1) : 0
+            guard max(u, next) < FontWidthTable.asciiCount, !table.hasASCIILigatures else { return nil }
+            var w = Double(table.asciiWidths[u])
+            if table.hasASCIIKerning, i + 1 < paragraphLength, base + i + 1 < kerned.upperBound {
+                w += Double(table.asciiKern[FontWidthTable.kernIndex(u, next)])
+                if u == 0x3A, kerned.contains(base + i - 1) { w += Double(table.raisedColonShift(unit(i - 1), next)) }
             }
-            return (end, tot, vis, m, tot <= maxWidth)
+            // A line takes at least one character. Spaces only trail a segment, and Core Text lets them
+            // overhang the line.
+            if tot + w > maxWidth, i > start, i < visEnd { return (i, tot, vis, metrics, false) }
+            metrics.formMax(table.baseMetrics)
+            tot += w
+            if !isBlank(u) { vis = tot }
+            u = next
         }
-        if prepared.text.utf8.count == prepared.length,
-            let result = prepared.text.utf8.withContiguousStorageIfAvailable({ bytes in
-                scan { Int(bytes[$0]) }
-            })
-        {
-            return result
-        }
-        return scan { Int(ns.character(at: $0)) }
+        return (end, tot, vis, metrics, tot <= maxWidth)
     }
 
-    // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide non-ASCII segment
+    // Reuses one 2,048-unit CTTypesetter across all wrapped lines of an over-wide segment
     // so long unbroken tokens stay O(N) instead of O(N * lines).
     private mutating func breakOverwideCoreText(
         _ para: PreparedText.Paragraph, segments: [PreparedSegment],

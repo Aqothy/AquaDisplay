@@ -194,6 +194,10 @@ private func corpora(count: Int) -> [Corpus] {
         Corpus(name: "didot", messages: messages(english, count: count, seed: 12,
             font: TextFont(font: CTFontCreateWithName("Didot" as CFString, 15, nil)))),
         Corpus(name: "urls", messages: messages(urls + english, count: count, seed: 9)),
+        // A pasted key or data URL, which breaks inside on every line, beside a character that isn't ASCII.
+        Corpus(name: "tokens", messages: (0..<max(1, count / 10)).map { k in
+            StyledText("Here’s the key: " + String(repeating: "aGVsbG8/\(k)+dA", count: 400), font: .system())
+        }),
         Corpus(name: "bom", messages: messages(english, count: count, seed: 10, prefix: "\u{FEFF}")),
         Corpus(name: "code", messages: [], isCode: true, code: codeLines),
         Corpus(name: "json-wide", messages: [], isCode: true, code: json),
