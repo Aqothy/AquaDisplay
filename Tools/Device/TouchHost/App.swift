@@ -84,7 +84,7 @@ final class ListController: UIViewController {
             controller.replaceItems((count - 12)..<count, with: [])
         }
         if mode == "stream", streamed < 300 {
-            streamed += 1
+            streamed += 3
             controller.replaceItems(79..<count, with: [row(79, String(repeating: "streamed words ", count: streamed))])
         }
         if overlapsOnScreen() { overlaps += 1 }

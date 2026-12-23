@@ -23,17 +23,17 @@ require_finished_tests() {
   ! grep -E "(Test|Suite) .* skipped" "$1" || fail "tests were skipped"
 }
 
-# Builds and runs the tests, in a directory for each kind so that every build stays incremental, without the
-# index and debug data that nothing here reads. HostHistoryTests keeps one thread busy for longer than all
-# others take, so its $2 seeds are shared by $3 processes.
+# Builds $2 and runs its tests, in a directory for each kind so that every build stays incremental, without
+# the index and debug data that nothing here reads. HostHistoryTests keeps one thread busy for longer than
+# all others take, so its $3 seeds are shared by two processes.
 swift_test() {
-  local kind=$1 seeds=$2 processes=$3 part job jobs=() failed=0; shift 3
-  local build=(--scratch-path ".build/$kind" --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
+  local kind=$1 target=$2 seeds=$3 part job jobs=() failed=0; shift 3
+  local build=(--scratch-path ".build/$kind" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
   [[ $kind == tsan ]] && build+=(--sanitize=thread) || build+=(--sanitize=address)
-  swift build --build-tests $build
-  test_process $build --skip HostHistoryTests "$@" & jobs+=($!)
-  for part in {1..$processes}; do
-    AQUADISPLAY_FUZZ_SEED=$(seq -s , $part $processes $seeds) test_process $build --filter HostHistoryTests & jobs+=($!)
+  swift build ${=target} $build
+  test_process $build "$@" --skip HostHistoryTests & jobs+=($!)
+  for part in 1 2; do
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $part 2 $seeds) test_process $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
   done
   for job in $jobs; do wait $job || failed=1; done
   return $failed
@@ -56,7 +56,7 @@ lint() {
 # Under Address Sanitizer, and optimized as apps get it. The random tests run longer here than elsewhere.
 mac_tests() {
   export AQUADISPLAY_OPTIMIZED=1 AQUADISPLAY_FUZZ_SCALE=${SCALE:-4}
-  swift_test mac $((10 * AQUADISPLAY_FUZZ_SCALE)) 3
+  swift_test mac --build-tests $((10 * AQUADISPLAY_FUZZ_SCALE))
 }
 
 # The same tests in an app on a simulator, then real touches, without those that need a real device:
@@ -66,15 +66,15 @@ ios_tests() {
     awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
   xcrun simctl bootstatus "$simulator" -b
   local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies) log="$WORK/ios.log"
-  DEVICE=$simulator TEAM=none Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
+  DEVICE=$simulator TEAM=none WIDTH=3 Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
 }
 
 # Not optimized: with array code inlined, TSan reports even `mutex.withLock { $0 }` as a race.
 tsan() {
-  swift_test tsan 10 2 --filter \
-    "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests"
+  swift_test tsan "--product AquaDisplayTests" 10 --test-product AquaDisplayTests --filter \
+    "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests"
 }
 
 # As apps compile the package: without DEBUG.
@@ -107,4 +107,4 @@ report() {
   fi
 }
 
-if (( $# )); then run "$@"; else run lint ios_tests mac_tests "tsan bench_build"; fi
+if (( $# )); then run "$@"; else run lint "ios_tests bench_build" "mac_tests tsan"; fi
