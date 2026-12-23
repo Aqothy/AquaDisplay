@@ -2,7 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-// Advance and font metrics per UTF-16 unit of a non-ASCII paragraph. Mutating methods avoid Swift's dynamic
+// Advance and font metrics per UTF-16 unit of a paragraph. Mutating methods avoid Swift's dynamic
 // exclusivity checks on shared locals inside hot loops.
 struct ParagraphMeasurer {
     private static let window = 2_048

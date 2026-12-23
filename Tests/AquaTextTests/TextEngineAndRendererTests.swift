@@ -844,7 +844,6 @@ struct TextEngineAndRendererTests {
         let crlf = "First line with AVToWaVe kerning.\r\nSecond wrapping line that is long enough to wrap across multiple lines cleanly.\r\n\r\nStandalone CR\rEnd."
         let prepared = PreparedText(StyledText(crlf, font: TextTestFonts.body))
         #expect(prepared.paragraphs.count == 1)
-        #expect(prepared.paragraphs[0].isPureASCII)
         #expect(!prepared.paragraphs[0].segments.isEmpty)
 
         // Multi-run where \r and \n straddle a run boundary.
@@ -852,7 +851,6 @@ struct TextEngineAndRendererTests {
         splitRuns.append("Alpha\r", font: TextTestFonts.body)
         splitRuns.append("\nBeta", font: TextTestFonts.body.with(bold: true, italic: false))
         let splitPrepared = PreparedText(splitRuns)
-        #expect(splitPrepared.paragraphs[0].isPureASCII)
         let splitLayout = splitPrepared.fit(width: 400)
         #expect(splitLayout.lines.count == 2)
         #expect(splitLayout.lines[0].range == 0..<7)

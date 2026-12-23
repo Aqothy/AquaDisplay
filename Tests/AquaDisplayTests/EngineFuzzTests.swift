@@ -28,7 +28,7 @@ struct EngineFuzzTests {
         // Some iPhones space Latin letters from ideographs, except at the start of a line, where the width here
         // still counts that gap of an eighth of the font size: a space keeps them apart.
         let pieces = HardText.pieces.filter { !["\u{2028}", "\t"].contains($0) }.map { $0 == "日本語" ? "日本語 " : $0 }
-        // Pure-ASCII text takes its own measuring path, so a third of the texts are ASCII only.
+        // ASCII is measured and drawn without Core Text, so a third of the texts are ASCII only.
         let asciiPieces = pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
         let widths: [CGFloat] = [120, 240, 420, 680]
         let iterations = 200 * Self.scale

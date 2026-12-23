@@ -360,13 +360,9 @@ struct TextFormattingAndBridgeTests {
 
     // MARK: - tracking & baselineOffset
 
-    @Test func trackingAndBaselineOffsetMatchCoreTextAndPreserveASCIIFastPathWhenZero() throws {
+    @Test func trackingAndBaselineOffsetMatchCoreText() throws {
         let font = TextTestFonts.body
         let text = "Typography H2O and tracking"
-
-        // Default zero tracking and baselineOffset stay on the pure ASCII fast path.
-        let fastPrepared = PreparedText(StyledText(text, font: font))
-        #expect(try #require(fastPrepared.paragraphs.first).isPureASCII)
 
         // Positive and negative tracking match CoreText width and pixels.
         let scale = 2
@@ -374,7 +370,6 @@ struct TextFormattingAndBridgeTests {
         for tracking: CGFloat in [2.5, -0.5] {
             let styled = StyledText(text, font: font, style: TextRunStyle(tracking: tracking))
             let prepared = PreparedText(styled)
-            #expect(!(try #require(prepared.paragraphs.first).isPureASCII))
             let layout = prepared.fit(width: 2_000)
             let line = try #require(layout.lines.first)
 

@@ -37,8 +37,7 @@ struct PreparedSegment: Equatable, Sendable {
     @inline(__always)
     init(
         end: Int, totalWidth: Double, visibleWidth: Double, metricsIndex: UInt16,
-        isPrimaryOpp: Bool, isHardBreak: Bool = false, hasTrailingSpace: Bool = false,
-        nextLineIsRTL: Bool = false
+        isPrimaryOpp: Bool, isHardBreak: Bool, hasTrailingSpace: Bool, nextLineIsRTL: Bool
     ) {
         self.end = UInt32(end)
         self.totalWidth = Float(totalWidth)
@@ -114,7 +113,6 @@ public final class PreparedText: Sendable {
         let defaultMetrics: LineFontMetrics
         let extraMetrics: [LineFontMetrics]
         let content: Content
-        let isPureASCII: Bool
         let hasInlineDecorations: Bool
         let hasBiDiUnits: Bool
         let overhang: GlyphOverhang
@@ -141,8 +139,7 @@ public final class PreparedText: Sendable {
             Paragraph(
                 styled: styled, range: range, runSlice: newRunSlice, isRTL: isRTL,
                 defaultMetrics: defaultMetrics, extraMetrics: extraMetrics, content: content,
-                isPureASCII: isPureASCII, hasInlineDecorations: hasInlineDecorations,
-                hasBiDiUnits: hasBiDiUnits, overhang: overhang)
+                hasInlineDecorations: hasInlineDecorations, hasBiDiUnits: hasBiDiUnits, overhang: overhang)
         }
     }
 
@@ -207,99 +204,64 @@ public final class PreparedText: Sendable {
             ?? 0
 
         var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
-        // Width tables hold single-glyph advances, so fonts with ASCII ligatures are measured by
-        // Core Text instead.
-        let isPureASCII =
-            options.wraps
-            && !styled.runs.contains(where: {
-                $0.tabInterval > 0 || $0.style.tracking != 0 || $0.style.baselineOffset != 0
-                    || RunFonts.table(for: $0.font.font, cache: &fontTableCache).hasASCIILigatures
-            })
-            && styled.text.utf8.withContiguousStorageIfAvailable(Self.isPurePrintableASCIIOrLF) == true
-
-        func buildAll(prepareOne: (StyledParagraph, Range<Int>, Range<Int>) -> Paragraph) {
-            let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
-            var runCursor = 0
-            for pIdx in styledParagraphs.indices {
-                let sp = styledParagraphs[pIdx]
-                let pStart = sp.start
-                let pEnd =
-                    pIdx + 1 < styledParagraphs.count
-                    ? styledParagraphs[pIdx + 1].start : styled.length
-                guard pEnd > pStart else { continue }
-                let pRange = pStart..<pEnd
-                while runCursor < styled.runs.count,
-                    styled.runs[runCursor].range.upperBound <= pStart
-                { runCursor += 1 }
-                var runEnd = runCursor
-                while runEnd < styled.runs.count, styled.runs[runEnd].range.lowerBound < pEnd {
-                    runEnd += 1
-                }
-                let runSlice = runCursor..<runEnd
-
-                // Its own exit: sharing the tail below costs streaming updates 5%.
-                if pIdx < oldParagraphs.count {
-                    let old = oldParagraphs[pIdx]
-                    if old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
-                        Self.sameRuns(
-                            oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
-                    {
-                        builtParagraphs.append(
-                            old.runSlice == runSlice ? old : old.withRunSlice(runSlice))
-                        bytes += Self.paragraphBytes(old)
-                        continue
-                    }
-                }
-                let para = prepareOne(sp, pRange, runSlice)
-                bytes += Self.paragraphBytes(para)
-                builtParagraphs.append(para)
+        // Bridging a large text that isn't ASCII goes through all of it (Swift's `_StringBreadcrumbs`). So while
+        // text streams in, paragraphs in its second half are read from the UTF-8 instead.
+        var fullNS: NSString? = reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
+        var reusableTokenizer: CFStringTokenizer?
+        var trailingCursor: (utf16: Int, byte: Int)?
+        let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
+        var runCursor = 0
+        for pIdx in styledParagraphs.indices {
+            let sp = styledParagraphs[pIdx]
+            let pStart = sp.start
+            let pEnd =
+                pIdx + 1 < styledParagraphs.count
+                ? styledParagraphs[pIdx + 1].start : styled.length
+            guard pEnd > pStart else { continue }
+            let pRange = pStart..<pEnd
+            while runCursor < styled.runs.count,
+                styled.runs[runCursor].range.upperBound <= pStart
+            { runCursor += 1 }
+            var runEnd = runCursor
+            while runEnd < styled.runs.count, styled.runs[runEnd].range.lowerBound < pEnd {
+                runEnd += 1
             }
-        }
+            let runSlice = runCursor..<runEnd
 
-        if isPureASCII {
-            styled.text.utf8.withContiguousStorageIfAvailable { bytes in
-                buildAll { sp, pRange, runSlice in
-                    Self.preparePureASCIIParagraph(
-                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
-                        units: .init(rebasing: bytes[pRange]),
-                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache),
-                        fixedLineHeight: options.fixedLineHeight)
-                }
-            }
-        } else {
-            var fullNS: NSString? =
-                reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
-            var reusableTokenizer: CFStringTokenizer?
-            var trailingCursor: (utf16: Int, byte: Int)?
-            buildAll { sp, pRange, runSlice in
-                // On streaming appends into a large non-ASCII document, stepping backwards from
-                // `endIndex` once and then advancing forward avoids bridging the entire string to
-                // `NSString` (which rebuilds Swift's `_StringBreadcrumbs` from byte 0) while
-                // keeping multi-paragraph appends O(K) instead of O(K^2).
-                if fullNS == nil, styled.length - pRange.lowerBound < pRange.lowerBound,
-                    let para = Self.prepareTrailingParagraphFromUTF8(
-                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
-                        text: styled.text, textLength: styled.length, options: options,
-                        reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
-                        trailingCursor: &trailingCursor)
+            // Its own exit: sharing the tail below costs streaming updates 5%.
+            if pIdx < oldParagraphs.count {
+                let old = oldParagraphs[pIdx]
+                if old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
+                    Self.sameRuns(
+                        oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
                 {
-                    return para
+                    builtParagraphs.append(
+                        old.runSlice == runSlice ? old : old.withRunSlice(runSlice))
+                    bytes += Self.paragraphBytes(old)
+                    continue
                 }
-                let ns: NSString
-                if let existing = fullNS {
-                    ns = existing
-                } else {
-                    let bridged = styled.text as NSString
-                    fullNS = bridged
-                    ns = bridged
-                }
-                return Self.prepareParagraph(
+            }
+            let para: Paragraph
+            if fullNS == nil, styled.length - pStart < pStart,
+                let trailing = Self.prepareTrailingParagraphFromUTF8(
+                    styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
+                    text: styled.text, textLength: styled.length, options: options,
+                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
+                    trailingCursor: &trailingCursor)
+            {
+                para = trailing
+            } else {
+                let ns = fullNS ?? (styled.text as NSString)
+                fullNS = ns
+                para = Self.prepareParagraph(
                     styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                     nsString: ns, options: options,
                     reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
             }
-            if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
+            bytes += Self.paragraphBytes(para)
+            builtParagraphs.append(para)
         }
+        if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
 
         paragraphs = builtParagraphs
         overhang = builtParagraphs.reduce(into: GlyphOverhang()) { $0.formMax($1.overhang) }
@@ -369,7 +331,6 @@ public final class PreparedText: Sendable {
                 styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,
                 isRTL: false,
                 defaultMetrics: table.baseMetrics, extraMetrics: [], content: .segments([]),
-                isPureASCII: false,
                 hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi, overhang: overhang)
         ]
         codeLines = scanned.lines
@@ -527,15 +488,6 @@ public final class PreparedText: Sendable {
             else { return nil }
             trailingCursor = (range.upperBound, byteEnd)
             let slice = UnsafeBufferPointer(rebasing: bytes[byteStart..<byteEnd])
-            let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
-            if options.wraps, !fonts.hasTabs, !fonts.hasCustomShaping,
-                !fonts.tables.contains(where: \.hasASCIILigatures),
-                isPurePrintableASCIIOrLF(slice)
-            {
-                return preparePureASCIIParagraph(
-                    styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
-                    units: slice, fonts: fonts, fixedLineHeight: options.fixedLineHeight)
-            }
             let pStart = range.lowerBound
             let pLen = range.count
             let localRuns = allRuns[runSlice].map { r in
@@ -551,7 +503,7 @@ public final class PreparedText: Sendable {
             return Paragraph(
                 styled: local.styled, range: range, runSlice: runSlice, isRTL: local.isRTL,
                 defaultMetrics: local.defaultMetrics, extraMetrics: local.extraMetrics,
-                content: local.content, isPureASCII: local.isPureASCII,
+                content: local.content,
                 hasInlineDecorations: local.hasInlineDecorations, hasBiDiUnits: local.hasBiDiUnits,
                 overhang: local.overhang)
         }
@@ -592,18 +544,11 @@ public final class PreparedText: Sendable {
             return Paragraph(
                 styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
                 defaultMetrics: fonts.defaultMetrics, extraMetrics: [],
-                content: .coreTextHardLines(hardLines), isPureASCII: false,
+                content: .coreTextHardLines(hardLines),
                 hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits,
                 overhang: fonts.overhang(
                     hasTallGlyphs: hasTallGlyphs, fixedLineHeight: options.fixedLineHeight,
                     lineMetrics: hardLines.map(\.metrics)))
-        }
-        if nonASCIICount == 0, !fonts.tables.contains(where: \.hasASCIILigatures) {
-            return units.withUnsafeBufferPointer {
-                preparePureASCIIParagraph(
-                    styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
-                    units: $0, fonts: fonts, fixedLineHeight: options.fixedLineHeight)
-            }
         }
 
         let primaryOpps = tokenizeRange(
@@ -674,7 +619,7 @@ public final class PreparedText: Sendable {
         return Paragraph(
             styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
-            content: .segments(segs), isPureASCII: false,
+            content: .segments(segs),
             hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits,
             overhang: fonts.overhang(
                 hasTallGlyphs: hasTallGlyphs, fixedLineHeight: options.fixedLineHeight,
