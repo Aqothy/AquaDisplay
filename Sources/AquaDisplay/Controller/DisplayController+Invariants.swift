@@ -106,55 +106,6 @@ import Foundation
             return violations
         }
 
-        /// What the state-machine fuzzer compares between steps.
-        struct AbstractState: Equatable {
-            let phase: String
-            let hasItems: Bool
-            let viewportPresent: Bool
-            let itemWidthPositive: Bool
-            let endJump: Bool
-            let liveScroll: Bool
-            let liveResizeWidth: Bool
-            let selectionActive: Bool
-            let activityFrames: Int
-            let backfill: String
-            let pendingInboxDrain: Bool
-            let deferredBackfill: Int
-            let urgentGen: Int
-            let backfillGen: Int
-            let needsFrameUpdates: Bool
-        }
-
-        var abstractState: AbstractState {
-            let activityFrames: Int =
-                switch activity {
-                case .idle: 0
-                case .active(let remaining, _): remaining
-                }
-            let backfillName: String =
-                switch backfill {
-                case .idle: "idle"
-                case .running: "running"
-                case .needsRebuild: "needsRebuild"
-                }
-            return AbstractState(
-                phase: isAwaitingInitialAlignment ? "awaitingReveal" : "active",
-                hasItems: !items.isEmpty,
-                viewportPresent: host?.viewport != nil,
-                itemWidthPositive: itemWidth > 0,
-                endJump: endJump != nil,
-                liveScroll: isLiveScrolling,
-                liveResizeWidth: isLiveWidthResizing,
-                selectionActive: selection != nil,
-                activityFrames: activityFrames,
-                backfill: backfillName,
-                pendingInboxDrain: hasPendingInboxDrain,
-                deferredBackfill: deferredBackfillResults.isEmpty ? 0 : 1,
-                urgentGen: urgentGeneration,
-                backfillGen: backfillGeneration,
-                needsFrameUpdates: lastRequestedFrameUpdates)
-        }
-
         func assertInvariants() {
             let violations = checkInvariants()
             assert(

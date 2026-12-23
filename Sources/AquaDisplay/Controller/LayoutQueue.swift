@@ -61,12 +61,7 @@ actor LayoutQueue {
         case cancelAll(urgentGeneration: Int, backfillGeneration: Int)
     }
 
-    private struct MailboxState {
-        var commands: [Command] = []
-        var isDrainScheduled = false
-    }
-
-    private let mailbox = Mutex<MailboxState>(MailboxState())
+    private let mailbox = Mutex<[Command]>([])
     private var urgent: [String: Job] = [:]
     // Sorted by descending priority so popLast() takes the nearest item in O(1).
     private var backfillStack: [Job] = []
@@ -123,16 +118,11 @@ actor LayoutQueue {
         enqueue(.cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration))
     }
 
+    /// Commands run in the order they were sent, whichever of the tasks reaches the actor first: that one
+    /// runs them all.
     private nonisolated func enqueue(_ command: Command) {
-        let shouldSchedule = mailbox.withLock { s -> Bool in
-            s.commands.append(command)
-            guard !s.isDrainScheduled else { return false }
-            s.isDrainScheduled = true
-            return true
-        }
-        if shouldSchedule {
-            Task(priority: .userInitiated) { [weak self] in await self?.drainMailbox() }
-        }
+        mailbox.withLock { $0.append(command) }
+        Task(priority: .userInitiated) { [weak self] in await self?.drainMailbox() }
     }
 
     #if DEBUG
@@ -143,28 +133,16 @@ actor LayoutQueue {
     #endif
 
     private func drainMailbox() {
-        while true {
-            let batch = mailbox.withLock { s -> [Command] in
-                if s.commands.isEmpty {
-                    s.isDrainScheduled = false
-                    return []
-                }
-                let out = s.commands
-                s.commands.removeAll(keepingCapacity: true)
-                return out
-            }
-            guard !batch.isEmpty else { return }
-            for command in batch {
-                switch command {
-                case .submitUrgent(let jobs, let generation):
-                    submit(urgent: jobs, generation: generation)
-                case .setBackfill(let jobs, let generation):
-                    setBackfill(jobs, generation: generation)
-                case .resumeBackfill:
-                    resumeBackfillIfNeeded()
-                case .cancelAll(let urgentGeneration, let backfillGeneration):
-                    cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration)
-                }
+        for command in mailbox.withLock({ exchange(&$0, with: []) }) {
+            switch command {
+            case .submitUrgent(let jobs, let generation):
+                submit(urgent: jobs, generation: generation)
+            case .setBackfill(let jobs, let generation):
+                setBackfill(jobs, generation: generation)
+            case .resumeBackfill:
+                resumeBackfillIfNeeded()
+            case .cancelAll(let urgentGeneration, let backfillGeneration):
+                cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration)
             }
         }
     }

@@ -272,6 +272,7 @@ struct StateMachineFuzzTests {
         case resizeWidth(CGFloat)
         case liveResizeToggle
         case liveScrollToggle
+        case silentTouch(themeBump: Bool, ticks: Int)
         case viewportNilToggle
         case themeBump
         case appearanceColorOnly
@@ -312,7 +313,8 @@ struct StateMachineFuzzTests {
                 case 89..<92: .detachReattach
                 case 92..<94: .storeOrphanedEntry
                 case 94..<96: .dropFar
-                case 96..<98: .mountAndPlace
+                case 96..<97: .silentTouch(themeBump: rng.chance(50), ticks: rng.int(in: 0..<3))
+                case 97..<98: .mountAndPlace
                 default: .tick(rng.int(in: 1..<5))
                 }
             actions.append(action)
@@ -334,31 +336,28 @@ struct StateMachineFuzzTests {
                 scrollBehavior: ScrollBehavior(
                     anchorEdge: pinsToEnd ? .bottom : .top, pinsToEnd: pinsToEnd)))
         controller.attach(host)
-        var trace: [DisplayController.AbstractState] = [controller.abstractState]
-        func recordAndCheckTransition(stepLabel: String) -> String? {
-            let prev = trace[trace.count - 1]
-            let cur = controller.abstractState
-            trace.append(cur)
-            if prev.phase == "active", cur.phase != "active" {
-                return "\(stepLabel): phase regressed from active to \(cur.phase)"
-            }
-            if prev.phase == "awaitingReveal", cur.phase == "active",
-                !(cur.hasItems && cur.viewportPresent && cur.itemWidthPositive)
+        func progress() -> (isShown: Bool, urgent: Int, backfill: Int, state: DisplayController.BackfillState) {
+            (
+                !controller.isAwaitingInitialAlignment, controller.urgentGeneration, controller.backfillGeneration,
+                controller.backfill
+            )
+        }
+        var last = progress()
+        func checkTransition(_ step: String) -> String? {
+            let (old, new) = (last, progress())
+            last = new
+            if old.isShown, !new.isShown { return "\(step): hidden again" }
+            if !old.isShown, new.isShown,
+                controller.items.isEmpty || host.viewport == nil || controller.itemWidth <= 0
             {
-                return "\(stepLabel): revealed without items/viewport/positive width"
+                return "\(step): shown without items, viewport, or width"
             }
-            if cur.urgentGen < prev.urgentGen || cur.backfillGen < prev.backfillGen {
-                return "\(stepLabel): non-monotonic generations (\(prev.urgentGen),\(prev.backfillGen)) -> (\(cur.urgentGen),\(cur.backfillGen))"
+            if new.urgent < old.urgent || new.backfill < old.backfill { return "\(step): \(old) went back to \(new)" }
+            if old.state != .running, new.state == .running, new.backfill == old.backfill {
+                return "\(step): offscreen work started in an old generation"
             }
-            if prev.backfill != "running", cur.backfill == "running", cur.backfillGen <= prev.backfillGen {
-                return "\(stepLabel): backfill entered running without advancing backfillGen"
-            }
-            if cur.phase == "awaitingReveal", cur.backfill != "idle" {
-                return "\(stepLabel): backfill \(cur.backfill) during awaitingReveal"
-            }
-            if !cur.viewportPresent, cur.endJump {
-                return "\(stepLabel): endJump active while viewport is nil"
-            }
+            if !new.isShown, new.state != .idle { return "\(step): offscreen work before the first screen" }
+            if host.viewport == nil, controller.endJump != nil { return "\(step): jump without a viewport" }
             return nil
         }
         let mounter = DisplayItemMounter(container: CALayer())
@@ -492,6 +491,24 @@ struct StateMachineFuzzTests {
                     controller.liveScrollDidEnd()
                 }
 
+            case .silentTouch(let themeBump, let ticks):
+                // UIScrollView tracks a resting finger without telling its delegate, and anything
+                // can run between the lift and the next frame.
+                guard !host.isLiveScrolling else { break }
+                host.isLiveScrolling = true
+                if themeBump {
+                    controller.setTheme(nil, version: controller.appearance.themeVersion + 1)
+                }
+                for _ in 0..<ticks where host.needsFrameUpdates {
+                    controller.frameDidTick()
+                    try? await Task.sleep(for: .milliseconds(1))
+                }
+                if let error = checkTransition("step \(step) (touch held)") {
+                    return error
+                }
+                host.isLiveScrolling = false
+                controller.updating {}
+
             case .viewportNilToggle:
                 if host.viewport != nil {
                     host.viewport = nil
@@ -557,8 +574,8 @@ struct StateMachineFuzzTests {
             }
 
             // Per-step invariant and transition checks.
-            if let transitionErr = recordAndCheckTransition(stepLabel: "step \(step) (\(action))") {
-                return transitionErr
+            if let error = checkTransition("step \(step) (\(action))") {
+                return error
             }
             let violations = controller.checkInvariants(checkFullIndex: true)
             if !violations.isEmpty {
@@ -592,6 +609,7 @@ struct StateMachineFuzzTests {
             host.isLiveScrolling = false
             controller.liveScrollDidEnd()
         }
+        if let error = checkTransition("gestures end") { return error }
         if host.viewport == nil || controller.itemWidth == 0 {
             savedViewport.size.width = 400
             host.viewport = savedViewport
@@ -599,9 +617,22 @@ struct StateMachineFuzzTests {
         }
         controller.setSelection(nil)
 
+        // Last, a finger that only rests while the theme changes. UIKit doesn't report that it lifts, so
+        // the work it held back has to resume by itself.
+        host.isLiveScrolling = true
+        controller.setTheme(nil, version: controller.appearance.themeVersion + 1)
+        for _ in 0..<3 where host.needsFrameUpdates {
+            controller.frameDidTick()
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        host.isLiveScrolling = false
+        controller.updating {}
+
+        // On a busy machine time passes without any frames, so both must run out.
         let deadline = ContinuousClock.now + .seconds(2)
-        var quietFrames = 0
-        while ContinuousClock.now < deadline {
+        var (frames, quietFrames) = (0, 0)
+        while frames < 500 || ContinuousClock.now < deadline {
+            frames += 1
             if host.needsFrameUpdates { controller.frameDidTick() }
             let inboxEmpty = controller.layoutInbox.state.withLock { $0.items.isEmpty && !$0.isDrainScheduled }
             let quiet =
@@ -618,8 +649,8 @@ struct StateMachineFuzzTests {
             try? await Task.sleep(for: .milliseconds(2))
         }
 
-        if let transitionErr = recordAndCheckTransition(stepLabel: "final convergence") {
-            return transitionErr
+        if let error = checkTransition("final convergence") {
+            return error
         }
         let finalViolations = controller.checkInvariants(checkFullIndex: true)
         if !finalViolations.isEmpty {

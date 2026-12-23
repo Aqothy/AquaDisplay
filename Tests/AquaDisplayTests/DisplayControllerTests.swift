@@ -680,7 +680,7 @@ struct DisplayControllerTests {
 
         host.isLiveScrolling = false
         for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
-        #expect(!controller.shouldPauseBackfill)
+        #expect(!controller.shouldPauseBackfill && !controller.queue.isBackfillPaused)
         #expect(!host.needsFrameUpdates)
 
         // Live resize stays held even if liveResizeDidEnd() is never called (e.g. missed KVO),
@@ -696,6 +696,40 @@ struct DisplayControllerTests {
         for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
         #expect(!controller.isResizing)
         #expect(!controller.shouldPauseBackfill)
+    }
+
+    /// A touch that rests and lifts never reports its end, also when there is no offscreen work to resume.
+    @Test func framesStopAfterAnUnreportedGesture() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
+        host.deliversFrameTicks = true
+        controller.setItems([TestTextItem(id: "a", text: "words")])
+        controller.attach(host)
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        for _ in 0...DisplayController.quietFramesToResume { controller.frameDidTick() }
+        host.isLiveScrolling = true
+        controller.updateFrameUpdates()
+        controller.frameDidTick()
+        #expect(host.needsFrameUpdates)
+        host.isLiveScrolling = false
+        for _ in 0...DisplayController.quietFramesToResume { controller.frameDidTick() }
+        #expect(!host.needsFrameUpdates)
+    }
+
+    /// A resting finger lifts without a callback. Whatever runs before the next frame sees, the work
+    /// it held back has to resume.
+    @Test func workHeldByASilentTouchResumesAfterAnyUpdate() async throws {
+        let (controller, host) = try await frameTickingController(rows: 60)
+        try await runFrames(controller, host) { controller.backfill == .idle && !host.needsFrameUpdates }
+        host.isLiveScrolling = true
+        controller.setTheme(nil, version: 7)
+        try await runFrames(controller, host) { controller.preparedEntry(forItemAt: 0)?.key == controller.currentKey(forItemAt: 0) }
+        #expect(controller.queue.isBackfillPaused && host.needsFrameUpdates)
+
+        host.isLiveScrolling = false
+        controller.updating {}
+        try await runFrames(controller, host) { controller.backfill == .idle && !host.needsFrameUpdates }
+        #expect(controller.backfill == .idle && !controller.queue.isBackfillPaused && !host.needsFrameUpdates)
     }
 
     private func frameTickingController(rows: Int, ticks: Bool = true) async throws -> (

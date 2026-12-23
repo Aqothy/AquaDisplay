@@ -354,7 +354,7 @@ public final class DisplayController {
     var desiredFrameUpdates: Bool {
         let needsActivityTicks =
             activity != .idle || hasPendingInboxDrain
-            || (!isAwaitingInitialAlignment && (isLiveWidthResizing || isLiveScrolling))
+            || (!isAwaitingInitialAlignment && (isLiveWidthResizing || isLiveScrolling || isBackfillHeldForNothing))
         return endJump != nil || externalNeedsFrameUpdates || needsActivityTicks
     }
 
@@ -362,6 +362,10 @@ public final class DisplayController {
         let needed = desiredFrameUpdates
         lastRequestedFrameUpdates = needed
         host?.setNeedsFrameUpdates(needed)
+    }
+
+    func updateFrameUpdatesIfNeeded() {
+        if desiredFrameUpdates != lastRequestedFrameUpdates { updateFrameUpdates() }
     }
 
     /// Advances active animated end-jumps, invokes ``onFrameTick``, drains any remaining batched
@@ -455,7 +459,6 @@ public final class DisplayController {
         backfillGeneration &+= 1
         let (uGen, bGen) = (urgentGeneration, backfillGeneration)
         queue.enqueueCancelAll(urgentGeneration: uGen, backfillGeneration: bGen)
-        lastRequestedFrameUpdates = false
         host.setNeedsFrameUpdates(false)
         if self.host === host { self.host = nil }
     }

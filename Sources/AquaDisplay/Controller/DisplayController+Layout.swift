@@ -302,12 +302,10 @@ extension DisplayController {
             if backfill == .needsRebuild, !shouldPauseBackfill { scheduleBackfill() }
             return
         }
-        let wasIdle = activity == .idle
         activity = .active(
             quietFramesRemaining: Self.quietFramesToResume,
             widthChanged: widthChanged || activity.widthChanged)
         setBackfillPaused(true)
-        if wasIdle { updateFrameUpdates() }
     }
 
     func advanceActivityQuiescence() {
@@ -315,17 +313,15 @@ extension DisplayController {
         guard !isLiveWidthResizing, !isLiveScrolling else { return }
         switch activity {
         case .idle:
-            updateFrameUpdates()
             // Resumes work held by a gesture whose end the host didn't report.
-            if queue.isBackfillPaused || !deferredBackfillResults.isEmpty, !shouldPauseBackfill {
-                syncBackfillPause()
-            }
+            if isBackfillHeldForNothing { syncBackfillPause() }
+            updateFrameUpdates()
         case .active(let remaining, let widthChanged) where remaining > 1:
             activity = .active(quietFramesRemaining: remaining - 1, widthChanged: widthChanged)
         case .active(_, let widthChanged):
             activity = .idle
-            updateFrameUpdates()
             syncBackfillPause()
+            updateFrameUpdates()
             if widthChanged { requestPlacement() }
         }
     }
@@ -340,8 +336,8 @@ extension DisplayController {
             isLiveScrolling
             ? .active(quietFramesRemaining: Self.quietFramesToResume, widthChanged: false)
             : .idle
-        updateFrameUpdates()
         syncBackfillPause()
+        updateFrameUpdates()
         if wasWidthResizing { requestPlacement() }
     }
 
@@ -350,8 +346,8 @@ extension DisplayController {
     public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
         if !isLiveWidthResizing, !activity.widthChanged { activity = .idle }
-        updateFrameUpdates()
         syncBackfillPause()
+        updateFrameUpdates()
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
@@ -366,12 +362,16 @@ extension DisplayController {
 
     /// A gesture can end without telling the controller: a touch that never drags sets
     /// `UIScrollView.isTracking` but never reaches `scrollViewDidEndDragging`
-    /// (https://developer.apple.com/documentation/uikit/uiscrollview/istracking). So while a
-    /// gesture holds the pause, frames keep coming until ``advanceActivityQuiescence()`` sees it
-    /// end.
+    /// (https://developer.apple.com/documentation/uikit/uiscrollview/istracking). So frames keep
+    /// coming while a gesture holds the pause, and after it until ``advanceActivityQuiescence()``
+    /// lifts the pause.
+    var isBackfillHeldForNothing: Bool {
+        configuration.laysOutItems && queue.isBackfillPaused && !shouldPauseBackfill
+    }
+
     func setBackfillPaused(_ paused: Bool) {
         queue.setBackfillPaused(paused)
-        if paused, isLiveWidthResizing || isLiveScrolling { updateFrameUpdates() }
+        updateFrameUpdatesIfNeeded()
     }
 
     func syncBackfillPause() {
@@ -505,7 +505,6 @@ extension DisplayController {
     private func takeResults() -> (
         results: [LayoutInbox.Item], hasMore: Bool, finishedBackfillGeneration: Int?
     ) {
-        let hadPendingDrain = hasPendingInboxDrain
         hasPendingInboxDrain = false
         let maxExpandedItems = isAwaitingInitialAlignment ? Int.max : Self.maxExpandedItemsPerFrame
         let deferBackfill = shouldPauseBackfill
@@ -544,7 +543,7 @@ extension DisplayController {
         deferredBackfillResults.append(contentsOf: newlyDeferred)
         // For a gesture the host didn't report, pausing stops jobs whose results would wait too,
         // and keeps frames coming to resume when it ends.
-        if !newlyDeferred.isEmpty, isLiveWidthResizing || isLiveScrolling { setBackfillPaused(true) }
+        if deferBackfill { setBackfillPaused(true) }
         if hasMore {
             if !isAwaitingInitialAlignment, host?.deliversFrameTicks == true {
                 hasPendingInboxDrain = true
@@ -552,7 +551,7 @@ extension DisplayController {
                 Task { @MainActor [weak self] in self?.drainInbox() }
             }
         }
-        if hasPendingInboxDrain != hadPendingDrain { updateFrameUpdates() }
+        updateFrameUpdatesIfNeeded()
         return (results, hasMore, finishedGen)
     }
 
