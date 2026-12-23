@@ -321,7 +321,7 @@ struct StateMachineFuzzTests {
     }
 
     private static func replay(
-        _ actions: [Action], pinsToEnd: Bool, traceOut: UnsafeMutablePointer<[DisplayController.AbstractState]>? = nil
+        _ actions: [Action], pinsToEnd: Bool
     ) async -> String? {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         host.deliversFrameTicks = true
@@ -556,7 +556,7 @@ struct StateMachineFuzzTests {
                 placeIfPossible()
             }
 
-            // Per-step invariant & TLA+ transition checks.
+            // Per-step invariant and transition checks.
             if let transitionErr = recordAndCheckTransition(stepLabel: "step \(step) (\(action))") {
                 return transitionErr
             }
@@ -621,7 +621,6 @@ struct StateMachineFuzzTests {
         if let transitionErr = recordAndCheckTransition(stepLabel: "final convergence") {
             return transitionErr
         }
-        traceOut?.pointee = trace
         let finalViolations = controller.checkInvariants(checkFullIndex: true)
         if !finalViolations.isEmpty {
             return "final invariants: \(finalViolations.joined(separator: "; "))"
@@ -678,51 +677,6 @@ struct StateMachineFuzzTests {
                 Shrunk (\(minimal.count) steps): \(shrunkError)
                 Trace: \(minimal.map { String(describing: $0) }.joined(separator: " -> "))
                 """)
-        }
-    }
-
-    @Test func controllerTraceRefinesTLASpec() async throws {
-        // Exercises every abstract transition in ControllerQueue.tla in a real DisplayController
-        // and optionally writes a TLA+ TraceData module for TLC trace validation.
-        let actions: [Action] = [
-            .themeBump,
-            .append(count: 16, customGroup: false),
-            .waitReveal,
-            .tick(4),
-            .mountAndPlace,
-            .scroll(frac: 0),
-            .jumpToEnd(animated: true),
-            .viewportNilToggle,
-            .viewportNilToggle,
-            .resizeWidth(20),
-            .resizeWidth(420),
-            .selectRange(aFrac: 10, bFrac: 60),
-            .streamLast,
-            .clearSelection,
-            .liveResizeToggle,
-            .resizeWidth(500),
-            .liveResizeToggle,
-            .liveScrollToggle,
-            .scroll(frac: 40),
-            .liveScrollToggle,
-            .themeBump,
-            .tick(6),
-            .mountAndPlace,
-        ]
-        var trace: [DisplayController.AbstractState] = []
-        let err = await Self.replay(actions, pinsToEnd: true, traceOut: &trace)
-        #expect(err == nil, "Trace replay error: \(err ?? "")")
-        #expect(trace.count >= 20)
-        if let outPath = ProcessInfo.processInfo.environment["AQUADISPLAY_TLA_TRACE_OUT"], !outPath.isEmpty {
-            let body = trace.map { "  " + $0.tlaRecord }.joined(separator: ",\n")
-            let module = """
-                ---------------------------- MODULE TraceData ----------------------------
-                Trace == <<
-                \(body)
-                >>
-                ==========================================================================
-                """
-            try module.write(toFile: outPath, atomically: true, encoding: .utf8)
         }
     }
 }

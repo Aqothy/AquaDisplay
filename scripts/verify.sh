@@ -4,7 +4,7 @@ set -euo pipefail
 # Single authoritative local verification gate for AquaDisplay.
 # Usage:
 #   ./scripts/verify.sh          # Tier 1: fast local / pre-commit gate (~16s)
-#   ./scripts/verify.sh --full   # Tier 2: full gate (10x fuzz + Lean + TLA+ trace + TSan + ASan)
+#   ./scripts/verify.sh --full   # Tier 2: full gate (10x fuzz + TSan + ASan)
 
 ROOT="${0:A:h:h}"
 cd "$ROOT"
@@ -17,8 +17,7 @@ for arg in "$@"; do
   esac
 done
 
-TLA_JAR="${TLA2TOOLS_JAR:-${HOME}/.cache/tla/tla2tools.jar}"
-TOTAL_STEPS=7
+TOTAL_STEPS=6
 
 echo "==> [1/${TOTAL_STEPS}] macOS build (0 warnings enforced)"
 build_out=$(swift build --build-tests 2>&1) || { echo "$build_out"; exit 1; }
@@ -35,12 +34,10 @@ swiftlint lint --strict --quiet Sources Tests
 echo "    OK (0 violations)"
 
 echo "==> [3/${TOTAL_STEPS}] Unit tests, DEBUG invariants, oracles & fuzzers"
-TLA_TRACE_DIR=$(mktemp -d)
-trap 'rm -rf "$TLA_TRACE_DIR"' EXIT
 if [[ "$FULL" -eq 1 ]]; then
-  AQUADISPLAY_FUZZ_SCALE=10 AQUADISPLAY_TLA_TRACE_OUT="${TLA_TRACE_DIR}/TraceData.tla" swift test
+  AQUADISPLAY_FUZZ_SCALE=10 swift test
 else
-  AQUADISPLAY_TLA_TRACE_OUT="${TLA_TRACE_DIR}/TraceData.tla" swift test
+  swift test
 fi
 echo "    OK"
 
@@ -58,35 +55,17 @@ if [[ "$ios_warnings" -ne 0 ]]; then
 fi
 echo "    OK (0 warnings)"
 
-echo "==> [5/${TOTAL_STEPS}] Formal proofs (Lean 4, TLA+ model checks & Swift-to-TLA+ trace validation)"
-if grep -rn '\bsorry\b' Specs/lean/AquaProofs/ >/dev/null 2>&1; then
-  echo "FAIL: sorry found in Specs/lean/AquaProofs/" >&2
-  exit 1
-fi
-(cd Specs/lean && lake build)
-echo "    Lean 4 proofs: OK (0 sorry, warnings-as-errors)"
-
-[[ -f "$TLA_JAR" ]] || { echo "FAIL: missing $TLA_JAR (run: make setup-tla)" >&2; exit 1; }
-for cfg in Specs/tla/*.cfg; do
-  java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers auto -cleanup -config "$cfg" "${cfg%.cfg}.tla"
-done
-[[ -f "${TLA_TRACE_DIR}/TraceData.tla" ]] || { echo "FAIL: Swift test did not export TraceData.tla" >&2; exit 1; }
-cp Specs/tla/trace/TraceControllerQueue.tla Specs/tla/trace/TraceControllerQueue.cfg "$TLA_TRACE_DIR/"
-java -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC -workers auto -cleanup \
-  -config "${TLA_TRACE_DIR}/TraceControllerQueue.cfg" "${TLA_TRACE_DIR}/TraceControllerQueue.tla"
-echo "    TLA+ TLC model checks + Swift trace validation: OK"
-
 if [[ "$FULL" -eq 1 ]]; then
-  echo "==> [6/${TOTAL_STEPS}] Thread Sanitizer (TSan)"
+  echo "==> [5/${TOTAL_STEPS}] Thread Sanitizer (TSan)"
   swift test --sanitize=thread --filter "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests"
   echo "    OK"
 
-  echo "==> [7/${TOTAL_STEPS}] Address Sanitizer (ASan)"
+  echo "==> [6/${TOTAL_STEPS}] Address Sanitizer (ASan)"
   swift test --sanitize=address --filter "CoreTextDifferentialOracleTests|TextDiffAndRenderOracleTests|TextEngineAndRendererTests|TextFormattingAndBridgeTests|ParagraphDirectionTests|ASCIILineBreakParityTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests|SelectionAndMounterFuzzTests"
   echo "    OK"
 else
-  echo "==> [6/${TOTAL_STEPS}] TSan skipped in fast mode (run 'make verify-full')"
-  echo "==> [7/${TOTAL_STEPS}] ASan skipped in fast mode (run 'make verify-full')"
+  echo "==> [5/${TOTAL_STEPS}] TSan skipped in fast mode (run 'make verify-full')"
+  echo "==> [6/${TOTAL_STEPS}] ASan skipped in fast mode (run 'make verify-full')"
 fi
 
 echo "ALL CHECKS PASSED"

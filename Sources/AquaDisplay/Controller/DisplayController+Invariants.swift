@@ -106,8 +106,7 @@ import Foundation
             return violations
         }
 
-        /// Projection of `DisplayController` onto the abstract state variables of
-        /// `Specs/tla/ControllerQueue.tla` for trace validation and state-machine fuzzing.
+        /// What the state-machine fuzzer compares between steps.
         struct AbstractState: Equatable {
             let phase: String
             let hasItems: Bool
@@ -124,20 +123,6 @@ import Foundation
             let urgentGen: Int
             let backfillGen: Int
             let needsFrameUpdates: Bool
-
-            var tlaRecord: String {
-                func b(_ value: Bool) -> String { value ? "TRUE" : "FALSE" }
-                return """
-                [phase |-> "\(phase)", hasItems |-> \(b(hasItems)), \
-                viewportPresent |-> \(b(viewportPresent)), itemWidthPositive |-> \(b(itemWidthPositive)), \
-                endJump |-> \(b(endJump)), liveScroll |-> \(b(liveScroll)), \
-                liveResizeWidth |-> \(b(liveResizeWidth)), selectionActive |-> \(b(selectionActive)), \
-                activityFrames |-> \(activityFrames), backfill |-> "\(backfill)", \
-                pendingInboxDrain |-> \(b(pendingInboxDrain)), deferredBackfill |-> \(deferredBackfill), \
-                urgentGen |-> \(urgentGen), backfillGen |-> \(backfillGen), \
-                needsFrameUpdates |-> \(b(needsFrameUpdates))]
-                """
-            }
         }
 
         var abstractState: AbstractState {

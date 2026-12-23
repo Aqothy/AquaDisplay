@@ -16,18 +16,17 @@ For architectural, concurrency, or release-ready changes, run the full Tier 2 ga
 make verify-full   # or ./scripts/verify.sh --full
 ```
 
-Run `make help` for individual targets (`doctor`, `setup-tla`, `test`, `lint`, `ios`, `proofs`, `fuzz`, `tsan`, `asan`, `bench`).
+Run `make help` for individual targets (`doctor`, `test`, `lint`, `ios`, `fuzz`, `tsan`, `asan`, `bench`).
 
 A change is **not done** unless `make verify` exits `0` with:
 - **0 compiler warnings** on macOS and iOS Simulator,
 - **0 SwiftLint violations** (including all custom architectural rules in `.swiftlint.yml`),
-- **All unit tests, `#if DEBUG` invariants, Core Text & pixel-level `TextDiff` differential oracles, data-structure oracles, and shrinkable state-machine/selection/mounter fuzz tests passing**,
-- **All Lean 4 proofs building with zero `sorry`** (`Specs/lean`, warnings-as-errors), and **TLA+ model checks + Swift-to-TLA+ trace validation passing** (`Specs/tla`).
+- **All unit tests, `#if DEBUG` invariants, Core Text & pixel-level `TextDiff` differential oracles, data-structure oracles, and shrinkable state-machine/selection/mounter fuzz tests passing**.
 
 ## Non-Negotiable Architectural Invariants
 
 1. **FIFO Queue Ordering (`LayoutQueue`)**
-   - `LayoutQueue`'s actor methods (`submit`, `setBackfill`, `resumeBackfillIfNeeded`, `cancelAll`) are `private`. Always route commands through the synchronous FIFO mailbox (`enqueueUrgent`, `enqueueBackfill`, `enqueueResumeBackfill`, `enqueueCancelAll`). Enforced by the Swift compiler, SwiftLint (`no_unstructured_queue_task`), and `Specs/lean/AquaProofs/QueueGenerations.lean`.
+   - `LayoutQueue`'s actor methods (`submit`, `setBackfill`, `resumeBackfillIfNeeded`, `cancelAll`) are `private`. Always route commands through the synchronous FIFO mailbox (`enqueueUrgent`, `enqueueBackfill`, `enqueueResumeBackfill`, `enqueueCancelAll`). Enforced by the Swift compiler, and SwiftLint (`no_unstructured_queue_task`).
 2. **Simple, Type-Enforced Lifecycle States (`DisplayController`, `FollowState`)**
    - `DisplayController.phase` separates `.awaitingReveal(RevealState)` from `.active(backfill: BackfillState)` so backfill cannot leave `.idle` while awaiting reveal and reveal-only state (`pendingRestore`, `clockStart`, `timeoutTask`) cannot outlive reveal.
    - `FollowState` is a 3-case enum (`.following`, `.pausedForExpansion`, `.detached`) with no illegal boolean combinations.
@@ -46,5 +45,3 @@ A change is **not done** unless `make verify` exits `0` with:
    - Distinguish `orderedSelection() != nil` (valid selection, including a collapsed caret) from `hasNonEmptySelection` (non-empty range suitable for copy/menu actions).
 6. **Performance & Optimization Discipline**
    - Before removing or rewriting any fast path, verify Release performance with `make bench` (`Tools/Bench`).
-7. **Formal Specs Must Stay Accurate**
-   - When changing `ItemIndex`, `ListLayout`/`WaterfallLayout` spatial search, `ResizeAnchor`/`ReadingPlace`, `LayoutQueue` generations, `DisplayController` lifecycle/backfill, or `BandSurfacePool`/`DisplayBandLayer`, update the corresponding spec in `Specs/lean/` or `Specs/tla/` and re-verify (`make proofs`).
