@@ -379,6 +379,82 @@ struct WideCodeTestItem: SelectableDisplayItem, Equatable {
     }
 }
 
+/// A card with a title and a button, around a grid of cells that scrolls sideways when it is too wide.
+struct GridTestItem: SelectableDisplayItem, Equatable {
+    let id: String
+    let title: String
+    let rows: [[String]]
+
+    private var text: String { rows.map { $0.joined() }.joined() }
+    func selectableUTF16Length(context: DisplayContext) -> Int? { text.utf16.count }
+    func selectableText(context: DisplayContext) -> String? { text }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: CGFloat(30 + rows.count * 24))
+    }
+
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        func layout(_ text: String) -> TextLayout {
+            TextLayoutEngine.layout(StyledText(text, font: TestFonts.body), width: 130)
+        }
+        var (segments, top, start) = ([TextSegment](), CGFloat(0), 0)
+        for row in rows {
+            let cells = row.map(layout)
+            for (column, cell) in cells.enumerated() {
+                segments.append(TextSegment(layout: cell, origin: CGPoint(x: 10 + CGFloat(column) * 150, y: top + 4), start: start))
+                start += cell.length
+            }
+            top += (cells.map(\.size.height).max() ?? 0) + 8
+        }
+        let grid = Grid(textSegments: segments, size: CGSize(width: CGFloat(rows[0].count) * 150, height: ceil(top)))
+        return Prepared(title: layout(title), grid: grid, size: CGSize(width: constraint.width, height: 30 + grid.size.height))
+    }
+
+    nonisolated struct Prepared: SelectablePreparedItem, ScrollableRegionPreparedItem, OverlayPreparedItem {
+        let title: TextLayout
+        let grid: Grid
+        let size: CGSize
+
+        private var gridFrame: CGRect { CGRect(x: 0, y: 30, width: size.width, height: grid.size.height) }
+        var textSegments: [TextSegment] {
+            grid.textSegments.map {
+                TextSegment(layout: $0.layout, origin: CGPoint(x: $0.origin.x, y: $0.origin.y + 30), start: $0.start)
+            }
+        }
+        var backgroundShape: DisplayBackgroundShape? {
+            DisplayBackgroundShape(frame: CGRect(origin: .zero, size: size), fill: .secondary, cornerRadius: 4)
+        }
+        var scrollableRegion: DisplayScrollableRegion? {
+            grid.size.width > size.width
+                ? DisplayScrollableRegion(content: grid, frame: gridFrame, contentWidth: grid.size.width) : nil
+        }
+        func overlaySlots() -> [DisplayOverlaySlot] {
+            let frame = CGRect(x: size.width - 60, y: 4, width: 52, height: 22)
+            return [DisplayOverlaySlot(id: "copy", reuseIdentifier: "button", frame: frame, payload: title.string)]
+        }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            TextRenderer.draw(title, at: CGPoint(x: 10, y: 4), clip: clip, colors: displayContext.colors, in: context)
+            guard scrollableRegion == nil else { return }
+            context.saveGState()
+            context.translateBy(x: 0, y: 30)
+            grid.draw(in: context, clip: clip.offsetBy(dx: 0, dy: -30), displayContext: displayContext)
+            context.restoreGState()
+        }
+    }
+
+    nonisolated struct Grid: SelectablePreparedItem {
+        let textSegments: [TextSegment]
+        let size: CGSize
+
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            for cell in textSegments {
+                TextRenderer.draw(cell.layout, at: cell.origin, clip: clip, colors: displayContext.colors, in: context)
+            }
+        }
+    }
+}
+
 struct OverlayTestItem: DisplayItem, Equatable {
     let id: String
     let label: String

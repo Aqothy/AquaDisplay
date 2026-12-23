@@ -18,7 +18,7 @@ import Testing
 @MainActor
 struct HostHistoryTests {
     enum Kind: String, CaseIterable, CustomDebugStringConvertible, Sendable {
-        case text, long, huge, card, code, overlay, placeholder, mixed, themed
+        case text, long, huge, card, code, grid, overlay, placeholder, mixed, themed
         var debugDescription: String { "." + rawValue }
     }
 
@@ -101,6 +101,10 @@ struct HostHistoryTests {
             case .code:
                 let line = "let value\(revision) = compute(\(id)); " + String(repeating: "x", count: 40 + id % 90)
                 return WideCodeTestItem(id: name, code: Array(repeating: line, count: 1 + (id + revision) % 6).joined(separator: "\n"))
+            case .grid:
+                return GridTestItem(
+                    id: name, title: "\(name) v\(revision)",
+                    rows: (0..<(2 + (id + revision) % 9)).map { row in (0..<(2 + id % 4)).map { text(1 + (row + $0 + revision) % 5) } })
             case .overlay:
                 return OverlayTestItem(id: name, label: "\(name) v\(revision)", height: CGFloat(36 + (id + revision) % 3 * 20))
             case .placeholder:
@@ -125,9 +129,19 @@ struct HostHistoryTests {
         var steps: [Step] = [
             .splice(at: 0, remove: 0, add: [.themed] + kinds(12..<30) + [.themed], reusesIDs: false), .check, .theme, .check,
         ]
-        for _ in 0..<count {
+        // Any two events can meet in an order nobody thought of. So a third of the steps go through every pair
+        // of the kinds below, by where each starts, which takes 37 histories in a row.
+        let kindStarts = [0, 14, 30, 34, 48, 56, 59, 61, 62, 66, 72, 75, 79, 82, 86, 93, 95]
+        for place in 0..<count {
+            let pair = Int(seed) * (count / 5) + place / 5
+            let roll =
+                switch place % 5 {
+                case 0: kindStarts[pair / kindStarts.count % kindStarts.count]
+                case 1: kindStarts[pair % kindStarts.count]
+                default: rng.int(in: 0..<100)
+                }
             let step: Step =
-                switch rng.int(in: 0..<100) {
+                switch roll {
                 case 0..<14: .splice(at: rng.int(in: 0..<101), remove: rng.int(in: 0..<4), add: kinds(0..<4), reusesIDs: rng.chance(30))
                 case 14..<30: .stream(at: rng.chance(60) ? 100 : rng.int(in: 0..<101), chunks: rng.int(in: 1..<4))
                 case 30..<34: .replaceAll(keepEvery: rng.int(in: 1..<4), add: kinds(0..<6))
