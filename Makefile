@@ -1,39 +1,34 @@
-.PHONY: help doctor verify verify-full build test lint ios fuzz tsan asan bench
+.PHONY: help verify hooks test ios device mac lint tsan asan bench
 
-help: ## Show available targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+help: ## Show these targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-doctor: ## Check required verification tools
-	@command -v swift >/dev/null && echo "  [OK] swift" || echo "  [MISSING] swift"
-	@command -v xcodebuild >/dev/null && echo "  [OK] xcodebuild" || echo "  [MISSING] xcodebuild"
-	@command -v swiftlint >/dev/null && echo "  [OK] swiftlint" || echo "  [MISSING] swiftlint (brew install swiftlint)"
+verify: ## Every check that needs only this Mac
+	@nice ./scripts/verify.sh
 
-verify: ## Fast local gate: build, lint, tests, iOS build
-	@./scripts/verify.sh
+hooks: ## Run `make verify` before every git push
+	@git config core.hooksPath scripts/hooks
 
-verify-full: ## Full gate: 10x fuzz/oracles, iOS, TSan & ASan
-	@./scripts/verify.sh --full
+device: ## Run the tests, real touches, and VoiceOver on the connected iPhone
+	@./Tools/Device/run.sh $(ARGS)
 
-build: ## Build macOS package + tests
-	@swift build --build-tests
+mac: ## Use a list in a real window, then walk VoiceOver through one, which speaks and takes the screen
+	@swift build --package-path Tools/Mac && Tools/Mac/.build/debug/aqua-mac storm && Tools/Mac/.build/debug/aqua-mac voiceover
 
-test: ## Run full Swift test suite
-	@swift test
+test: ## macOS tests, whose random ones run SCALE times longer (default 4)
+	@./scripts/verify.sh mac_tests
 
-lint: ## Run SwiftLint strict
-	@swiftlint lint --strict --quiet Sources Tests
+ios: ## iOS tests and real touches on a simulator
+	@./scripts/verify.sh ios_tests
 
-ios: ## Build iOS Simulator target (0 warnings enforced)
-	@xcodebuild -scheme AquaDisplay-Package -destination 'generic/platform=iOS Simulator' -derivedDataPath "$${TMPDIR:-/tmp}/aqua-dd-ios" OTHER_SWIFT_FLAGS='$$(inherited) -warnings-as-errors' build -quiet
+lint: ## SwiftLint, and checks that nothing is silenced
+	@./scripts/verify.sh lint
 
-fuzz: ## Run extended fuzz & oracle suites (override SCALE=25)
-	@AQUADISPLAY_FUZZ_SCALE=$${SCALE:-10} swift test --filter "CoreTextDifferentialOracleTests|TextDiffAndRenderOracleTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests|EngineFuzzTests"
+tsan: ## Concurrency, host, and state machine tests under Thread Sanitizer
+	@nice ./scripts/verify.sh tsan
 
-tsan: ## Run Thread Sanitizer on concurrency & state-machine suites
-	@swift test --sanitize=thread --filter "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests"
+asan: ## Text, render, and data structure tests under Address Sanitizer
+	@nice ./scripts/verify.sh asan
 
-asan: ## Run Address Sanitizer on AquaText, render, selection & data-structure suites
-	@swift test --sanitize=address --filter "CoreTextDifferentialOracleTests|TextDiffAndRenderOracleTests|TextEngineAndRendererTests|TextFormattingAndBridgeTests|ParagraphDirectionTests|ASCIILineBreakParityTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests|SelectionAndMounterFuzzTests"
-
-bench: ## Build and run Release microbenchmarks (Tools/Bench)
+bench: ## Release benchmarks
 	@swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing && Tools/Bench/.build/release/aqua-bench

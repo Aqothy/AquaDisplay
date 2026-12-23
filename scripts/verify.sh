@@ -1,71 +1,95 @@
 #!/usr/bin/env zsh
 set -euo pipefail
 
-# Single authoritative local verification gate for AquaDisplay.
-# Usage:
-#   ./scripts/verify.sh          # Tier 1: fast local / pre-commit gate (~16s)
-#   ./scripts/verify.sh --full   # Tier 2: full gate (10x fuzz + TSan + ASan)
+# Every check, or only those named, which are the functions below:
+#   scripts/verify.sh
+#   scripts/verify.sh lint tsan
+#
+# Few run at once, and at low priority, so the machine stays usable.
 
-ROOT="${0:A:h:h}"
-cd "$ROOT"
+cd "${0:A:h:h}"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+unset AQUADISPLAY_FUZZ_SEED  # replays only the seeds it lists
 
-FULL=0
-for arg in "$@"; do
-  case "$arg" in
-    --full) FULL=1 ;;
-    *) echo "Unknown option: $arg" >&2; exit 2 ;;
-  esac
-done
+# Optimized tests take a quarter of the time and run the code that ships; assertions stay on.
+SWIFT=(-Xswiftc -O -Xswiftc -assert-config -Xswiftc Debug)
 
-TOTAL_STEPS=6
+fail() { echo "FAIL: $1" >&2; exit 1; }
 
-echo "==> [1/${TOTAL_STEPS}] macOS build (0 warnings enforced)"
-build_out=$(swift build --build-tests 2>&1) || { echo "$build_out"; exit 1; }
-warnings=$(echo "$build_out" | grep -c "warning:" || true)
-if [[ "$warnings" -ne 0 ]]; then
-  echo "$build_out" | grep "warning:" | sort -u
-  echo "FAIL: $warnings compiler warning(s) on macOS build" >&2
-  exit 1
-fi
-echo "    OK (0 warnings)"
+# A test process can stop early and still exit 0 (Swift's async main does when a nested AppKit event
+# loop stops the run loop), and a filter can match nothing. So every run that starts must report
+# that at least one test passed.
+require_finished_tests() {
+  local started=$(grep -c "Test run started" "$1") passed=$(grep -cE "Test run with [1-9][0-9]* tests? .*passed" "$1")
+  (( started > 0 && started == passed )) || fail "$started test run(s) started but $passed finished with passing tests"
+  ! grep -E "(Test|Suite) .* skipped" "$1" || fail "tests were skipped"
+}
 
-echo "==> [2/${TOTAL_STEPS}] SwiftLint (including architectural guardrail rules)"
-swiftlint lint --strict --quiet Sources Tests
-echo "    OK (0 violations)"
+# Each kind of build has its own directory, so all of them stay incremental.
+swift_test() {
+  local log=$(mktemp "$WORK/test.XXXXXX")
+  swift test --scratch-path ".build/$1" $SWIFT "${@:2}" 2>&1 | tee "$log"
+  require_finished_tests "$log"
+}
 
-echo "==> [3/${TOTAL_STEPS}] Unit tests, DEBUG invariants, oracles & fuzzers"
-if [[ "$FULL" -eq 1 ]]; then
-  AQUADISPLAY_FUZZ_SCALE=10 swift test
-else
-  swift test
-fi
-echo "    OK"
+# The grep covers what a SwiftLint comment could silence, and tests that never run.
+lint() {
+  swiftlint lint --strict --quiet Sources Tests
+  ! grep -rnE 'swiftlint:disable|\.disabled\(|\.enabled\(|withKnownIssue|arguments: \[\]|#if (false|NEVER)' Sources Tests ||
+    fail "a check is silenced"
+}
 
-echo "==> [4/${TOTAL_STEPS}] iOS Simulator build (0 warnings enforced)"
-ios_out=$(xcodebuild -scheme AquaDisplay-Package \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath "${TMPDIR:-/tmp}/aqua-dd-ios" \
-  OTHER_SWIFT_FLAGS='$(inherited) -warnings-as-errors' \
-  build 2>&1) || { echo "$ios_out" | grep -E "error:|warning:" | head -40; exit 1; }
-ios_warnings=$(echo "$ios_out" | grep -cE "^/.+warning:" || true)
-if [[ "$ios_warnings" -ne 0 ]]; then
-  echo "$ios_out" | grep -E "^/.+warning:" | sort -u
-  echo "FAIL: $ios_warnings compiler warning(s) on iOS Simulator build" >&2
-  exit 1
-fi
-echo "    OK (0 warnings)"
+# The random tests run longer here than under the sanitizers.
+mac_tests() { AQUADISPLAY_FUZZ_SCALE="${SCALE:-4}" swift_test gate -Xswiftc -warnings-as-errors; }
 
-if [[ "$FULL" -eq 1 ]]; then
-  echo "==> [5/${TOTAL_STEPS}] Thread Sanitizer (TSan)"
-  swift test --sanitize=thread --filter "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests"
-  echo "    OK"
+# The same tests in an app on a simulator, then real touches, without those that need a real device:
+# how smoothly it scrolls, and Siri. The simulator stays up, as booting takes longer than the tests.
+ios_tests() {
+  local simulator=$({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
+    awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
+  xcrun simctl bootstatus "$simulator" -b
+  local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies) log="$WORK/ios.log"
+  DEVICE=$simulator TEAM=none Tools/Device/run.sh AquaTextTests AquaDisplayTests TouchTests/TouchTests/test$^touches | tee "$log"
+  (( $(grep -c "Test run with [1-9].*passed" "$log") == 2 )) || fail "not all package tests ran"
+  (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
+}
 
-  echo "==> [6/${TOTAL_STEPS}] Address Sanitizer (ASan)"
-  swift test --sanitize=address --filter "CoreTextDifferentialOracleTests|TextDiffAndRenderOracleTests|TextEngineAndRendererTests|TextFormattingAndBridgeTests|ParagraphDirectionTests|ASCIILineBreakParityTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests|SelectionAndMounterFuzzTests"
-  echo "    OK"
-else
-  echo "==> [5/${TOTAL_STEPS}] TSan skipped in fast mode (run 'make verify-full')"
-  echo "==> [6/${TOTAL_STEPS}] ASan skipped in fast mode (run 'make verify-full')"
-fi
+# Unoptimized: with array code inlined, TSan reports even `mutex.withLock { $0 }` as a race.
+tsan() {
+  SWIFT=()
+  swift_test tsan --sanitize=thread --filter \
+    "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests|HostHistoryTests"
+}
 
-echo "ALL CHECKS PASSED"
+asan() {
+  swift_test asan --sanitize=address --filter \
+    "AquaTextTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests|SelectionAndMounterFuzzTests|TextDocumentTests"
+}
+
+bench_build() { swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing; }
+
+# Runs each argument's checks one after another, beside those of the other arguments.
+run() {
+  local checks job jobs=() failed=0
+  for checks in "$@"; do
+    ( for check in ${=checks}; do report $check; done; exit $failed ) &
+    jobs+=($!)
+  done
+  for job in $jobs; do wait $job || failed=1; done
+  exit $failed
+}
+
+report() {
+  local start=$SECONDS out="$WORK/$1.out"
+  $1 > "$out" 2>&1 &
+  if wait $!; then
+    echo "  OK    ${(r:12:)1} $((SECONDS - start))s  $(grep -hoE '[0-9]+ tests? in [0-9]+ suites? passed' "$out" | sort -u | paste -sd+ - || true)"
+  else
+    failed=1
+    echo "  FAIL  $1"
+    { grep -E "error:|warning:|✘|↳|Shrunk|FAIL" "$out" || tail -40 "$out"; } | cut -c1-400 | head -60
+  fi
+}
+
+if (( $# )); then run "$@"; else run lint ios_tests "mac_tests tsan" "asan bench_build"; fi

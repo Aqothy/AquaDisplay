@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs the fast gate before a push. Opt in with `make hooks`.
+exec "$(git rev-parse --show-toplevel)/scripts/verify.sh"

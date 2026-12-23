@@ -91,3 +91,10 @@ custom_rules:
     regex: "character\\(at:[^\\)]+\\)\\s*==\\s*0x0A"
     message: "Do not split paragraphs on 0x0A alone; use NSString.getParagraphStart or TextLayoutEngine.endsLine so CRLF, CR, and U+2029 are handled."
     severity: error
+
+  no_silenced_checks:
+    name: "No Silenced Checks"
+    regex: "swiftlint:disable|\\.disabled\\(|withKnownIssue"
+    match_kinds: [comment, identifier, doccomment]
+    message: "Fix the cause instead of silencing the lint rule or the test."
+    severity: error

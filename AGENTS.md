@@ -1,47 +1,15 @@
-# AquaDisplay Agent Contract
+# AquaDisplay
 
-This repository is designed so autonomous agents can make changes safely and verify them end-to-end locally without manual QA.
+- `make verify` must pass before a change is done. `make help` lists single checks.
+- A bug fix starts with a test that fails without it. Never weaken a check to make it pass.
+- Test new behavior with random input against Apple's result or a simple slow version. If a function breaks twice, redesign it.
+- `make bench` before removing or rewriting a fast path.
 
-## Mandatory Verification Gate
+Rules the compiler and SwiftLint only partly check:
 
-Before finishing any change or creating a commit, run:
-
-```sh
-make verify        # or ./scripts/verify.sh
-```
-
-For architectural, concurrency, or release-ready changes, run the full Tier 2 gate:
-
-```sh
-make verify-full   # or ./scripts/verify.sh --full
-```
-
-Run `make help` for individual targets (`doctor`, `test`, `lint`, `ios`, `fuzz`, `tsan`, `asan`, `bench`).
-
-A change is **not done** unless `make verify` exits `0` with:
-- **0 compiler warnings** on macOS and iOS Simulator,
-- **0 SwiftLint violations** (including all custom architectural rules in `.swiftlint.yml`),
-- **All unit tests, `#if DEBUG` invariants, Core Text & pixel-level `TextDiff` differential oracles, data-structure oracles, and shrinkable state-machine/selection/mounter fuzz tests passing**.
-
-## Non-Negotiable Architectural Invariants
-
-1. **FIFO Queue Ordering (`LayoutQueue`)**
-   - `LayoutQueue`'s actor methods (`submit`, `setBackfill`, `resumeBackfillIfNeeded`, `cancelAll`) are `private`. Always route commands through the synchronous FIFO mailbox (`enqueueUrgent`, `enqueueBackfill`, `enqueueResumeBackfill`, `enqueueCancelAll`). Enforced by the Swift compiler, and SwiftLint (`no_unstructured_queue_task`).
-2. **Simple, Type-Enforced Lifecycle States (`DisplayController`, `FollowState`)**
-   - `DisplayController.phase` separates `.awaitingReveal(RevealState)` from `.active(backfill: BackfillState)` so backfill cannot leave `.idle` while awaiting reveal and reveal-only state (`pendingRestore`, `clockStart`, `timeoutTask`) cannot outlive reveal.
-   - `FollowState` is a 3-case enum (`.following`, `.pausedForExpansion`, `.detached`) with no illegal boolean combinations.
-   - `host?.setNeedsFrameUpdates(_:)` may only be called from `DisplayController.updateFrameUpdates()` (enforced by SwiftLint `no_direct_frame_updates`).
-   - `lastRequestedFrameUpdates == desiredFrameUpdates` is asserted automatically in `#if DEBUG` at every `finishUpdate()` exit (`DisplayController+Invariants.swift`).
-   - Any mutation that changes `viewportTop` (including `jumpToEnd` / `stepEndJump`) must run `viewportDidMove()` and `requestPlacement()`.
-   - Never conflate `itemWidth == 0` with initial layout (`isAwaitingInitialAlignment`).
-3. **Single-Source Core Text Geometry (`AquaText`)**
-   - Never use `CTRunGetPositions` for run x-origin or baseline offset outside `ParagraphMeasurer.swift` (GPOS combining marks break it; enforced by SwiftLint `no_ctrun_positions_outside_measurer`).
-   - Always use `TextLayoutEngine.visualStartX(of:lineX:isRTL:)` + `CTRunGetTypographicBounds` for visual run positions and `TextLayoutEngine.baselineOffset(of:)` for baseline shifts.
-   - Always trim trailing whitespace & ignorables before `CTLineCreateTruncatedLine` so Core Text's trailing-whitespace budget cannot overflow `availableWidth`.
-   - Never split paragraphs on `0x0A` alone; handle `\r\n`, `\r`, `\n`, `\u{2028}`, `\u{2029}` consistently (enforced by SwiftLint `no_raw_lf_only_split_in_controller`).
-4. **Resettable Layer State (`DisplayItemLayer`)**
-   - Keep all per-mounted-item metadata inside `DisplayItemLayer.MountedState` so `resetForReuse()` cannot forget a field.
-5. **Selection Semantics (`DisplayController`)**
-   - Distinguish `orderedSelection() != nil` (valid selection, including a collapsed caret) from `hasNonEmptySelection` (non-empty range suitable for copy/menu actions).
-6. **Performance & Optimization Discipline**
-   - Before removing or rewriting any fast path, verify Release performance with `make bench` (`Tools/Bench`).
+- Send work to `LayoutQueue` only through its `enqueue…` functions.
+- After changing `viewportTop`, call `viewportDidMove()` and `requestPlacement()`.
+- Take run positions from `TextLayoutEngine.visualStartX`, never `CTRunGetPositions`.
+- Paragraphs end at `\r\n`, `\r`, `\n`, U+2028, and U+2029.
+- State of a mounted item lives in `DisplayItemLayer.MountedState`, so reuse resets it.
+- A caret is a selection too: `orderedSelection() != nil` isn't `hasNonEmptySelection`.
