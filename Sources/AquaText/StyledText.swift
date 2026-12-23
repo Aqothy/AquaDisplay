@@ -24,6 +24,17 @@ public struct StyledRun: Equatable, Sendable {
             && lhs.font == rhs.font
     }
 
+    /// The first of `runs` that ends after `offset`, or their count.
+    static func firstIndex(endingAfter offset: Int, in runs: [StyledRun]) -> Int {
+        var low = 0
+        var high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            if runs[mid].range.upperBound <= offset { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
     /// The characters that can be kerned with one of run `index`: its own, and the nearest of the runs
     /// beside it that are shaped alike, as when only the color changes.
     static func kerningRange(ofRunAt index: Int, in runs: [StyledRun]) -> Range<Int> {
@@ -176,12 +187,7 @@ public struct StyledText: Equatable, Sendable {
         CFAttributedStringBeginEditing(attributed)
         CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfSub)
 
-        var low = 0
-        var high = runs.count
-        while low < high {
-            let mid = (low + high) / 2
-            if runs[mid].range.upperBound <= range.lowerBound { low = mid + 1 } else { high = mid }
-        }
+        let low = StyledRun.firstIndex(endingAfter: range.lowerBound, in: runs)
         guard low < runs.count else {
             CFAttributedStringEndEditing(attributed)
             return attributed as NSAttributedString

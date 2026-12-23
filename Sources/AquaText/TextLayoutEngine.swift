@@ -348,12 +348,7 @@ public enum TextLayoutEngine {
 
     private static func run(at offset: Int, in runs: [StyledRun]) -> StyledRun? {
         guard !runs.isEmpty else { return nil }
-        var low = 0
-        var high = runs.count
-        while low < high {
-            let mid = (low + high) / 2
-            if runs[mid].range.upperBound <= offset { low = mid + 1 } else { high = mid }
-        }
+        let low = StyledRun.firstIndex(endingAfter: offset, in: runs)
         return low < runs.count ? runs[low] : runs.last
     }
 

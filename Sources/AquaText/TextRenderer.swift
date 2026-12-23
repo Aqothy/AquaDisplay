@@ -134,12 +134,7 @@ public enum TextRenderer {
 
     private static func isFullyTransparent(range: Range<Int>, runs: [StyledRun]) -> Bool {
         guard !range.isEmpty, !runs.isEmpty else { return false }
-        var low = 0
-        var high = runs.count
-        while low < high {
-            let mid = (low + high) / 2
-            if runs[mid].range.upperBound <= range.lowerBound { low = mid + 1 } else { high = mid }
-        }
+        let low = StyledRun.firstIndex(endingAfter: range.lowerBound, in: runs)
         guard low < runs.count else { return false }
         var idx = low
         var sawAny = false
@@ -253,12 +248,7 @@ public enum TextRenderer {
         let lineStart = range.lowerBound
         let len = lineEnd - lineStart
 
-        var lo = 0
-        var hi = runs.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if runs[mid].range.upperBound <= lineStart { lo = mid + 1 } else { hi = mid }
-        }
+        let lo = StyledRun.firstIndex(endingAfter: lineStart, in: runs)
         guard lo < runs.count else { return false }
 
         var units = [UInt16](repeating: 0, count: len)
