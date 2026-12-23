@@ -867,6 +867,7 @@ public final class DisplayController {
                                 : nil
                         }
                     }
+                    var groups: [Int: String] = [:]
                     for (index, item) in batch
                     where items.indices.contains(index) && items[index].id == item.id {
                         let changed = !items[index].isContentEqual(to: item)
@@ -900,11 +901,13 @@ public final class DisplayController {
                             }
                             resolvedSizes[item.id] = preparedContent.size
                         }
+                        groups[index] = itemIndex.groupID(at: index) == item.groupID ? nil : item.groupID
                         if changed {
                             itemIndex.setSelectableSpan(
                                 Self.selectableSpan(for: item, context: context), at: index)
                         }
                     }
+                    itemIndex.setGroups(groups)
                     if tracksSelection { finishSelectionEdit() }
                 }
                 layout.setSizes(indexed(resolvedSizes))
@@ -1139,8 +1142,10 @@ public final class DisplayController {
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
     /// background backfill runs.
     ///
-    /// Applied automatically whenever the active ``itemWidth`` and ``DisplayAppearance/themeVersion``
-    /// match `sizes`. A remembered size stops applying once its item's content changes.
+    /// Applied while the active ``itemWidth`` and ``DisplayAppearance/themeVersion`` match `sizes`: now,
+    /// when the first viewport arrives, when the theme changes, and to items added later. An item already
+    /// prepared keeps its size until it is prepared again, and a remembered size stops applying once its
+    /// item's content changes.
     public func seedMeasuredSizes(_ sizes: DisplayMeasuredSizes) {
         rememberedSizes = sizes
         applyRememberedSizesIfMatching()

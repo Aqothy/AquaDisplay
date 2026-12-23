@@ -224,6 +224,7 @@ extension DisplayController {
         appearance = newAppearance
         if versionChanged {
             clearMeasuredItemSizes()
+            applyRememberedSizesIfMatching()
             if configuration.laysOutItems {
                 scheduleWork()
                 backfill = .needsRebuild
@@ -289,6 +290,12 @@ extension DisplayController {
             return
         }
         clearMeasuredItemSizes()
+        // What was prepared at this width before is current again, so nothing will measure it.
+        let constraint = layout.constraint(forViewportWidth: viewportWidth)
+        for entry in preparedCache.entries.values where entry.key.constraint == constraint {
+            guard let i = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: i) else { continue }
+            measuredItemSizes[entry.itemID] = entry.size
+        }
         if isLiveResizing { liveResizeChangedWidth = true }
         noteActivity(widthChanged: true)
         if configuration.laysOutItems, !isAwaitingInitialAlignment,
@@ -366,6 +373,8 @@ extension DisplayController {
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
+        // A removed item's region stays mounted, and can still be decelerating, until the next placement.
+        guard itemIndex.index(for: itemID) != nil else { return }
         scrollableRegionOffsets[itemID] = scrollX
         noteActivity()
     }

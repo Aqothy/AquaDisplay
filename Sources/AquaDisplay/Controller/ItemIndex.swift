@@ -82,6 +82,15 @@ struct ItemIndex: ~Copyable, Sendable {
         }
     }
 
+    /// Moves the items at the keys of `changed` to other groups, all at once, as each splice is logged.
+    mutating func setGroups(_ changed: [Int: String]) {
+        guard let first = changed.keys.min(), let last = changed.keys.max() else { return }
+        let range = first..<(last + 1)
+        replace(
+            range, ids: Array(ids[range]), groups: range.map { changed[$0] ?? groupID(at: $0) },
+            spans: Array(spans[range]))
+    }
+
     mutating func replaceAll(ids: [String], groups: [String]? = nil, spans: [Int]) {
         self.ids = ids
         self.groups = groups ?? []

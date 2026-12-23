@@ -716,6 +716,17 @@ struct DisplayControllerTests {
         #expect(!host.needsFrameUpdates)
     }
 
+    @Test func seededSizesApplyWhenTheirThemeArrives() async throws {
+        let (controller, host) = try await frameTickingController(rows: 200)
+        defer { controller.detach(host) }
+        let last = CGSize(width: controller.itemWidth, height: 123)
+        controller.seedMeasuredSizes(
+            DisplayMeasuredSizes(width: controller.itemWidth, themeVersion: 9, itemSizes: ["r199": last]))
+        #expect(controller.layout.size(at: 199) != last)
+        controller.setTheme(nil, version: 9)
+        #expect(controller.layout.size(at: 199) == last)
+    }
+
     /// UIKit's bands cover the selected characters and no others, also where the first or last line
     /// mixes directions and one band from the caret would cover the wrong half.
     @Test(arguments: [
@@ -1064,6 +1075,23 @@ struct DisplayControllerTests {
         #expect(saved?.groupSizes["a"] == nil)
         #expect(saved?.itemSizes["b"] == size)
         if entryPoint == "replace" { #expect(controller.layout.size(at: 0) != size) }
+    }
+
+    @Test func aGroupIsSavedOnlyOnceAllItsItemsAreMeasured() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(600)
+        controller.setItems(["a", "b", "c"].map { TestTextItem(id: $0, text: $0, groupID: $0 == "c" ? "other" : "pair") })
+        func measure(_ index: Int, height: CGFloat) {
+            controller.storePreparedItem(
+                PreparedEntry(
+                    itemID: controller.items[index].id, key: controller.currentKey(forItemAt: index),
+                    content: EmptyPreparedItem(width: controller.itemWidth, height: height)))
+        }
+        measure(0, height: 30)
+        measure(2, height: 50)
+        #expect(controller.snapshotMeasuredSizes()?.groupSizes.mapValues(\.height) == ["other": 50])
+        measure(1, height: 12)
+        #expect(controller.snapshotMeasuredSizes()?.groupSizes.mapValues(\.height) == ["other": 50, "pair": 42])
     }
 
     /// Backfill expands placeholders inside `keptBand` (including items pulled in as placeholders

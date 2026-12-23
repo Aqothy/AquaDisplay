@@ -187,6 +187,22 @@ final class RegressionTests {
 
     // MARK: - Sizes of prepared entries
 
+    /// Sizes measured before are kept for the app to save when the width returns, as after two rotations.
+    @Test func measuredSizesReturnWithTheWidth() async {
+        let controller = makeController()
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        await settle(controller)
+        #expect(await eventually { controller.backfill == .idle })
+        let measured = controller.snapshotMeasuredSizes()?.itemSizes
+        for width in [380, 400] as [CGFloat] {
+            host.viewport?.size.width = width
+            controller.viewportDidChange()
+        }
+        await settle(controller)
+        #expect(await eventually { controller.backfill == .idle })
+        #expect(controller.snapshotMeasuredSizes()?.itemSizes == measured)
+    }
+
     /// `setLayout` estimates every item it can't reuse a size for, and used to keep their entries.
     /// When a later width made an entry current again, nothing replaced the item's estimate.
     @Test func layoutChangeKeepsNoEntryWhoseSizeItDropped() {

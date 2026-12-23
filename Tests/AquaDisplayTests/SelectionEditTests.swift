@@ -628,6 +628,18 @@ struct SelectionEditTests {
         #expect(abs(bands[0].rect.minX - from.minX) < 0.01 && abs(bands[0].rect.maxX - to.minX) < 0.01)
     }
 
+    @Test func updatesMoveItemsToTheirNewGroup() {
+        let controller = DisplayController()
+        controller.setItems((0..<6).map { TestTextItem(id: "i\($0)", text: "text", groupID: "g\($0 / 3)") })
+        controller.updateItems([(2, TestTextItem(id: "i2", text: "text", groupID: "g1"))])
+        #expect(controller.itemIndex.groupID(at: 2) == "g1")
+        #expect(controller.itemIndex.groupStart(for: "g1") == 2)
+        // Several at once, also one that is updated twice.
+        controller.updateItems(
+            [(5, "g2"), (0, "g2"), (0, "g0"), (1, "g1")].map { ($0, TestTextItem(id: "i\($0)", text: "text", groupID: $1)) })
+        #expect((0..<6).map { controller.itemIndex.groupID(at: $0) } == ["g0", "g1", "g1", "g1", "g1", "g2"])
+    }
+
     /// Up and down go one line, also where the next line is shorter and wraps.
     @Test(arguments: [
         "The quick brown fox jumps over extraordinarily lazy dogs", "日本語のテキストは、どこでも、改行できます。次の行も。",
