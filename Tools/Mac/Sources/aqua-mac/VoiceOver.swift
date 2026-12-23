@@ -11,12 +11,11 @@ import AquaDisplay
         NSApp.setActivationPolicy(.regular)
         list.window.makeKeyAndOrderFront(nil)
         list.window.makeFirstResponder(list.document)
-        let wasOn = NSWorkspace.shared.isVoiceOverEnabled
-        if !wasOn { await tell("activate") }
-        await pause(4_000)
         // An app started from a terminal may not bring itself to the front.
         await tell("set frontmost of (first process whose unix id is \(getpid())) to true", app: "System Events")
-        await pause(1_000)
+        let wasOn = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.VoiceOver").isEmpty
+        if !wasOn { await turn(on: true) }
+        for _ in 0..<20 where await tell("return text under cursor of vo cursor").isEmpty { await pause(500) }
         // It starts on a row, inside its text, or on something around the rows, and can't always tell at first.
         // So go into a row's text, and out again onto the row.
         for _ in 0..<4 where await rowUnderCursor() == nil { await move("into item") }
@@ -27,7 +26,7 @@ import AquaDisplay
             rows.append(await rowUnderCursor())
             await move("right")
         }
-        if !wasOn { await tell("quit") }
+        if !wasOn { await turn(on: false) }
         let first = rows[0] ?? 0
         return rows == Array(first..<(first + rows.count)) ? [] : ["VoiceOver read rows \(rows)"]
     }
@@ -42,13 +41,28 @@ import AquaDisplay
         return words.first == "Row" ? words.dropFirst().first.flatMap { Int($0) } : nil
     }
 
-    /// In a process of its own, as VoiceOver asks this one for its elements meanwhile.
+    /// AppleScript can wait minutes for it to start, and leaves it on in the settings when it quits.
+    private func turn(on: Bool) async {
+        if !on { await tell("quit") }
+        await output("/usr/bin/defaults", "write", "com.apple.universalaccess", "voiceOverOnOffKey", "-bool", "\(on)")
+        if on { await output("/bin/launchctl", "kickstart", "gui/\(getuid())/com.apple.VoiceOver") }
+    }
+
     @discardableResult
     private func tell(_ command: String, app: String = "VoiceOver") async -> String {
+        await output(
+            "/usr/bin/osascript", "-e", "with timeout of 3 seconds", "-e", "tell application \"\(app)\" to \(command)",
+            "-e", "end timeout")
+    }
+
+    /// In a process of its own, as VoiceOver asks this one for its elements meanwhile.
+    @discardableResult
+    private func output(_ path: String, _ arguments: String...) async -> String {
         let (process, output) = (Process(), Pipe())
-        process.executableURL = URL(filePath: "/usr/bin/osascript")
-        process.arguments = ["-e", "tell application \"\(app)\" to \(command)"]
+        process.executableURL = URL(filePath: path)
+        process.arguments = arguments
         process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
         await withCheckedContinuation { done in
             process.terminationHandler = { _ in done.resume() }
             do { try process.run() } catch { done.resume() }
