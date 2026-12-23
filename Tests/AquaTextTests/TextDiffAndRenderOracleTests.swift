@@ -65,10 +65,10 @@ import Testing
 
     private static func expectBandsStack(_ layout: TextLayout, bands: [Int]) throws {
         let (width, height) = (200, Int(ceil(layout.size.height)))
-        func rows(_ top: Int, _ count: Int) throws -> ArraySlice<UInt8> {
+        func rows(_ top: Int, _ count: Int) throws -> [UInt8] {
             let context = try TextTestRender.drawTopDown(
                 layout, origin: CGPoint(x: 0, y: -top), width: width, height: count, scale: 1, colors: Self.colors)
-            return TextTestRender.pixels(context)[...]
+            return TextTestRender.pixels(context)
         }
         let whole = try rows(0, height)
         #expect(whole.contains { $0 != 0 })
@@ -76,7 +76,7 @@ import Testing
             var stacked: [UInt8] = []
             for top in stride(from: 0, to: height, by: band) { stacked += try rows(top, min(band, height - top)) }
             // Core Graphics rounds the edge of a background differently from one clip to the next.
-            let isSame = stacked.count == whole.count && zip(stacked, whole).allSatisfy { max($0, $1) - min($0, $1) <= 1 }
+            let isSame = stacked.count == whole.count && TextTestRender.differing(stacked, whole, tolerance: 1) == 0
             #expect(isSame, "bands of \(band)")
         }
     }
@@ -273,14 +273,9 @@ import Testing
             guard maxCheckY > 0 else { continue }
 
             // Core Graphics bitmap memory starts at the top visual row (row 0) under our top-down CTM.
-            var mismatchedBytes = 0
-            for visualRow in 0..<maxCheckY {
-                let start = visualRow * rowBytes
-                let end = start + rowBytes
-                for i in start..<end where abs(Int(pxBefore[i]) - Int(pxAfter[i])) > 4 {
-                    mismatchedBytes += 1
-                }
-            }
+            let checked = maxCheckY * rowBytes
+            let mismatchedBytes = TextTestRender.differing(
+                Array(pxBefore.prefix(checked)), Array(pxAfter.prefix(checked)), tolerance: 4)
             #expect(
                 mismatchedBytes == 0,
                 "TextDiff.unchangedHeight=\(unchanged) over-reported pixel invariance (\(mismatchedBytes) bytes differ in top \(maxCheckY)px): seed=\(seed) iter=\(iteration)"

@@ -1,4 +1,4 @@
-.PHONY: help verify hooks test ios device mac lint tsan asan bench
+.PHONY: help verify hooks test ios device mac lint tsan bench
 
 help: ## Show these targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -10,12 +10,12 @@ hooks: ## Run `make verify` before every git push
 	@git config core.hooksPath scripts/hooks
 
 device: ## Run the tests, real touches, and VoiceOver on the connected iPhone
-	@./Tools/Device/run.sh $(ARGS)
+	@AQUADISPLAY_OPTIMIZED=1 ./Tools/Device/run.sh $(ARGS)
 
 mac: ## Use a list in a real window, then walk VoiceOver through one, which speaks and takes the screen
 	@swift build --package-path Tools/Mac && Tools/Mac/.build/debug/aqua-mac storm && Tools/Mac/.build/debug/aqua-mac voiceover
 
-test: ## macOS tests, whose random ones run SCALE times longer (default 4)
+test: ## macOS tests under Address Sanitizer, whose random ones run SCALE times longer (default 4)
 	@./scripts/verify.sh mac_tests
 
 ios: ## iOS tests and real touches on a simulator
@@ -26,9 +26,6 @@ lint: ## SwiftLint, and checks that nothing is silenced
 
 tsan: ## Concurrency, host, and state machine tests under Thread Sanitizer
 	@nice ./scripts/verify.sh tsan
-
-asan: ## Text, render, and data structure tests under Address Sanitizer
-	@nice ./scripts/verify.sh asan
 
 bench: ## Release benchmarks
 	@swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing && Tools/Bench/.build/release/aqua-bench

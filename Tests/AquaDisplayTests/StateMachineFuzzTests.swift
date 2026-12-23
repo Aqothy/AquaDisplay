@@ -67,14 +67,10 @@ import Testing
             }
 
             #expect(index.ids == modelIDs, "seed \(seed) step \(step)")
-            for id in idPool {
-                #expect(index.index(for: id) == modelIDs.firstIndex(of: id), "seed \(seed) step \(step) id \(id)")
-            }
-            for g in groupPool {
-                #expect(
-                    index.groupStart(for: g) == modelGroups.firstIndex(of: g),
-                    "seed \(seed) step \(step) group \(g)")
-            }
+            let wrongIDs = idPool.filter { index.index(for: $0) != modelIDs.firstIndex(of: $0) }
+            #expect(wrongIDs.isEmpty, "seed \(seed) step \(step)")
+            let wrongGroups = groupPool.filter { index.groupStart(for: $0) != modelGroups.firstIndex(of: $0) }
+            #expect(wrongGroups.isEmpty, "seed \(seed) step \(step)")
             let m = modelIDs.count
             for _ in 0..<3 {
                 let a = rng.int(in: 0..<(m + 1))
@@ -135,9 +131,8 @@ import Testing
             fresh.setViewportWidth(width)
             fresh.replaceSizes(in: 0..<0, with: sizes)
             #expect(waterfall.contentSize == fresh.contentSize, "seed \(seed) step \(step)")
-            for i in 0..<sizes.count {
-                #expect(waterfall.frame(forItemAt: i) == fresh.frame(forItemAt: i))
-            }
+            let wrongFrames = sizes.indices.filter { waterfall.frame(forItemAt: $0) != fresh.frame(forItemAt: $0) }
+            #expect(wrongFrames.isEmpty, "seed \(seed) step \(step)")
 
             let h = max(1, waterfall.contentSize.height)
             let rect = CGRect(

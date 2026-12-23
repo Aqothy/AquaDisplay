@@ -12,9 +12,6 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 unset AQUADISPLAY_FUZZ_SEED  # replays only the seeds it lists
 
-# Optimized tests take a quarter of the time and run the code that ships; assertions stay on.
-SWIFT=(-Xswiftc -O -Xswiftc -assert-config -Xswiftc Debug)
-
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
 # A test process can stop early and still exit 0 (Swift's async main does when a nested AppKit event
@@ -26,10 +23,26 @@ require_finished_tests() {
   ! grep -E "(Test|Suite) .* skipped" "$1" || fail "tests were skipped"
 }
 
-# Each kind of build has its own directory, so all of them stay incremental.
+# Builds and runs the tests, in a directory for each kind so that every build stays incremental, without the
+# index and debug data that nothing here reads. HostHistoryTests keeps one thread busy for longer than all
+# others take, so its $2 seeds are shared by $3 processes.
 swift_test() {
+  local kind=$1 seeds=$2 processes=$3 part job jobs=() failed=0; shift 3
+  local build=(--scratch-path ".build/$kind" --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
+  [[ $kind == tsan ]] && build+=(--sanitize=thread) || build+=(--sanitize=address)
+  swift build --build-tests $build
+  test_process $build --skip HostHistoryTests "$@" & jobs+=($!)
+  for part in {1..$processes}; do
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $part $processes $seeds) test_process $build --filter HostHistoryTests & jobs+=($!)
+  done
+  for job in $jobs; do wait $job || failed=1; done
+  return $failed
+}
+
+# Every allocation takes a lock of the sanitizer's, so with more tests at once most of the CPU goes to waiting for it.
+test_process() {
   local log=$(mktemp "$WORK/test.XXXXXX")
-  swift test --scratch-path ".build/$1" $SWIFT "${@:2}" 2>&1 | tee "$log"
+  swift test --skip-build --ignore-lock --experimental-maximum-parallelization-width 4 "$@" 2>&1 | tee "$log"
   require_finished_tests "$log"
 }
 
@@ -40,8 +53,11 @@ lint() {
     fail "a check is silenced"
 }
 
-# The random tests run longer here than under the sanitizers.
-mac_tests() { AQUADISPLAY_FUZZ_SCALE="${SCALE:-4}" swift_test gate -Xswiftc -warnings-as-errors; }
+# Under Address Sanitizer, and optimized as apps get it. The random tests run longer here than elsewhere.
+mac_tests() {
+  export AQUADISPLAY_OPTIMIZED=1 AQUADISPLAY_FUZZ_SCALE=${SCALE:-4}
+  swift_test mac $((10 * AQUADISPLAY_FUZZ_SCALE)) 3
+}
 
 # The same tests in an app on a simulator, then real touches, without those that need a real device:
 # how smoothly it scrolls, and Siri. The simulator stays up, as booting takes longer than the tests.
@@ -50,24 +66,22 @@ ios_tests() {
     awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
   xcrun simctl bootstatus "$simulator" -b
   local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies) log="$WORK/ios.log"
-  DEVICE=$simulator TEAM=none Tools/Device/run.sh AquaTextTests AquaDisplayTests TouchTests/TouchTests/test$^touches | tee "$log"
-  (( $(grep -c "Test run with [1-9].*passed" "$log") == 2 )) || fail "not all package tests ran"
+  DEVICE=$simulator TEAM=none Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
+  (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
 }
 
-# Unoptimized: with array code inlined, TSan reports even `mutex.withLock { $0 }` as a race.
+# Not optimized: with array code inlined, TSan reports even `mutex.withLock { $0 }` as a race.
 tsan() {
-  SWIFT=()
-  swift_test tsan --sanitize=thread --filter \
-    "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests|HostHistoryTests"
+  swift_test tsan 10 2 --filter \
+    "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests|SelectionAndMounterFuzzTests"
 }
 
-asan() {
-  swift_test asan --sanitize=address --filter \
-    "AquaTextTests|DataStructureOracleTests|RegressionTests|LayoutQueueAndRenderTests|SelectionAndMounterFuzzTests|TextDocumentTests"
+# As apps compile the package: without DEBUG.
+bench_build() {
+  swift build --package-path Tools/Bench -c release --scratch-path .build/bench --disable-index-store -debug-info-format none \
+    -Xswiftc -enable-testing -Xswiftc -Onone
 }
-
-bench_build() { swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing; }
 
 # Runs each argument's checks one after another, beside those of the other arguments.
 run() {
@@ -88,8 +102,9 @@ report() {
   else
     failed=1
     echo "  FAIL  $1"
-    { grep -E "error:|warning:|✘|↳|Shrunk|FAIL" "$out" || tail -40 "$out"; } | cut -c1-400 | head -60
+    { grep -E "error:|warning:|✘|↳|Shrunk|SUMMARY|FAIL" "$out" || tail -40 "$out"; } |
+      grep -vE "↳ (///|Testing Library|Target Platform)" | cut -c1-400 | head -60
   fi
 }
 
-if (( $# )); then run "$@"; else run lint ios_tests "mac_tests tsan" "asan bench_build"; fi
+if (( $# )); then run "$@"; else run lint ios_tests mac_tests "tsan bench_build"; fi

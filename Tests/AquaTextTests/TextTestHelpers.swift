@@ -90,11 +90,26 @@ enum TextTestRender {
         return ctx
     }
 
+    /// How many bytes of two pictures of one size differ by more than `tolerance`. Few blocks differ at all,
+    /// and tests are not optimized, so a loop over all bytes would take most of their time.
+    static func differing(_ a: [UInt8], _ b: [UInt8], tolerance: Int) -> Int {
+        a.withUnsafeBytes { a in
+            b.withUnsafeBytes { b in
+                stride(from: 0, to: min(a.count, b.count), by: 1_024).reduce(0) { total, start in
+                    let block = start..<min(start + 1_024, a.count, b.count)
+                    let (left, right) = (a.baseAddress?.advanced(by: start), b.baseAddress?.advanced(by: start))
+                    if memcmp(left, right, block.count) == 0 { return total }
+                    return total + block.count { abs(Int(a[$0]) - Int(b[$0])) > tolerance }
+                }
+            }
+        }
+    }
+
     static func assertPixelParity(_ ours: CGContext, _ reference: CGContext) {
         let a = pixels(ours)
         let b = pixels(reference)
         #expect(a.count == b.count)
-        let differing = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 24 ? 1 : 0) }
+        let differing = differing(a, b, tolerance: 24)
         #expect(
             Double(differing) / Double(max(1, a.count)) < 0.002,
             "\(differing) of \(a.count) bytes differ")

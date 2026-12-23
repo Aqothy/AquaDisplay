@@ -9,8 +9,7 @@
   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.PosixSpawn" shouldUseLaunchSchemeArgsEnv="NO">
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000029" BuildableName="TouchTests.xctest" BlueprintName="TouchTests" ReferencedContainer="container:Device.xcodeproj"/></TestableReference>
-      <TestableReference skipped="NO" parallelizable="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A1000000000000000000002D" BuildableName="AquaTextTests.xctest" BlueprintName="AquaTextTests" ReferencedContainer="container:Device.xcodeproj"/></TestableReference>
-      <TestableReference skipped="NO" parallelizable="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000031" BuildableName="AquaDisplayTests.xctest" BlueprintName="AquaDisplayTests" ReferencedContainer="container:Device.xcodeproj"/></TestableReference>
+      <TestableReference skipped="NO" parallelizable="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A10000000000000000000031" BuildableName="PackageTests.xctest" BlueprintName="PackageTests" ReferencedContainer="container:Device.xcodeproj"/></TestableReference>
     </Testables>
   </TestAction>
   <LaunchAction buildConfiguration="Debug">

@@ -7,6 +7,13 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
+// Some checks optimize the library, as it ships, but keep its assertions. The tests themselves compile
+// twice as fast when they are not optimized.
+let librarySettings =
+    swiftSettings
+    + (Context.environment["AQUADISPLAY_OPTIMIZED"] == nil
+        ? [] : [.unsafeFlags(["-O", "-assert-config", "Debug"])])
+
 let package = Package(
     name: "AquaDisplay",
     platforms: [.iOS(.v18), .macOS(.v15)],
@@ -17,12 +24,12 @@ let package = Package(
     targets: [
         .target(
             name: "AquaText",
-            swiftSettings: swiftSettings
+            swiftSettings: librarySettings
         ),
         .target(
             name: "AquaDisplay",
             dependencies: ["AquaText"],
-            swiftSettings: swiftSettings
+            swiftSettings: librarySettings
         ),
         .testTarget(
             name: "AquaTextTests",
