@@ -582,6 +582,26 @@ struct ReaderInputTests {
         #expect(abs(controller.layout.frame(forItemAt: 1).minY - controller.viewportTop - 10) < 1)
     }
 
+    #if os(macOS)
+        /// Rows shorter than their estimates can bring one into view that was too far away to be measured. The
+        /// place saved then is the one the view keeps once that row has its real height. UIKit measures all of them
+        /// later, in one pass.
+        @Test
+        func thePlaceSavedAfterAnEditIsTheOneKept() async throws {
+            let count = CountedItem.Count()
+            let tall = (0..<10).map { TestTextItem(id: "t\($0)", text: String(repeating: "much taller than its estimate ", count: 40)) }
+            let short = (0..<3).map { TextItem(id: "s\($0)", text: String(repeating: "i", count: 200)) }
+            let rig = await Self.makeRig(tall + (0..<400).map { CountedItem(id: "r\($0)", count: count) })
+            defer { rig.detach() }
+            rig.scroll(to: rig.controller.layout.totalHeight - 400)
+            #expect(await rig.settle() == nil)
+            rig.controller.setItems(tall + short)
+            let place = try #require(rig.controller.savedPlace())
+            #expect(await rig.settle() == nil)
+            #expect(rig.controller.offset(for: place) == rig.controller.viewportTop)
+        }
+    #endif
+
     /// A wide view can show all of a code block, or more of its end than the reader had scrolled to. Narrow
     /// again, the block is back where the reader left it, whether or not it was in view meanwhile.
     @Test(arguments: [false, true])

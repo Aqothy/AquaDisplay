@@ -948,7 +948,7 @@ public final class DisplayController {
             } else if let replacingRange {
                 readingPlace(atViewportTop: top, replacingRange: replacingRange)
             } else {
-                readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs, unseen: unseen)
+                readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs, isUnseen: unseen.contains)
             }
         change()
         adjusting { host?.setDocumentHeight(layout.totalHeight) }
@@ -1084,7 +1084,10 @@ public final class DisplayController {
     /// controller is actively following the document end.
     public func savedPlace() -> DisplaySavedPlace? {
         guard !isAwaitingInitialAlignment, !isFollowing, !items.isEmpty else { return nil }
-        return readingPlace(atViewportTop: viewportTop, includeFallbacks: false).map {
+        return readingPlace(
+            atViewportTop: viewportTop, includeFallbacks: false,
+            isUnseen: { measuredItemSizes[items[$0].id] == nil }
+        ).map {
             DisplaySavedPlace(
                 anchorID: $0.anchorID, offsetIntoItem: $0.offsetIntoItem, groupID: $0.groupID,
                 offsetIntoGroup: $0.offsetIntoGroup)

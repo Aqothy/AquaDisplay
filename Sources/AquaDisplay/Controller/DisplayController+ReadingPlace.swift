@@ -24,15 +24,15 @@ extension DisplayController {
     /// Captures a scroll anchor for the viewport whose top is at document y-coordinate `top`.
     ///
     /// `includeFallbacks` records the items around the anchor in case the mutation removes it;
-    /// `replacingRange` narrows that capture to the splice, the only items a splice can remove. `unseen`
-    /// items give way to those the reader sees, which they would push away as they get their real sizes.
+    /// `replacingRange` narrows that capture to the splice, the only items a splice can remove. Items that
+    /// `isUnseen` give way to those the reader sees, which they would push away as they get their real sizes.
     func readingPlace(
         atViewportTop top: CGFloat, includeFallbacks: Bool = true, replacingRange: Range<Int>? = nil,
-        unseen: Set<Int> = []
+        isUnseen: (Int) -> Bool = { _ in false }
     ) -> ReadingPlace? {
         itemIndex.readingPlace(
             atViewportTop: top, height: anchoredHeight, in: layout, includeFallbacks: includeFallbacks,
-            replacingRange: replacingRange, unseen: unseen)
+            replacingRange: replacingRange, isUnseen: isUnseen)
     }
 
     var anchoredHeight: CGFloat { host?.viewport?.visibleHeight ?? Self.fallbackScreenHeight }
@@ -45,10 +45,10 @@ extension DisplayLayout {
     /// The item a viewport `height` points tall with its top at `top` anchors on, chosen as
     /// browsers choose a scroll anchor: the first item in order that is at least partly visible
     /// (https://drafts.csswg.org/css-scroll-anchoring/#anchor-node-selection). `nil` when none is.
-    func anchorIndex(atViewportTop top: CGFloat, height: CGFloat, unseen: Set<Int> = []) -> Int? {
+    func anchorIndex(atViewportTop top: CGFloat, height: CGFloat, isUnseen: (Int) -> Bool = { _ in false }) -> Int? {
         let viewport = CGRect(x: 0, y: top, width: max(1, contentSize.width), height: max(1, height))
         let visible = indices(overlapping: viewport)
-        return visible.first { !unseen.contains($0) } ?? visible.first
+        return visible.first { !isUnseen($0) } ?? visible.first
     }
 }
 
@@ -57,9 +57,9 @@ extension DisplayLayout {
 extension ItemIndex {
     func readingPlace(
         atViewportTop top: CGFloat, height: CGFloat, in layout: any DisplayLayout, includeFallbacks: Bool,
-        replacingRange: Range<Int>?, unseen: Set<Int> = []
+        replacingRange: Range<Int>?, isUnseen: (Int) -> Bool = { _ in false }
     ) -> ReadingPlace? {
-        guard let idx = layout.anchorIndex(atViewportTop: top, height: height, unseen: unseen) else { return nil }
+        guard let idx = layout.anchorIndex(atViewportTop: top, height: height, isUnseen: isUnseen) else { return nil }
         let group = groupID(at: idx)
         let start = groupStart(for: group) ?? idx
         let fallbacks: Range<Int> =
