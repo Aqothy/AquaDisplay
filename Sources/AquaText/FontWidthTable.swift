@@ -350,6 +350,16 @@ final class FontWidthTable: @unchecked Sendable {
         return (result, glyphs)
     }
 
+    /// How wide Core Text makes the ASCII character at `index` of `units`, given the ones beside it in `kerned`.
+    @inline(__always)
+    func asciiWidth(at index: Int, in units: [UInt16], kerned: Range<Int>) -> Float {
+        let code = Int(units[index])
+        guard index + 1 < kerned.upperBound, units[index + 1] < Self.asciiCount else { return asciiWidths[code] }
+        let next = Int(units[index + 1])
+        let width = asciiWidths[code] + asciiKern[Self.kernIndex(code, next)]
+        return code == 0x3A && kerned.contains(index - 1) ? width + raisedColonShift(Int(units[index - 1]), next) : width
+    }
+
     /// The system font raises a colon that stands between two of these characters, as in "12:30".
     static func raisesColon(_ unit: Int) -> Bool { (0x30...0x39).contains(unit) || (0x41...0x5A).contains(unit) }
 

@@ -10,7 +10,6 @@ struct LineFitter {
     // Segment widths are measured independently and can differ slightly from the shaped truncated line.
     private static let truncationWidthSlack = 32.0
     private static let breakContextLength = 64
-    private static let characterPieceLength = 4_096
 
     let prepared: PreparedText
     let width: CGFloat
@@ -42,6 +41,8 @@ struct LineFitter {
     private var hasBiDiUnits = false
     private var isFirstLine = true
     private var bidiIsRTL = false
+    private var characterUnits = [UInt16](repeating: 0, count: PreparedText.wordPieceLength + 2)
+    private var characterRun: (index: Int, table: FontWidthTable)?
 
     init(prepared: PreparedText, width: CGFloat, expectedLineCount: Int) {
         self.prepared = prepared
@@ -369,8 +370,8 @@ struct LineFitter {
         var segIdx = 0
         var lineStart = 0
         var breaksInside = false
-        // What is left of a word whose start is on the lines before.
-        var rest: PreparedSegment?
+        // What is left of a piece of a word whose start is on the line before.
+        var remainder: PreparedSegment?
 
         while segIdx < count && !reachedLineLimit {
             let availW = availableWidth
@@ -382,11 +383,6 @@ struct LineFitter {
             var lastPrimaryMetrics = LineFontMetrics.zero
             var lineMetrics = LineFontMetrics.zero
 
-            if breaksInside, segIdx == 0 || lineStart >= Int(segments[segIdx - 1].end) {
-                rest = breakByCharacters(segments[segIdx], from: &lineStart, of: para)
-                if reachedLineLimit { return }
-                breaksInside = rest == nil
-            }
             if breaksInside {
                 // Long segments in a row go together, so that Core Text shapes them once.
                 var last = segIdx
@@ -397,8 +393,8 @@ struct LineFitter {
                 continue
             }
 
-            let first = rest ?? segments[segIdx]
-            rest = nil
+            let first = remainder ?? segments[segIdx]
+            remainder = nil
             var broke = false
             while k < count {
                 let seg = k == segIdx ? first : segments[k]
@@ -452,6 +448,17 @@ struct LineFitter {
                         isHardBreak: false)
                     lineStart = end
                     segIdx = lastPrimary + 1
+                } else if k == segIdx || segments[k - 1].isInsideWord,
+                    case let start = k == segIdx ? lineStart : Int(segments[k - 1].end),
+                    let (end, used) = breakInside(start..<Int(seg.end), available: availW - lineW, isLineEmpty: k == segIdx)
+                {
+                    if end > start { lineMetrics.formMax(segMetrics) }
+                    emit(lineStart, end, visibleWidth: lineW + used, metrics: lineMetrics, isHardBreak: false)
+                    lineStart = end
+                    segIdx = k
+                    remainder = seg
+                    remainder?.visibleWidth -= Float(used)
+                    remainder?.totalWidth -= Float(used)
                 } else {
                     segIdx = k
                     breaksInside = true
@@ -468,57 +475,34 @@ struct LineFitter {
         }
     }
 
-    /// Adds the lines that `word` fills from `lineStart` on, moves `lineStart` after them and returns what is left
-    /// of the word. Returns `nil` if only Core Text knows where the line at `lineStart` ends: outside of plain ASCII, the
-    /// width of a character can depend on more than the ones beside it.
-    private mutating func breakByCharacters(
-        _ word: PreparedSegment, from lineStart: inout Int, of para: PreparedText.Paragraph
-    ) -> PreparedSegment? {
-        guard !para.hasBiDiUnits else { return nil }
+    /// Where a line with room for `available` ends in `range`, a piece of a word, and how wide that part is. The last
+    /// character always stays for the next line. Returns `nil` if only Core Text knows, or if nothing fits on an empty line.
+    private mutating func breakInside(
+        _ range: Range<Int>, available: Double, isLineEmpty: Bool
+    ) -> (end: Int, width: Double)? {
+        guard range.count <= PreparedText.wordPieceLength, !hasBiDiUnits else { return nil }
         let runs = prepared.runs
-        let end = Int(word.end)
-        var unit = lineStart
-        var (total, visible, metrics) = (0.0, 0.0, LineFontMetrics.zero)
-        var available = availableWidth
-        while unit < end {
-            let pieceEnd = min(end, unit + Self.characterPieceLength)
-            // With the characters beside it, which it can be kerned with.
-            let range = max(0, unit - 1)..<min(paragraphLength, pieceEnd + 1)
-            var units = [UInt16](repeating: 0, count: range.count)
-            ns.getCharacters(&units, range: NSRange(location: base + range.lowerBound, length: range.count))
-            let runSlice =
-                StyledRun.firstIndex(endingAfter: base + range.lowerBound, in: runs)..<(StyledRun.firstIndex(endingAfter: base + range.upperBound - 1, in: runs) + 1)
-            let tables = runs[runSlice].map { FontWidthTable.table(for: $0.font) }
-            guard units.allSatisfy({ $0 < 0x80 }), !tables.contains(where: \.hasASCIILigatures) else { return nil }
-            var measurer = ParagraphMeasurer(
-                units: units, text: ns, start: base + range.lowerBound, runs: runs, runSlice: runSlice, tables: tables,
-                hasBiDi: false, nonASCIICount: 0)
-            if range.lowerBound < unit { _ = measurer.next() }
-            while unit < pieceEnd {
-                let (width, unitMetrics) = measurer.next()
-                let character = units[unit - range.lowerBound]
-                // Only spaces and the line's end are not, and they come after the word.
-                if character > 0x20 {
-                    // A line takes at least one character.
-                    if Double(Float(total + Double(width))) > available, unit > lineStart {
-                        emit(lineStart, unit, visibleWidth: total, metrics: metrics, isHardBreak: false)
-                        if reachedLineLimit { return nil }
-                        lineStart = unit
-                        available = availableWidth
-                        (total, metrics) = (0, .zero)
-                    }
-                    visible = total + Double(width)
-                }
-                if !TextLayoutEngine.endsLine(character) { total += Double(width) }
-                if unitMetrics != metrics { metrics.formMax(unitMetrics) }
-                unit += 1
-            }
+        if characterRun.map({ !runs[$0.index].range.contains(base + range.lowerBound) }) ?? true {
+            let index = StyledRun.firstIndex(endingAfter: base + range.lowerBound, in: runs)
+            characterRun = (index, FontWidthTable.table(for: runs[index].font))
         }
-        guard metrics == para.metrics(of: word), Double(Float(visible)) <= available else { return nil }
-        var rest = word
-        rest.totalWidth = Float(total)
-        rest.visibleWidth = Float(visible)
-        return rest
+        guard let (index, table) = characterRun, !table.hasASCIILigatures,
+            runs[index].range.upperBound >= base + range.upperBound
+        else { return nil }
+        // With the characters beside them, which they can be kerned with.
+        let low = max(0, range.lowerBound - 1)
+        let count = min(paragraphLength, range.upperBound + 1) - low
+        ns.getCharacters(&characterUnits, range: NSRange(location: base + low, length: count))
+        guard characterUnits[(range.lowerBound - low)..<(range.upperBound - low)].allSatisfy({ $0 < 0x80 }) else { return nil }
+        let kerned = StyledRun.kerningRange(ofRunAt: index, in: runs, from: base + low, count: count, table: table)
+        var (end, width) = (range.lowerBound, 0.0)
+        // Spaces and the line's end come after the word.
+        while end + 1 < range.upperBound, characterUnits[end + 1 - low] > 0x20 {
+            let next = width + Double(table.asciiWidth(at: end - low, in: characterUnits, kerned: kerned))
+            if next > available, !isLineEmpty || end > range.lowerBound { break }
+            (end, width) = (end + 1, next)
+        }
+        return isLineEmpty && end == range.lowerBound ? nil : (end, width)
     }
 
     static func visibleWidth(of line: CTLine, isRTL: Bool = false) -> Double {

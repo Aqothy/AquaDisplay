@@ -294,22 +294,12 @@ struct ParagraphMeasurer {
             { asciiRun += 1 }
             let runUpper = runs[runSlice.lowerBound + asciiRun].range.upperBound
             let table = tables[asciiRun]
-            let kerned =
-                table.hasASCIIKerning
-                ? StyledRun.kerningRange(ofRunAt: runSlice.lowerBound + asciiRun, in: runs) : 0..<0
-            let kerningEnd = min(units.count, kerned.upperBound - start)
+            let kerned = StyledRun.kerningRange(
+                ofRunAt: runSlice.lowerBound + asciiRun, in: runs, from: start, count: units.count, table: table)
             let chunkEnd = min(span.upperBound, max(unit + 1, runUpper - start))
             for j in unit..<chunkEnd {
                 metrics[j] = table.baseMetrics
-                let code = Int(units[j])
-                var w = table.asciiWidths[code]
-                if j + 1 < kerningEnd, units[j + 1] < FontWidthTable.asciiCount {
-                    w += table.asciiKern[FontWidthTable.kernIndex(code, Int(units[j + 1]))]
-                    if code == 0x3A, j > 0, kerned.contains(start + j - 1) {
-                        w += table.raisedColonShift(Int(units[j - 1]), Int(units[j + 1]))
-                    }
-                }
-                widths[j] = w
+                widths[j] = table.asciiWidth(at: j, in: units, kerned: kerned)
             }
             unit = chunkEnd
         }

@@ -25,27 +25,29 @@ struct PreparedSegment: Equatable, Sendable {
     var visibleWidth: Float
     // Bits 0..12 = metrics index (0 = zero, 1 = paragraph default, 2+ = extraMetrics[i-2]);
     // bit 13 = isPrimaryOpp, bit 14 = isHardBreak,
-    // bit 15 = hasTrailingSpace (when !isHardBreak) or nextLineIsRTL (when isHardBreak).
-    var metricsAndFlags: UInt16
+    // bit 15 = hasTrailingSpace (when !isHardBreak) or nextLineIsRTL (when isHardBreak), bit 16 = isInsideWord.
+    var metricsAndFlags: UInt32
 
     @inline(__always) var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
     @inline(__always) var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
     @inline(__always) var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
     @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0xC000) == 0x8000 }
     @inline(__always) var nextLineIsRTL: Bool { (metricsAndFlags & 0xC000) == 0xC000 }
+    /// Whether a long word goes on after this piece of it.
+    @inline(__always) var isInsideWord: Bool { (metricsAndFlags & 0x10000) != 0 }
 
     @inline(__always)
     init(
         end: Int, totalWidth: Double, visibleWidth: Double, metricsIndex: UInt16,
-        isPrimaryOpp: Bool, isHardBreak: Bool, hasTrailingSpace: Bool, nextLineIsRTL: Bool
+        isPrimaryOpp: Bool, isHardBreak: Bool, hasTrailingSpace: Bool, nextLineIsRTL: Bool, isInsideWord: Bool
     ) {
         self.end = UInt32(end)
         self.totalWidth = Float(totalWidth)
         self.visibleWidth = Float(visibleWidth)
         let bit15 = isHardBreak ? nextLineIsRTL : hasTrailingSpace
         metricsAndFlags =
-            (metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
-            | (bit15 ? 0x8000 : 0)
+            UInt32(metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
+            | (bit15 ? 0x8000 : 0) | (isInsideWord ? 0x10000 : 0)
     }
 }
 
@@ -561,8 +563,22 @@ public final class PreparedText: Sendable {
         var segs: [PreparedSegment] = []
         segs.reserveCapacity(primaryOpps.count + 4)
         var currentBiDiIsRTL = isRTL
-        func emit(_ segStart: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
+        func emit(_ start: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
+            var segStart = start
             let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
+            // Lines end inside a long word, so it is measured in pieces. Core Text breaks other words, where a
+            // character's width can depend on more than the ones beside it.
+            if visEnd - segStart > Self.wordPieceLength, !hasBiDiUnits, units[segStart..<visEnd].allSatisfy({ $0 < 0x80 }) {
+                while visEnd - segStart > Self.wordPieceLength {
+                    segStart += Self.wordPieceLength
+                    let piece = measurer.nextSegment(to: segStart, visibleEnd: segStart)
+                    segs.append(
+                        PreparedSegment(
+                            end: segStart, totalWidth: piece.total, visibleWidth: piece.visible,
+                            metricsIndex: segmentMetrics.index(of: piece.metrics), isPrimaryOpp: false,
+                            isHardBreak: false, hasTrailingSpace: false, nextLineIsRTL: false, isInsideWord: true))
+                }
+            }
             let (tot, vis, m) = measurer.nextSegment(to: segEnd, visibleEnd: visEnd)
             if isHard, hasBiDiUnits, segEnd < pLen,
                 TextLayoutEngine.isBiDiParagraphSeparator(units[segEnd - 1])
@@ -576,7 +592,7 @@ public final class PreparedText: Sendable {
                     metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
                     isHardBreak: isHard,
                     hasTrailingSpace: trailing.contains(where: FontWidthTable.isBreakableWhitespace),
-                    nextLineIsRTL: isHard && currentBiDiIsRTL))
+                    nextLineIsRTL: isHard && currentBiDiIsRTL, isInsideWord: false))
         }
         var prev = 0
         for opp in primaryOpps where opp > prev {
@@ -636,6 +652,9 @@ public final class PreparedText: Sendable {
         if out.last != range.length { out.append(range.length) }
         return out
     }
+
+    /// How many characters of a long word are measured together.
+    static let wordPieceLength = 32
 
     // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
     private final class TokenizerPool: Sendable {

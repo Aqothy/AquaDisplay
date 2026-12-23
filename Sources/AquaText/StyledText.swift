@@ -35,6 +35,13 @@ public struct StyledRun: Equatable, Sendable {
         return low
     }
 
+    /// The characters of a text from `start`, `count` long, that can be kerned with one of run `index`.
+    static func kerningRange(ofRunAt index: Int, in runs: [StyledRun], from start: Int, count: Int, table: FontWidthTable) -> Range<Int> {
+        guard table.hasASCIIKerning else { return 0..<0 }
+        let range = kerningRange(ofRunAt: index, in: runs).clamped(to: start..<(start + count))
+        return (range.lowerBound - start)..<(range.upperBound - start)
+    }
+
     /// The characters that can be kerned with one of run `index`: its own, and the nearest of the runs
     /// beside it that are shaped alike, as when only the color changes.
     static func kerningRange(ofRunAt index: Int, in runs: [StyledRun]) -> Range<Int> {
