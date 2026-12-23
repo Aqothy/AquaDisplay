@@ -86,7 +86,7 @@ public final class DisplayController {
     @ObservationIgnored var shownFor: (constraint: DisplaySizeConstraint, themeVersion: Int)?
     @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
     /// `nil` once the first screen is shown.
-    @ObservationIgnored private(set) var reveal: RevealState? = RevealState()
+    @ObservationIgnored var reveal: RevealState? = RevealState()
     @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     @ObservationIgnored var lastRequestedFrameUpdates = false
