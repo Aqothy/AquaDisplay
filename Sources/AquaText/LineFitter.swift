@@ -10,6 +10,7 @@ struct LineFitter {
     // Segment widths are measured independently and can differ slightly from the shaped truncated line.
     private static let truncationWidthSlack = 32.0
     private static let breakContextLength = 64
+    private static let characterPieceLength = 4_096
 
     let prepared: PreparedText
     let width: CGFloat
@@ -368,6 +369,8 @@ struct LineFitter {
         var segIdx = 0
         var lineStart = 0
         var breaksInside = false
+        // What is left of a word whose start is on the lines before.
+        var rest: PreparedSegment?
 
         while segIdx < count && !reachedLineLimit {
             let availW = availableWidth
@@ -379,6 +382,11 @@ struct LineFitter {
             var lastPrimaryMetrics = LineFontMetrics.zero
             var lineMetrics = LineFontMetrics.zero
 
+            if breaksInside, segIdx == 0 || lineStart >= Int(segments[segIdx - 1].end) {
+                rest = breakByCharacters(segments[segIdx], from: &lineStart, of: para)
+                if reachedLineLimit { return }
+                breaksInside = rest == nil
+            }
             if breaksInside {
                 // Long segments in a row go together, so that Core Text shapes them once.
                 var last = segIdx
@@ -389,9 +397,11 @@ struct LineFitter {
                 continue
             }
 
+            let first = rest ?? segments[segIdx]
+            rest = nil
             var broke = false
             while k < count {
-                let seg = segments[k]
+                let seg = k == segIdx ? first : segments[k]
                 let segMetrics = para.metrics(of: seg)
                 let candidateVisW =
                     seg.visibleWidth > 0 ? lineW + Double(seg.visibleWidth) : lineVisW
@@ -407,8 +417,7 @@ struct LineFitter {
                     break
                 }
                 let nextW = lineW + Double(seg.totalWidth)
-                // A line takes at least one character.
-                if nextW <= availW || k == segIdx && seg.isInsideWord {
+                if nextW <= availW {
                     lineMetrics.formMax(segMetrics)
                     lineVisW = candidateVisW
                     if seg.isPrimaryOpp {
@@ -443,11 +452,6 @@ struct LineFitter {
                         isHardBreak: false)
                     lineStart = end
                     segIdx = lastPrimary + 1
-                } else if k > segIdx, segments[k - 1].isInsideWord {
-                    let end = Int(segments[k - 1].end)
-                    emit(lineStart, end, visibleWidth: lineVisW, metrics: lineMetrics, isHardBreak: false)
-                    lineStart = end
-                    segIdx = k
                 } else {
                     segIdx = k
                     breaksInside = true
@@ -462,6 +466,59 @@ struct LineFitter {
                 segIdx = count
             }
         }
+    }
+
+    /// Adds the lines that `word` fills from `lineStart` on, moves `lineStart` after them and returns what is left
+    /// of the word. Returns `nil` if only Core Text knows where the line at `lineStart` ends: outside of plain ASCII, the
+    /// width of a character can depend on more than the ones beside it.
+    private mutating func breakByCharacters(
+        _ word: PreparedSegment, from lineStart: inout Int, of para: PreparedText.Paragraph
+    ) -> PreparedSegment? {
+        guard !para.hasBiDiUnits else { return nil }
+        let runs = prepared.runs
+        let end = Int(word.end)
+        var unit = lineStart
+        var (total, visible, metrics) = (0.0, 0.0, LineFontMetrics.zero)
+        var available = availableWidth
+        while unit < end {
+            let pieceEnd = min(end, unit + Self.characterPieceLength)
+            // With the characters beside it, which it can be kerned with.
+            let range = max(0, unit - 1)..<min(paragraphLength, pieceEnd + 1)
+            var units = [UInt16](repeating: 0, count: range.count)
+            ns.getCharacters(&units, range: NSRange(location: base + range.lowerBound, length: range.count))
+            let runSlice =
+                StyledRun.firstIndex(endingAfter: base + range.lowerBound, in: runs)..<(StyledRun.firstIndex(endingAfter: base + range.upperBound - 1, in: runs) + 1)
+            let tables = runs[runSlice].map { FontWidthTable.table(for: $0.font) }
+            guard units.allSatisfy({ $0 < 0x80 }), !tables.contains(where: \.hasASCIILigatures) else { return nil }
+            var measurer = ParagraphMeasurer(
+                units: units, text: ns, start: base + range.lowerBound, runs: runs, runSlice: runSlice, tables: tables,
+                hasBiDi: false, nonASCIICount: 0)
+            if range.lowerBound < unit { _ = measurer.next() }
+            while unit < pieceEnd {
+                let (width, unitMetrics) = measurer.next()
+                let character = units[unit - range.lowerBound]
+                // Only spaces and the line's end are not, and they come after the word.
+                if character > 0x20 {
+                    // A line takes at least one character.
+                    if Double(Float(total + Double(width))) > available, unit > lineStart {
+                        emit(lineStart, unit, visibleWidth: total, metrics: metrics, isHardBreak: false)
+                        if reachedLineLimit { return nil }
+                        lineStart = unit
+                        available = availableWidth
+                        (total, metrics) = (0, .zero)
+                    }
+                    visible = total + Double(width)
+                }
+                if !TextLayoutEngine.endsLine(character) { total += Double(width) }
+                if unitMetrics != metrics { metrics.formMax(unitMetrics) }
+                unit += 1
+            }
+        }
+        guard metrics == para.metrics(of: word), Double(Float(visible)) <= available else { return nil }
+        var rest = word
+        rest.totalWidth = Float(total)
+        rest.visibleWidth = Float(visible)
+        return rest
     }
 
     static func visibleWidth(of line: CTLine, isRTL: Bool = false) -> Double {

@@ -889,6 +889,13 @@ struct TextEngineAndRendererTests {
         TextTestRender.assertPixelParity(ours, ref)
     }
 
+    @Test func longWordTakesLittleMemory() {
+        let word = String(repeating: "aGVsbG8+", count: 10_000)
+        let prepared = PreparedText(StyledText(word, font: TextTestFonts.body))
+        #expect(prepared.fit(width: 200).lines.count > 1_000)
+        #expect(prepared.retainedBytes < 2 * word.utf8.count)
+    }
+
     /// Spaces and invisible characters after a word stay on its line, however little room that has. On their own
     /// they would show as a blank one.
     @Test(arguments: ["alpha beta", "é superlongunbrokenidentifier0123456789", "superlongunbrokenidentifiér"], [" ", " \u{FEFF}", "   \u{2028}", " \u{A0}", "\u{A0} \u{A0} "])

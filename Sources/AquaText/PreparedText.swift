@@ -25,29 +25,27 @@ struct PreparedSegment: Equatable, Sendable {
     var visibleWidth: Float
     // Bits 0..12 = metrics index (0 = zero, 1 = paragraph default, 2+ = extraMetrics[i-2]);
     // bit 13 = isPrimaryOpp, bit 14 = isHardBreak,
-    // bit 15 = hasTrailingSpace (when !isHardBreak) or nextLineIsRTL (when isHardBreak), bit 16 = isInsideWord.
-    var metricsAndFlags: UInt32
+    // bit 15 = hasTrailingSpace (when !isHardBreak) or nextLineIsRTL (when isHardBreak).
+    var metricsAndFlags: UInt16
 
     @inline(__always) var metricsIndex: Int { Int(metricsAndFlags & 0x1FFF) }
     @inline(__always) var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
     @inline(__always) var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
     @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0xC000) == 0x8000 }
     @inline(__always) var nextLineIsRTL: Bool { (metricsAndFlags & 0xC000) == 0xC000 }
-    /// Whether this is a character of a long word, after which a line ends only if it holds nothing else.
-    @inline(__always) var isInsideWord: Bool { (metricsAndFlags & 0x10000) != 0 }
 
     @inline(__always)
     init(
         end: Int, totalWidth: Double, visibleWidth: Double, metricsIndex: UInt16,
-        isPrimaryOpp: Bool, isHardBreak: Bool, hasTrailingSpace: Bool, nextLineIsRTL: Bool, isInsideWord: Bool
+        isPrimaryOpp: Bool, isHardBreak: Bool, hasTrailingSpace: Bool, nextLineIsRTL: Bool
     ) {
         self.end = UInt32(end)
         self.totalWidth = Float(totalWidth)
         self.visibleWidth = Float(visibleWidth)
         let bit15 = isHardBreak ? nextLineIsRTL : hasTrailingSpace
         metricsAndFlags =
-            UInt32(metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
-            | (bit15 ? 0x8000 : 0) | (isInsideWord ? 0x10000 : 0)
+            (metricsIndex & 0x1FFF) | (isPrimaryOpp ? 0x2000 : 0) | (isHardBreak ? 0x4000 : 0)
+            | (bit15 ? 0x8000 : 0)
     }
 }
 
@@ -557,40 +555,15 @@ public final class PreparedText: Sendable {
             nsString, range: CFRange(location: pStart, length: pLen), reusable: &reusableTokenizer)
         var measurer = ParagraphMeasurer(
             units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
-            tables: fonts.tables)
-        measurer.measure(hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount)
-        let (unitW, unitMetrics) = (measurer.widths, measurer.metrics)
+            tables: fonts.tables, hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount)
 
         var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
         var segs: [PreparedSegment] = []
         segs.reserveCapacity(primaryOpps.count + 4)
         var currentBiDiIsRTL = isRTL
-        let hasLigatures = fonts.tables.contains(where: \.hasASCIILigatures)
-        func emit(_ start: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
-            var segStart = start
+        func emit(_ segStart: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
             let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
-            // A long word can be wider than a line, which then ends between two characters. Core Text finds out
-            // where in other words, where a character's width can depend on more than the one after it.
-            if visEnd - segStart > Self.longWordLength, !hasLigatures, units[segStart..<visEnd].allSatisfy({ $0 < 0x80 }) {
-                for i in segStart..<(visEnd - 1) {
-                    segs.append(
-                        PreparedSegment(
-                            end: i + 1, totalWidth: Double(unitW[i]), visibleWidth: Double(unitW[i]),
-                            metricsIndex: segmentMetrics.index(of: unitMetrics[i]), isPrimaryOpp: false,
-                            isHardBreak: false, hasTrailingSpace: false, nextLineIsRTL: false, isInsideWord: true))
-                }
-                segStart = visEnd - 1
-            }
-            var tot: Double = 0
-            var vis: Double = 0
-            var m = LineFontMetrics.zero
-            for i in segStart..<segEnd {
-                m.formMax(unitMetrics[i])
-                if !TextLayoutEngine.endsLine(units[i]) {
-                    tot += Double(unitW[i])
-                    if i < visEnd { vis = tot }
-                }
-            }
+            let (tot, vis, m) = measurer.nextSegment(to: segEnd, visibleEnd: visEnd)
             if isHard, hasBiDiUnits, segEnd < pLen,
                 TextLayoutEngine.isBiDiParagraphSeparator(units[segEnd - 1])
             {
@@ -603,7 +576,7 @@ public final class PreparedText: Sendable {
                     metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
                     isHardBreak: isHard,
                     hasTrailingSpace: trailing.contains(where: FontWidthTable.isBreakableWhitespace),
-                    nextLineIsRTL: isHard && currentBiDiIsRTL, isInsideWord: false))
+                    nextLineIsRTL: isHard && currentBiDiIsRTL))
         }
         var prev = 0
         for opp in primaryOpps where opp > prev {
@@ -663,9 +636,6 @@ public final class PreparedText: Sendable {
         if out.last != range.length { out.append(range.length) }
         return out
     }
-
-    /// Longer words are measured character by character. Few are, and few lines are too narrow for the others.
-    private static let longWordLength = 24
 
     // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
     private final class TokenizerPool: Sendable {

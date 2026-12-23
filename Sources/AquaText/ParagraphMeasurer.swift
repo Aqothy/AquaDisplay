@@ -2,30 +2,61 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-// Advance and font metrics per UTF-16 unit of a paragraph. Mutating methods avoid Swift's dynamic
-// exclusivity checks on shared locals inside hot loops.
+// Advance and font metrics per UTF-16 unit of a paragraph, from its start to its end. They are measured a piece at
+// a time, because all of them take 16 bytes per unit. Mutating methods avoid Swift's dynamic exclusivity checks on
+// shared locals inside hot loops.
 struct ParagraphMeasurer {
     private static let window = 2_048
     private static let context = 64
+    private static let pieceLength = 16_384
+
+    /// Values for the units measured last.
+    private struct Piece<Value> {
+        private(set) var units = 0..<0
+        private var values: [Value] = []
+
+        mutating func start(_ range: Range<Int>, with value: Value) {
+            values.removeAll(keepingCapacity: true)
+            units = range.lowerBound..<range.lowerBound
+            extend(to: range.upperBound, with: value)
+        }
+
+        mutating func extend(to end: Int, with value: Value) {
+            guard end > units.upperBound else { return }
+            values.append(contentsOf: repeatElement(value, count: end - units.upperBound))
+            units = units.lowerBound..<end
+        }
+
+        subscript(unit: Int) -> Value {
+            @inline(__always) get { values[unit - units.lowerBound] }
+            @inline(__always) _modify { yield &values[unit - units.lowerBound] }
+        }
+    }
 
     let units: [UInt16]
-    private(set) var widths: [Float]
-    private(set) var metrics: [LineFontMetrics]
+    private var widths = Piece<Float>()
+    private var metrics = Piece<LineFontMetrics>()
+    private var nextUnit = 0
+    private let isSparse: Bool
+    /// The direction of the text at the next piece, if there is any right-to-left text.
+    private var direction: CTWritingDirection?
     private let text: NSString
     private let start: Int
     private let runs: [StyledRun]
     private let runSlice: Range<Int>
     private let tables: [FontWidthTable]
     private var asciiRun = 0
+    private var sparseRun: Int
     private var clusterRun = 0
 
     init(
         units: [UInt16], text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
-        tables: [FontWidthTable]
+        tables: [FontWidthTable], hasBiDi: Bool, nonASCIICount: Int
     ) {
         self.units = units
-        widths = [Float](repeating: 0, count: units.count)
-        metrics = [LineFontMetrics](repeating: .zero, count: units.count)
+        isSparse = !hasBiDi && nonASCIICount * 2 < units.count && !tables.contains(where: \.hasASCIILigatures)
+        if hasBiDi { direction = TextLayoutEngine.paragraphIsRTL(text, startingAt: start) ? .rightToLeft : .leftToRight }
+        sparseRun = runSlice.lowerBound
         self.text = text
         self.start = start
         self.runs = runs
@@ -37,65 +68,80 @@ struct ParagraphMeasurer {
         (u >= 0x20 && u < 0x7F) || u == 0x0A || u == 0x0D
     }
 
-    mutating func measure(hasBiDi: Bool, nonASCIICount: Int) {
-        if !hasBiDi && nonASCIICount * 2 < units.count
-            && !tables.contains(where: \.hasASCIILigatures)
-        {
-            measureSparse()
-            return
+    /// The width and metrics of the next unit.
+    @inline(__always)
+    mutating func next() -> (width: Float, metrics: LineFontMetrics) {
+        if nextUnit == widths.units.upperBound {
+            if isSparse { measureSparsePiece() } else { measureWindow() }
         }
+        defer { nextUnit += 1 }
+        return (widths[nextUnit], metrics[nextUnit])
+    }
+
+    /// The width and metrics of the units up to `end`, and how wide they are up to `visibleEnd`.
+    mutating func nextSegment(to end: Int, visibleEnd: Int) -> (total: Double, visible: Double, metrics: LineFontMetrics) {
+        var (total, visible, segmentMetrics) = (0.0, 0.0, LineFontMetrics.zero)
+        while nextUnit < end {
+            let unit = nextUnit
+            let (width, unitMetrics) = next()
+            segmentMetrics.formMax(unitMetrics)
+            if TextLayoutEngine.endsLine(units[unit]) { continue }
+            total += Double(width)
+            if unit < visibleEnd { visible = total }
+        }
+        return (total, visible, segmentMetrics)
+    }
+
+    private mutating func measureWindow() {
         let count = units.count
-        var direction: CTWritingDirection? =
-            hasBiDi
-            ? (TextLayoutEngine.paragraphIsRTL(text, startingAt: start)
-                ? .rightToLeft : .leftToRight) : nil
-        var windowStart = 0
-        while windowStart < count {
-            var windowEnd = min(count, windowStart + Self.window)
-            for k in windowStart..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
-                windowEnd =
-                    units[k] == 0x0D && k + 1 < count && units[k + 1] == 0x0A ? k + 2 : k + 1
-                break
-            }
-            let low =
-                windowStart > 0 && !TextLayoutEngine.endsLine(units[windowStart - 1])
-                ? max(0, windowStart - Self.context) : windowStart
-            var high =
-                windowEnd < count && !TextLayoutEngine.endsLine(units[windowEnd - 1])
-                ? min(count, windowEnd + Self.context) : windowEnd
-            for k in windowEnd..<high where TextLayoutEngine.endsLine(units[k]) {
-                high = k
-                break
-            }
-            let slice = StyledText.attributedSlice(
-                of: text, range: (start + low)..<(start + high), runs: runs,
-                baseWritingDirection: direction)
-            accumulate(
-                CTLineCreateWithAttributedString(slice),
-                isRTL: direction == .rightToLeft,
-                valid: windowStart..<windowEnd
-            ) { low + $0 }
-            fillClusterMetrics(windowStart..<windowEnd)
-            if hasBiDi && windowEnd < count
-                && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
-            {
-                direction =
-                    TextLayoutEngine.paragraphIsRTL(text, startingAt: start + windowEnd)
-                    ? .rightToLeft : .leftToRight
-            }
-            windowStart = windowEnd
+        let windowStart = nextUnit
+        var windowEnd = min(count, windowStart + Self.window)
+        for k in windowStart..<windowEnd where TextLayoutEngine.endsLine(units[k]) {
+            windowEnd =
+                units[k] == 0x0D && k + 1 < count && units[k + 1] == 0x0A ? k + 2 : k + 1
+            break
+        }
+        widths.start(windowStart..<windowEnd, with: 0)
+        metrics.start(windowStart..<windowEnd, with: .zero)
+        let low =
+            windowStart > 0 && !TextLayoutEngine.endsLine(units[windowStart - 1])
+            ? max(0, windowStart - Self.context) : windowStart
+        var high =
+            windowEnd < count && !TextLayoutEngine.endsLine(units[windowEnd - 1])
+            ? min(count, windowEnd + Self.context) : windowEnd
+        for k in windowEnd..<high where TextLayoutEngine.endsLine(units[k]) {
+            high = k
+            break
+        }
+        let slice = StyledText.attributedSlice(
+            of: text, range: (start + low)..<(start + high), runs: runs,
+            baseWritingDirection: direction)
+        accumulate(
+            CTLineCreateWithAttributedString(slice),
+            isRTL: direction == .rightToLeft,
+            valid: windowStart..<windowEnd
+        ) { low + $0 }
+        fillClusterMetrics(windowStart..<windowEnd)
+        if direction != nil && windowEnd < count
+            && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
+        {
+            direction =
+                TextLayoutEngine.paragraphIsRTL(text, startingAt: start + windowEnd)
+                ? .rightToLeft : .leftToRight
         }
     }
 
     // Pure-ASCII words come straight from FontWidthTable; unique non-ASCII tokens batch into U+FFFC-separated CTLines.
-    private mutating func measureSparse() {
+    private mutating func measureSparsePiece() {
         let count = units.count
         var batch: [SparseToken] = []
         var batchLen = 0
-        var pos = 0
-        var runCursor = runSlice.lowerBound
+        var pos = nextUnit
+        let pieceEnd = min(count, pos + Self.pieceLength)
+        widths.start(pos..<pieceEnd, with: 0)
+        metrics.start(pos..<pieceEnd, with: .zero)
 
-        while pos < count {
+        while pos < pieceEnd {
             let tokStart = pos
             var isASCII = true
             if units[pos] == 0x20, pos + 1 < count, units[pos + 1] >= 0x80 {
@@ -107,6 +153,7 @@ struct ParagraphMeasurer {
                 pos += 1
                 if u == 0x20 || u == 0x0A || u == 0x0D { break }
                 if !Self.isSafeASCII(u) { isASCII = false }
+                if isASCII, pos - tokStart == Self.pieceLength { break }
             }
             var tokEnd = pos
             if isASCII, tokEnd - 1 > tokStart, units[tokEnd - 1] == 0x20, tokEnd < count,
@@ -115,19 +162,21 @@ struct ParagraphMeasurer {
                 tokEnd -= 1
                 pos = tokEnd
             }
+            widths.extend(to: tokEnd, with: 0)
+            metrics.extend(to: tokEnd, with: .zero)
             if isASCII {
                 measureASCII(tokStart..<tokEnd)
                 continue
             }
 
             let tokLen = tokEnd - tokStart
-            while runCursor + 1 < runSlice.upperBound,
-                runs[runCursor].range.upperBound <= start + tokStart
-            { runCursor += 1 }
-            let tblIdx = runCursor - runSlice.lowerBound
-            let runEnd = runs[runCursor].range.upperBound - start
+            while sparseRun + 1 < runSlice.upperBound,
+                runs[sparseRun].range.upperBound <= start + tokStart
+            { sparseRun += 1 }
+            let tblIdx = sparseRun - runSlice.lowerBound
+            let runEnd = runs[sparseRun].range.upperBound - start
             var shapedEnd = tokEnd
-            var lastRun = runCursor
+            var lastRun = sparseRun
             while runs[lastRun].range.upperBound < start + tokEnd { lastRun += 1 }
             if units[tokEnd - 1] == 0x20,
                 tokEnd < min(count, StyledRun.kerningRange(ofRunAt: lastRun, in: runs).upperBound - start)
@@ -229,7 +278,7 @@ struct ParagraphMeasurer {
             fillClusterMetrics(item.span)
             if let key = item.cacheKey {
                 tables[item.tableIndex].storeSparseWord(
-                    .init(widths: Array(widths[item.span]), metrics: Array(metrics[item.span])),
+                    .init(widths: item.span.map { widths[$0] }, metrics: item.span.map { metrics[$0] }),
                     for: key)
             }
         }
