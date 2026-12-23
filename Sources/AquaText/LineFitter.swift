@@ -183,8 +183,7 @@ struct LineFitter {
             ? indent
             : TextLayoutEngine.lineOriginX(
                 indent: indent, lineWidth: lineWidth, availableWidth: width,
-                isRTL: alignsRTL && bidiIsRTL,
-                alignment: alignment)
+                isRTL: alignsRTL && bidiIsRTL, wraps: wraps, alignment: alignment)
         lines.append(
             TextLine(
                 top: y, baseline: baseline, height: lineHeight, x: x, width: lineWidth,

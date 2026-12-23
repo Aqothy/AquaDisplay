@@ -29,6 +29,46 @@ struct ParagraphDirectionTests {
         return origin.x > width / 2
     }
 
+    /// Each line starts where Core Text's frame puts it, also where a tab the line wrapped at, or a
+    /// letter wider than the view, doesn't fit. Left-to-right text differs by design when centered or
+    /// trailing: Core Text makes room for a tab at the end, which nobody sees.
+    @Test(arguments: [
+        "שלום עולם alpha \tindent foo", "שלום\t", "שלום עולם שלום\tעולם שלום", "مرحبا بالعالم «quoted» a\tb c",
+    ], [TextAlignment.natural, .leading, .center, .trailing])
+    func linesStartWhereCoreTextStartsThem(text: String, alignment: TextAlignment) throws {
+        var setting: CTTextAlignment =
+            switch alignment {
+            case .leading: .left
+            case .center: .center
+            case .trailing: .right
+            case .natural, .justified: .natural
+            }
+        let style = withUnsafePointer(to: &setting) { value in
+            var alignment = CTParagraphStyleSetting(
+                spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: value)
+            return CTParagraphStyleCreate(&alignment, 1)
+        }
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): Self.font.font,
+                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): style,
+            ])
+        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
+        for width in [6, 30, 40, 75, 100, 130, 180] as [CGFloat] {
+            let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 10_000), transform: nil)
+            let frame = CTFramesetterCreateFrame(framesetter, CFRange(), path, nil)
+            var origins = [CGPoint](repeating: .zero, count: CFArrayGetCount(CTFrameGetLines(frame)))
+            CTFrameGetLineOrigins(frame, CFRange(), &origins)
+            let layout = TextLayoutEngine.layout(StyledText(text, font: Self.font, alignment: alignment), width: width)
+            #expect(layout.lines.count == origins.count)
+            for (line, origin) in zip(layout.lines, origins) {
+                #expect(abs(line.x - origin.x) < 0.01, "\(line.range) at width \(width): \(line.x) instead of \(origin.x)")
+            }
+            #expect(layout.size.width <= width || width == 6 || alignment == .leading || alignment == .center)
+        }
+    }
+
     @Test(arguments: [
         "🇸🇦 مرحبا بكم",  // regional indicators are left-to-right
         "؟ what does this mean",  // Arabic question mark: right-to-left

@@ -186,22 +186,20 @@ public enum TextLayoutEngine {
         width.isFinite && width < unboundedWidth
     }
 
+    /// Where Core Text starts the line. One that wraps can still be wider than its room, at a letter that
+    /// doesn't fit or, right to left, at a tab. It then starts before the room does.
     static func lineOriginX(
-        indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool,
-        alignment: TextAlignment = .natural
+        indent: CGFloat, lineWidth: CGFloat, availableWidth: CGFloat, isRTL: Bool, wraps: Bool,
+        alignment: TextAlignment
     ) -> CGFloat {
-        let finiteWidth = hasFiniteWidth(availableWidth)
-        switch alignment {
-        case .natural, .justified:
-            return isRTL && finiteWidth ? max(indent, availableWidth - lineWidth) : indent
-        case .leading:
-            return indent
-        case .center:
-            guard finiteWidth else { return indent }
-            return indent + max(0, (availableWidth - indent - lineWidth) / 2)
-        case .trailing:
-            guard finiteWidth else { return indent }
-            return max(indent, availableWidth - lineWidth)
+        guard hasFiniteWidth(availableWidth) else { return indent }
+        let room = availableWidth - indent - lineWidth
+        let shift = wraps ? room : max(0, room)
+        return switch alignment {
+        case .natural, .justified: isRTL ? indent + shift : indent
+        case .leading: indent
+        case .center: indent + shift / 2
+        case .trailing: indent + shift
         }
     }
 

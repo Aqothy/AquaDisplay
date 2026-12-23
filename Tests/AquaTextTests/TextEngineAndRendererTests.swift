@@ -288,6 +288,35 @@ struct TextEngineAndRendererTests {
         #expect(abs(try #require(layout.lines.first).width - expected) <= 1)
     }
 
+    /// Every line starts where the one above ends, plus the spacing its paragraph and options ask for.
+    @Test(arguments: [90.0, 200, 2_000])
+    func linesStackWithTheirSpacing(width: Double) throws {
+        var styled = StyledText()
+        for (n, text) in ["one two three four five\n", "naïve 日本語 words here\n", "\n", "last few words"].enumerated() {
+            styled.paragraphs.append(StyledParagraph(start: styled.length, spacingBefore: CGFloat(n * 7)))
+            styled.append(text, font: n == 1 ? TextTestFonts.body.with(bold: true, italic: false) : TextTestFonts.body)
+        }
+        let layout = TextLayoutEngine.layout(styled, width: width, options: TextLayoutOptions(lineSpacing: 3))
+        #expect(layout.lines.first?.top == 0)
+        for (above, line) in zip(layout.lines, layout.lines.dropFirst()) {
+            let spacing = line.isParagraphStart ? styled.paragraphs[line.paragraphIndex].spacingBefore : 0
+            #expect(abs(line.top - (above.top + above.height + 3 + spacing)) < 0.01)
+        }
+        let last = try #require(layout.lines.last)
+        #expect(abs(layout.size.height - (last.top + last.height)) <= 1)
+    }
+
+    @Test func styledTextIsEqualOnlyWhenEverythingIs() {
+        let font = TextTestFonts.body
+        let text = StyledText("same", font: font)
+        #expect(text == StyledText("same", font: font))
+        #expect(text != StyledText("some", font: font))
+        #expect(text != StyledText("same", font: font.with(bold: true, italic: false)))
+        var indented = text
+        indented.paragraphs = [StyledParagraph(start: 0, headIndent: 4)]
+        #expect(text != indented)
+    }
+
     @Test func inlineBackgroundAndClearTextWorkGenerically() throws {
         let font = TextTestFonts.body
         let pillToken = TextColorToken(rawValue: 42)
