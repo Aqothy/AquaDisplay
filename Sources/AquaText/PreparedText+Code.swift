@@ -189,15 +189,18 @@ extension PreparedText {
                     ? hardEnd + 2 : hardEnd + 1
             }
             let (width, metrics): (Float, LineFontMetrics)
-            // Longer lines almost always wrap, and fitting reshapes those, so shaping them here is wasted.
-            // A line that never wraps needs its full width.
+            // Longer lines almost always wrap, and fitting reshapes those, so shaping them here is wasted. Only
+            // fitting knows whether a non-breaking space at the end has room. A line that never wraps needs its width.
+            let trailing = units[visibleEnd(in: units, from: pos, to: hardEnd)..<hardEnd]
+            let isMeasured =
+                hardEnd - pos <= Self.measuredWrappingLineLength && !trailing.contains(where: FontWidthTable.isNonBreakingSpace)
             if !hasBiDi,
                 let ascii = tabbedASCIIWidth(
                     units: units, range: pos..<hardEnd, pStart: pStart, runs: runs,
                     runSlice: runSlice, runCursor: &runCursor, tables: tables)
             {
                 (width, metrics) = ascii
-            } else if !wraps || hardEnd - pos <= Self.measuredWrappingLineLength {
+            } else if !wraps || isMeasured {
                 let dir: CTWritingDirection? =
                     hasBiDi ? (bidiIsRTL ? .rightToLeft : .leftToRight) : nil
                 let slice = StyledText.attributedSlice(

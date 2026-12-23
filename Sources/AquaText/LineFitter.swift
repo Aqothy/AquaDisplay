@@ -419,15 +419,13 @@ struct LineFitter {
                     k += 1
                     continue
                 }
-                // Core Text's space rule: an overflow inside trailing whitespace still ends the line here,
-                // with whatever invisible follows, which would otherwise be a blank line.
-                if seg.hasTrailingSpace, candidateVisW <= availW {
-                    lineMetrics.formMax(segMetrics)
-                    var last = k
-                    while last + 1 < count, !segments[last].isHardBreak, segments[last + 1].visibleWidth == 0 {
-                        last += 1
-                        lineMetrics.formMax(para.metrics(of: segments[last]))
-                    }
+                // Core Text's space rule: an overflow inside trailing whitespace still ends the line here, with
+                // whatever invisible follows. So does one in an invisible rest, which would be a blank line.
+                var last = k
+                while last + 1 < count, !segments[last].isHardBreak, segments[last + 1].visibleWidth == 0 { last += 1 }
+                let isInvisibleRest = seg.visibleWidth == 0 && (last + 1 == count || segments[last].isHardBreak)
+                if seg.hasTrailingSpace || isInvisibleRest, candidateVisW <= availW {
+                    for segment in segments[k...last] { lineMetrics.formMax(para.metrics(of: segment)) }
                     let end = Int(segments[last].end)
                     emit(
                         lineStart, end, visibleWidth: candidateVisW, metrics: lineMetrics,

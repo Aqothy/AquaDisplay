@@ -889,11 +889,11 @@ struct TextEngineAndRendererTests {
         TextTestRender.assertPixelParity(ours, ref)
     }
 
-    /// Spaces and invisible characters after a word that is longer than a line stay on its last line, however
-    /// little room that has. On their own they would show as a blank one.
-    @Test(arguments: [" ", " \u{FEFF}", "   \u{2028}"])
-    func whatFollowsAnOverwideWordAddsNoBlankLine(end: String) {
-        let prepared = PreparedText(StyledText("é superlongunbrokenidentifier0123456789" + end, font: TextTestFonts.body))
+    /// Spaces and invisible characters after a word stay on its line, however little room that has. On their own
+    /// they would show as a blank one.
+    @Test(arguments: ["alpha beta", "é superlongunbrokenidentifier0123456789"], [" ", " \u{FEFF}", "   \u{2028}", " \u{A0}", "\u{A0} \u{A0} "])
+    func whatFollowsAWordAddsNoBlankLine(word: String, end: String) {
+        let prepared = PreparedText(StyledText(word + end, font: TextTestFonts.body))
         for width in stride(from: CGFloat(20), to: 200, by: 0.25) {
             #expect(prepared.fit(width: width).lines.allSatisfy { $0.width > 0 }, "width \(width)")
         }

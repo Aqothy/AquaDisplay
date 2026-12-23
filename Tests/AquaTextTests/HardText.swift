@@ -7,7 +7,7 @@ enum HardText {
         "superlongunbrokenidentifier0123456789 ", "https://AV.To/WaVe+12:30/office/by=Pathé?q=(fluffy)&x=A:B/T.o-V,a ", "line\nnext ", "\n", "\r\n", "\u{2028}",
         "café ", "e\u{301}a ", "Кириллица ", "«quoted» ", "— ", "日本語", "한국어 ", "हिन्दी ", "กู้ ",
         "مرحبا ", "بِسْمِ ", "بالعالم ", "שלום ", "👩🏽‍💻 ", "👨‍👩‍👧", "🇨🇦 ",
-        "\u{2068}bar\u{2069} ", "\u{200E}", "foo\u{2060}bar ", "\u{FEFF}",
+        "\u{2068}bar\u{2069} ", "\u{200E}", "foo\u{2060}bar ", "\u{FEFF}", "10\u{A0}km\u{A0} ", "\u{A0} ",
     ]
 }
 

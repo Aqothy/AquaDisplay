@@ -427,8 +427,11 @@ final class FontWidthTable: @unchecked Sendable {
 
     @inline(__always)
     static func isBreakableWhitespace(_ u: UInt16) -> Bool {
-        isTrailingWhitespace(u) && u != 0xA0 && u != 0x202F
+        isTrailingWhitespace(u) && !isNonBreakingSpace(u)
     }
+
+    @inline(__always)
+    static func isNonBreakingSpace(_ u: UInt16) -> Bool { u == 0xA0 || u == 0x202F }
 
     @inline(__always)
     static func isInvisibleAtLineEnd(_ u: UInt16) -> Bool {

@@ -92,8 +92,9 @@ struct EngineFuzzTests {
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
                         let lower = paragraph.lowerBound + offset
                         // Core Text moves invisible characters that don't fit to a line of their own, which
-                        // would show as a blank line.
-                        if offset > 0, PreparedText.visibleEnd(in: units, from: lower, to: lower + len) == lower {
+                        // would show as a blank line. A non-breaking space is only one if no word follows.
+                        let end = units[lower..<(lower + len)].contains(0xA0) ? paragraph.upperBound : lower + len
+                        if offset > 0, PreparedText.visibleEnd(in: units, from: lower, to: end) == lower {
                             expected[expected.count - 1].range = expected[expected.count - 1].range.lowerBound..<(lower + len)
                         } else {
                             expected.append((lower..<(lower + len), line.visibleWidths(isRTL: paraIsRTL)))

@@ -586,8 +586,7 @@ public final class PreparedText: Sendable {
                     end: segEnd, totalWidth: tot, visibleWidth: vis,
                     metricsIndex: segmentMetrics.index(of: m), isPrimaryOpp: isPrimary,
                     isHardBreak: isHard,
-                    hasTrailingSpace: trailing.contains(where: FontWidthTable.isBreakableWhitespace)
-                        && !trailing.contains { $0 == 0xA0 || $0 == 0x202F },
+                    hasTrailingSpace: trailing.contains(where: FontWidthTable.isBreakableWhitespace),
                     nextLineIsRTL: isHard && currentBiDiIsRTL))
         }
         var prev = 0
@@ -596,6 +595,11 @@ public final class PreparedText: Sendable {
             var i = prev
             while i < opp {
                 let u16 = units[i]
+                // A non-breaking space needs room, unlike the spaces after it, so they are a segment of their own.
+                if i > segStart, FontWidthTable.isNonBreakingSpace(units[i - 1]), FontWidthTable.isInvisibleAtLineEnd(u16) {
+                    emit(segStart, i, isPrimary: false, isHard: false)
+                    segStart = i
+                }
                 if TextLayoutEngine.endsLine(u16) {
                     let breakEnd =
                         (u16 == 0x0D && i + 1 < opp && units[i + 1] == 0x0A) ? i + 2 : i + 1
