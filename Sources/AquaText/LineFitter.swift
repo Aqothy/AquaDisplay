@@ -407,7 +407,8 @@ struct LineFitter {
                     break
                 }
                 let nextW = lineW + Double(seg.totalWidth)
-                if nextW <= availW {
+                // A line takes at least one character.
+                if nextW <= availW || k == segIdx && seg.isInsideWord {
                     lineMetrics.formMax(segMetrics)
                     lineVisW = candidateVisW
                     if seg.isPrimaryOpp {
@@ -442,6 +443,11 @@ struct LineFitter {
                         isHardBreak: false)
                     lineStart = end
                     segIdx = lastPrimary + 1
+                } else if k > segIdx, segments[k - 1].isInsideWord {
+                    let end = Int(segments[k - 1].end)
+                    emit(lineStart, end, visibleWidth: lineVisW, metrics: lineMetrics, isHardBreak: false)
+                    lineStart = end
+                    segIdx = k
                 } else {
                     segIdx = k
                     breaksInside = true

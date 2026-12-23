@@ -30,7 +30,7 @@ struct EngineFuzzTests {
         let pieces = HardText.pieces.filter { !["\u{2028}", "\t"].contains($0) }.map { $0 == "日本語" ? "日本語 " : $0 }
         // ASCII is measured and drawn without Core Text, so a third of the texts are ASCII only.
         let asciiPieces = pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
-        let widths: [CGFloat] = [120, 240, 420, 680]
+        let widths: [CGFloat] = [48, 120, 240, 420, 680]
         let iterations = 200 * Self.scale
 
         for _ in 0..<iterations {
@@ -83,6 +83,7 @@ struct EngineFuzzTests {
                 // Each paragraph breaks where CTTypesetter breaks it, and each line is as wide
                 // as Core Text sets it, trailing whitespace excluded.
                 var expected: [(range: Range<Int>, widths: [CGFloat])] = []
+                var indentsLine = false
                 for (paragraph, typesetter) in zip(paragraphs, typesetters) {
                     let paraIsRTL = TextLayoutEngine.paragraphIsRTL(ns, startingAt: paragraph.lowerBound)
                     var offset = 0
@@ -91,17 +92,33 @@ struct EngineFuzzTests {
                         guard len > 0 else { break }
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
                         let lower = paragraph.lowerBound + offset
+                        let shown = units[lower..<(lower + len)].drop(while: isInvisible)
+                        if offset > 0, shown.startIndex > lower, let first = shown.first, FontWidthTable.isTrailingWhitespace(first) {
+                            indentsLine = true
+                        }
                         // Core Text moves invisible characters that don't fit to a line of their own, which
                         // would show as a blank line. A non-breaking space is only one if no word follows.
                         let end = units[lower..<(lower + len)].contains(0xA0) ? paragraph.upperBound : lower + len
                         if offset > 0, PreparedText.visibleEnd(in: units, from: lower, to: end) == lower {
                             expected[expected.count - 1].range = expected[expected.count - 1].range.lowerBound..<(lower + len)
                         } else {
-                            expected.append((lower..<(lower + len), line.visibleWidths(isRTL: paraIsRTL)))
+                            var widths = line.visibleWidths(isRTL: paraIsRTL)
+                            // Core Text mostly, but not always, kerns the end of a line with the start of the next.
+                            if lower + len < paragraph.upperBound {
+                                func width(_ range: Range<Int>) -> CGFloat {
+                                    let text = StyledText.attributedSlice(of: ns, range: range, runs: styled.runs)
+                                    return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
+                                }
+                                widths.append(width(lower..<(lower + len + 1)) - width((lower + len)..<(lower + len + 1)))
+                            }
+                            expected.append((lower..<(lower + len), widths))
                         }
                         offset += len
                     }
                 }
+                // Core Text can start a line with an invisible character and the spaces after it. They end the line
+                // before it here, so the rest of the line has more room.
+                if indentsLine { continue }
                 let context = "width=\(width) text=\(styled.text.debugDescription)"
                 /// Core Text may start a line with an invisible character and the spaces after it, which belong
                 /// to the end of the line before.
