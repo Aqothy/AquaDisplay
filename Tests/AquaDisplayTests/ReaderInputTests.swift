@@ -239,9 +239,10 @@ struct ReaderInputTests {
         @Test(arguments: [
             ("hello world mom, it's a wrapped paragraph\nsecond (line) x\n\nlast one", 5),
             ("\u{2068}bar\u{2069} qux \u{200E}foo\u{2060}bar\n\u{FEFF}one \u{200E}two\n\u{2068}three\u{2069} four", 3),
+            ("a aGVsbG8gd29ybGQ7IHRoaXMgaXMgYSBrZXk0aGVsbG8gd29ybGQ7IHRoaXMgaXMgYSBrZXk0aGVsbG8gd29ybGQ end", 6),
         ])
         func doubleClicksSelectWhatATextViewDoes(text: String, lines: Int) async throws {
-            let font = try #require(NSFont(name: "Helvetica", size: 16))
+            let font = NSFont.systemFont(ofSize: 16)
             let rig = await Self.makeRig([TextItem(id: "a", styledText: StyledText(text, font: TextFont(font: font)))])
             defer { rig.detach() }
             let reference = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 300))

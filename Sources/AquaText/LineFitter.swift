@@ -41,8 +41,16 @@ struct LineFitter {
     private var hasBiDiUnits = false
     private var isFirstLine = true
     private var bidiIsRTL = false
-    private var characterUnits = [UInt16](repeating: 0, count: PreparedText.wordPieceLength + 2)
-    private var characterRun: (index: Int, table: FontWidthTable)?
+    /// The characters of `range`, all in one run. Those in `kerned` can be kerned with each other.
+    private struct Characters {
+        let range: Range<Int>
+        let table: FontWidthTable
+        /// From `unitsStart` on, which is the character before `range` if there is one.
+        let units: [UInt16]
+        let unitsStart: Int
+        let kerned: Range<Int>
+    }
+    private var characters: Characters?
 
     init(prepared: PreparedText, width: CGFloat, expectedLineCount: Int) {
         self.prepared = prepared
@@ -481,24 +489,27 @@ struct LineFitter {
         _ range: Range<Int>, available: Double, isLineEmpty: Bool
     ) -> (end: Int, width: Double)? {
         guard range.count <= PreparedText.wordPieceLength, !hasBiDiUnits else { return nil }
-        let runs = prepared.runs
-        if characterRun.map({ !runs[$0.index].range.contains(base + range.lowerBound) }) ?? true {
-            let index = StyledRun.firstIndex(endingAfter: base + range.lowerBound, in: runs)
-            characterRun = (index, FontWidthTable.table(for: runs[index].font))
+        let start = base + range.lowerBound
+        if characters.map({ !$0.range.contains(start) || $0.range.upperBound < base + range.upperBound }) ?? true {
+            let runs = prepared.runs
+            let run = StyledRun.firstIndex(endingAfter: start, in: runs)
+            let table = FontWidthTable.table(for: runs[run].font)
+            let low = max(base, start - 1)
+            let high = min(base + paragraphLength, start + 1_024)
+            var units = [UInt16](repeating: 0, count: high - low)
+            ns.getCharacters(&units, range: NSRange(location: low, length: units.count))
+            characters = Characters(
+                range: start..<min(high, runs[run].range.upperBound), table: table, units: units, unitsStart: low,
+                kerned: StyledRun.kerningRange(ofRunAt: run, in: runs, from: low, count: units.count, table: table))
         }
-        guard let (index, table) = characterRun, !table.hasASCIILigatures,
-            runs[index].range.upperBound >= base + range.upperBound
+        guard let characters, !characters.table.hasASCIILigatures, characters.range.upperBound >= base + range.upperBound
         else { return nil }
-        // With the characters beside them, which they can be kerned with.
-        let low = max(0, range.lowerBound - 1)
-        let count = min(paragraphLength, range.upperBound + 1) - low
-        ns.getCharacters(&characterUnits, range: NSRange(location: base + low, length: count))
-        guard characterUnits[(range.lowerBound - low)..<(range.upperBound - low)].allSatisfy({ $0 < 0x80 }) else { return nil }
-        let kerned = StyledRun.kerningRange(ofRunAt: index, in: runs, from: base + low, count: count, table: table)
+        let (units, offset) = (characters.units, base - characters.unitsStart)
+        guard units[(range.lowerBound + offset)..<(range.upperBound + offset)].allSatisfy({ $0 < 0x80 }) else { return nil }
         var (end, width) = (range.lowerBound, 0.0)
         // Spaces and the line's end come after the word.
-        while end + 1 < range.upperBound, characterUnits[end + 1 - low] > 0x20 {
-            let next = width + Double(table.asciiWidth(at: end - low, in: characterUnits, kerned: kerned))
+        while end + 1 < range.upperBound, units[end + 1 + offset] > 0x20 {
+            let next = width + Double(characters.table.asciiWidth(at: end + offset, in: units, kerned: characters.kerned))
             if next > available, !isLineEmpty || end > range.lowerBound { break }
             (end, width) = (end + 1, next)
         }
