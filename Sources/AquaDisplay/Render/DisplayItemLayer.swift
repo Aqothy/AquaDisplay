@@ -293,11 +293,7 @@ final class DisplayItemLayer: CALayer {
                 }
             }
         }
-        guard let appearance = mounted.appearance, mounted.colCount > 0, mounted.rowCount > 0,
-            !rect.isNull, !rect.isEmpty
-        else {
-            return
-        }
+        guard let appearance = mounted.appearance, !rect.isNull, !rect.isEmpty else { return }
         let draws = frameDraws ?? FrameBandDraws()
         defer { if frameDraws == nil { draws.draw() } }
         let minCol = max(0, Int(floor((rect.minX - mounted.paintedRect.minX) / Self.bandWidth)))

@@ -394,15 +394,8 @@ public final class DisplayController {
         reveal.timeoutTask = Task { [weak self] in
             try? await Task.sleep(until: start + Self.revealTimeout, clock: .continuous)
             guard !Task.isCancelled else { return }
-            self?.clearRevealTimeoutTask()
             self?.alignInitialIfPossible()
         }
-        phase = .awaitingReveal(reveal)
-    }
-
-    private func clearRevealTimeoutTask() {
-        guard case .awaitingReveal(var reveal) = phase else { return }
-        reveal.timeoutTask = nil
         phase = .awaitingReveal(reveal)
     }
 

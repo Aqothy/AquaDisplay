@@ -250,6 +250,21 @@ struct BandPlacementTests {
         func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
     }
 
+    /// A layer that showed an item, was put away, and shows it again looks as it did.
+    @Test func aReusedLayerShowsTheSameItemAgain() throws {
+        let content = Painted(backgroundShape: DisplayBackgroundShape(frame: CGRect(x: 0, y: 0, width: 9, height: 9), fill: .secondary))
+        let key = LayoutKey(contentVersion: 0, width: content.size.width, themeVersion: 0)
+        let entry = PreparedEntry(itemID: "row", key: key, content: content)
+        let appearance = DisplayAppearance.testAppearance
+        let layer = mountedLayer(entry, appearance: appearance)
+        let shape = try #require(layer.sublayers?.first { !($0 is DisplayBandLayer) })
+        #expect(!shape.isHidden)
+        layer.resetForReuse()
+        #expect(shape.isHidden)
+        layer.show(itemID: "row", entry: entry, appearance: appearance, scale: 2)
+        #expect(!shape.isHidden)
+    }
+
     /// When wide text grows sideways, only the columns that end elsewhere are drawn again.
     @Test func bandsThatWidenAreDrawnAgain() {
         func entry(_ version: Int, width: CGFloat) -> PreparedEntry {

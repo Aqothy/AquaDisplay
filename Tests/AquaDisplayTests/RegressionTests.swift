@@ -487,11 +487,23 @@ final class RegressionTests {
         #expect(controller.appearance.themeVersion == 2)
     }
 
+    /// Content that isn't ready in a second is shown anyway.
+    @Test func aBlockedListIsShownAfterTheTimeout() async {
+        let controller = DisplayController()
+        controller.isInitialAlignmentBlocked = { _ in true }
+        controller.setItems([GatedItem(id: "a")])
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        controller.attach(host)
+        #expect(!host.isContentVisible)
+        #expect(await eventually(within: .seconds(10)) { host.isContentVisible })
+    }
+
     // MARK: - Layout queue
 
     /// A host's detach sends `cancelAll` from a Task, which can reach the queue after the work a
-    /// later attach submitted. It used to clear that newer work regardless of generation.
-    @Test func staleCancelKeepsNewerBackfill() async {
+    /// later attach submitted. It clears only what is older.
+    @Test(arguments: [1, 3])
+    func aCancelClearsOnlyOlderBackfill(generation: Int) async {
         let delivered = Mutex<[String]>([])
         let queue = LayoutQueue(concurrency: 1) { result, _ in
             if case .prepared(let entry) = result { delivered.withLock { $0.append(entry.itemID) } }
@@ -501,10 +513,28 @@ final class RegressionTests {
         let second = Self.job(GatedItem(id: "second"), priority: 1)
         queue.enqueueBackfill([first, second], generation: 2)
         #expect(await eventually { gate.runs == 1 })
-        queue.enqueueCancelAll(urgentGeneration: 1, backfillGeneration: 1)
+        queue.enqueueCancelAll(urgentGeneration: generation, backfillGeneration: generation)
         await queue.flushMailbox()
         gate.open()
-        #expect(await eventually { delivered.withLock { $0 } == ["first", "second"] })
+        #expect(await eventually { delivered.withLock { $0.first } == "first" })
+        queue.enqueueUrgent([Self.job(GatedItem(id: "last"), priority: 0)], generation: 4)
+        #expect(await eventually { delivered.withLock { $0.last } == "last" })
+        #expect(delivered.withLock { $0 } == (generation == 1 ? ["first", "second", "last"] : ["first", "last"]))
+    }
+
+    /// Items that wait when their view goes away are not prepared for it.
+    @Test func aDetachDropsTheWorkThatWaits() async {
+        let controller = DisplayController(configuration: DisplayConfiguration(concurrency: 1))
+        let gate = Gate()
+        controller.setItems((0..<5).map { GatedItem(id: "\($0)", gate: gate) })
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        controller.attach(host)
+        #expect(await eventually { gate.runs == 1 })
+        controller.detach(host)
+        await controller.queue.flushMailbox()
+        gate.open()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(gate.runs == 1)
     }
 
     /// Each urgent generation starts with the controller's scheduled work, and prefetches add to
