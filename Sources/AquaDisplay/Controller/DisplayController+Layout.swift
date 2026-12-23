@@ -48,12 +48,14 @@ extension DisplayController {
         if !isCurrent, preparedCache[entry.itemID]?.key == expectedKey {
             return
         }
-        if let old = preparedCache.insert(entry) { releaseOffMain(consume old) }
+        let old = preparedCache.insert(entry)
+        let unseen: Set<Int> = isUnseen(old, before: entry) ? [index] : []
+        if let old { releaseOffMain(consume old) }
         // Keep recorded sizes and layout in sync with a current prepared entry.
         if isCurrent {
             measuredItemSizes[entry.itemID] = entry.size
             if layout.size(at: index) != entry.size {
-                if entry.size.height.isFinite { setSizes([(index, entry.size)]) }
+                if entry.size.height.isFinite { setSizes([(index, entry.size)], unseen: unseen) }
             } else {
                 requestPlacement()
             }
@@ -136,6 +138,7 @@ extension DisplayController {
 
     func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
+        defer { shownFor = (layout.constraint(forViewportWidth: viewportWidth), appearance.themeVersion) }
         let indices = layout.indices(overlapping: visible)
         guard !indices.isEmpty, !isPrepared(indices) else { return }
 
@@ -174,16 +177,27 @@ extension DisplayController {
         guard !targets.isEmpty else { return }
         let prepared = concurrentMap(targets) { $0.request.prepare() }
         var updates: [(index: Int, size: CGSize)] = []
+        var unseen: Set<Int> = []
         updates.reserveCapacity(prepared.count)
         var discarded: [PreparedEntry] = []
         for (target, entry) in zip(targets, prepared) {
-            if let old = preparedCache.insert(entry) { discarded.append(old) }
+            let old = preparedCache.insert(entry)
+            if isUnseen(old, before: entry) { unseen.insert(target.index) }
+            if let old { discarded.append(old) }
             measuredItemSizes[entry.itemID] = entry.size
             if entry.size.height.isFinite { updates.append((target.index, entry.size)) }
         }
         releaseOffMain(consume discarded)
-        setSizes(updates)
+        setSizes(updates, unseen: unseen)
         trimPreparedItems()
+    }
+
+    /// Whether the size an item had before `entry` is one the reader never saw: a guess, or from before the
+    /// width or theme that the items in view were last prepared for.
+    private func isUnseen(_ old: PreparedEntry?, before entry: PreparedEntry) -> Bool {
+        guard let old else { return true }
+        return entry.key.constraint == shownFor?.constraint && entry.key.themeVersion == shownFor?.themeVersion
+            && (old.key.constraint != entry.key.constraint || old.key.themeVersion != entry.key.themeVersion)
     }
 
     private func viewportDistance(ofItemAt index: Int, top: CGFloat, screen: CGFloat) -> Int {
@@ -560,6 +574,7 @@ extension DisplayController {
     ) {
         var newlyExpanded: [ExpandedBatchItem] = []
         var sizeUpdates: [(index: Int, size: CGSize)] = []
+        var unseen: Set<Int> = []
         sizeUpdates.reserveCapacity(results.count)
         var heightDeltaSum: CGFloat = 0
         var netHeightDelta: CGFloat = 0
@@ -592,10 +607,12 @@ extension DisplayController {
                 let delta = entry.size.height - layout.size(at: i).height
                 heightDeltaSum += abs(delta)
                 netHeightDelta += delta
-                if let old = preparedCache.insert(entry) { discarded.append(old.content) }
+                let old = preparedCache.insert(entry)
+                if isUnseen(old, before: entry) { unseen.insert(i) }
+                if let old { discarded.append(old.content) }
             }
         }
-        setSizes(sizeUpdates)
+        setSizes(sizeUpdates, unseen: unseen)
         if !newlyExpanded.isEmpty {
             applyExpandedItems(newlyExpanded, shouldSchedule: isAwaitingInitialAlignment)
         }

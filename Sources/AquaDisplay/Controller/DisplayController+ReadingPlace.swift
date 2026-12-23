@@ -12,25 +12,30 @@ struct ReadingPlace: Equatable, Sendable {
     let offsetIntoItem: CGFloat
     let groupID: String
     let offsetIntoGroup: CGFloat
-    // Copied slices so holding a ReadingPlace never shares ItemIndex's arrays and triggers COW on splice.
-    var idsAbove: [String] = []
-    var groupsAbove: [String] = []
+    let viewportTop: CGFloat
+    // Copied slices so a splice's ReadingPlace never shares ItemIndex's arrays and triggers COW.
+    /// The items around the anchor, in case the mutation removes it, and the anchor's index in them.
+    var ids: [String] = []
+    var groups: [String] = []
+    var anchorIndex = 0
 }
 
 extension DisplayController {
     /// Captures a scroll anchor for the viewport whose top is at document y-coordinate `top`.
     ///
-    /// `includeFallbacks` records the items above the anchor in case the mutation removes it;
-    /// `replacingRange` narrows that capture to the splice, the only items a splice can remove.
+    /// `includeFallbacks` records the items around the anchor in case the mutation removes it;
+    /// `replacingRange` narrows that capture to the splice, the only items a splice can remove. `unseen`
+    /// items give way to those the reader sees, which they would push away as they get their real sizes.
     func readingPlace(
-        atViewportTop top: CGFloat, includeFallbacks: Bool = true, replacingRange: Range<Int>? = nil
+        atViewportTop top: CGFloat, includeFallbacks: Bool = true, replacingRange: Range<Int>? = nil,
+        unseen: Set<Int> = []
     ) -> ReadingPlace? {
         itemIndex.readingPlace(
             atViewportTop: top, height: anchoredHeight, in: layout, includeFallbacks: includeFallbacks,
-            replacingRange: replacingRange)
+            replacingRange: replacingRange, unseen: unseen)
     }
 
-    var anchoredHeight: CGFloat { (host?.viewport ?? lastViewport)?.visibleHeight ?? 0 }
+    var anchoredHeight: CGFloat { host?.viewport?.visibleHeight ?? Self.fallbackScreenHeight }
 
     func offset(for place: ReadingPlace) -> CGFloat? { itemIndex.offset(for: place, in: layout) }
     func offset(for saved: DisplaySavedPlace) -> CGFloat? { itemIndex.offset(for: saved, in: layout) }
@@ -40,9 +45,10 @@ extension DisplayLayout {
     /// The item a viewport `height` points tall with its top at `top` anchors on, chosen as
     /// browsers choose a scroll anchor: the first item in order that is at least partly visible
     /// (https://drafts.csswg.org/css-scroll-anchoring/#anchor-node-selection). `nil` when none is.
-    func anchorIndex(atViewportTop top: CGFloat, height: CGFloat) -> Int? {
+    func anchorIndex(atViewportTop top: CGFloat, height: CGFloat, unseen: Set<Int> = []) -> Int? {
         let viewport = CGRect(x: 0, y: top, width: max(1, contentSize.width), height: max(1, height))
-        return indices(overlapping: viewport).first
+        let visible = indices(overlapping: viewport)
+        return visible.first { !unseen.contains($0) } ?? visible.first
     }
 }
 
@@ -51,22 +57,22 @@ extension DisplayLayout {
 extension ItemIndex {
     func readingPlace(
         atViewportTop top: CGFloat, height: CGFloat, in layout: any DisplayLayout, includeFallbacks: Bool,
-        replacingRange: Range<Int>?
+        replacingRange: Range<Int>?, unseen: Set<Int> = []
     ) -> ReadingPlace? {
-        guard let idx = layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
+        guard let idx = layout.anchorIndex(atViewportTop: top, height: height, unseen: unseen) else { return nil }
         let group = groupID(at: idx)
         let start = groupStart(for: group) ?? idx
         let fallbacks: Range<Int> =
             if let range = replacingRange {
-                range.contains(idx) ? max(0, range.lowerBound - 1)..<idx : 0..<0
+                range.contains(idx) ? max(0, range.lowerBound - 1)..<min(ids.count, range.upperBound + 1) : 0..<0
             } else {
-                includeFallbacks ? 0..<idx : 0..<0
+                includeFallbacks ? 0..<ids.count : 0..<0
             }
         return ReadingPlace(
             anchorID: ids[idx], offsetIntoItem: top - layout.frame(forItemAt: idx).minY,
             groupID: group, offsetIntoGroup: top - layout.frame(forItemAt: start).minY,
-            idsAbove: Array(ids[fallbacks]),
-            groupsAbove: hasCustomGroups ? groupSlice(fallbacks) : [])
+            viewportTop: top, ids: Array(ids[fallbacks]), groups: hasCustomGroups ? groupSlice(fallbacks) : [],
+            anchorIndex: idx - fallbacks.lowerBound)
     }
 
     func offset(for place: ReadingPlace, in layout: any DisplayLayout) -> CGFloat? {
@@ -77,13 +83,18 @@ extension ItemIndex {
             let startY = layout.frame(forItemAt: start).minY
             return startY + min(place.offsetIntoGroup, groupBottom(from: start, in: layout) - startY)
         }
-        for i in place.idsAbove.indices.reversed() {
-            if let kept = index(for: place.idsAbove[i]) { return layout.frame(forItemAt: kept).maxY }
-            if hasCustomGroups,
-                let start = groupStart(
-                    for: i < place.groupsAbove.count ? place.groupsAbove[i] : place.idsAbove[i])
-            {
-                return groupBottom(from: start, in: layout)
+        guard !place.ids.isEmpty else { return nil }
+        func start(ofGroupAt i: Int) -> Int? {
+            hasCustomGroups ? groupStart(for: place.groups.isEmpty ? place.ids[i] : place.groups[i]) : nil
+        }
+        for i in (0..<place.anchorIndex).reversed() {
+            if let kept = index(for: place.ids[i]) { return layout.frame(forItemAt: kept).maxY }
+            if let start = start(ofGroupAt: i) { return groupBottom(from: start, in: layout) }
+        }
+        // Everything above went too: don't skip what stays below, whose first item may be on screen.
+        for i in (place.anchorIndex + 1)..<place.ids.count {
+            if let kept = index(for: place.ids[i]) ?? start(ofGroupAt: i) {
+                return min(place.viewportTop, layout.frame(forItemAt: kept).minY)
             }
         }
         return nil

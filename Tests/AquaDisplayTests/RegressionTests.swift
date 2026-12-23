@@ -474,7 +474,99 @@ final class RegressionTests {
         controller.frameDidTick()
         #expect(controller.endJump == nil)
         // Drain quiet frames so activity returns to idle and frame updates turn off.
-        for _ in 0...DisplayController.quietFramesToResume { controller.frameDidTick() }
+        for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
+        #expect(!host.needsFrameUpdates)
+    }
+
+    /// A jump before the first screen is ready replaces the place it was to open at.
+    @Test func aJumpBeforeTheRevealOpensAtTheEnd() async {
+        let controller = makeController()
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        controller.restoreSavedPlace(DisplaySavedPlace(anchorID: "20", offsetIntoItem: 0, groupID: "20", offsetIntoGroup: 0))
+        controller.jumpToEnd(animated: false)
+        #expect(controller.pendingRestorePlace == nil)
+    }
+
+    /// The end keeps moving while a reply streams in. A jump there must arrive, and stay.
+    @Test func aJumpToTheEndFollowsIt() async {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)))
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        controller.attach(host)
+        #expect(await eventually { host.isContentVisible })
+        host.simulateReaderScroll(to: 200, controller: controller)
+        #expect(!controller.isFollowing)
+        controller.jumpToEnd(animated: false)
+        #expect(controller.isFollowing)
+        controller.setItems((0..<41).map { GatedItem(id: "\($0)") })
+        #expect(host.viewportTop == 1_340)
+    }
+
+    /// A jump that a fold cuts short, or that comes while the view is folded, arrives when it opens again.
+    @Test(arguments: [false, true])
+    func aJumpArrivesWhenTheViewUnfolds(jumpsFirst: Bool) async {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)))
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        controller.attach(host)
+        #expect(await eventually { host.isContentVisible })
+        host.simulateReaderScroll(to: 200, controller: controller)
+        host.animatesJumps = true
+        let viewport = host.viewport
+        if jumpsFirst { controller.jumpToEnd(animated: true) }
+        host.viewport = nil
+        controller.viewportDidChange()
+        if !jumpsFirst { controller.jumpToEnd(animated: true) }
+        #expect(controller.endJump == nil)
+        host.viewport = viewport
+        controller.viewportDidChange()
+        #expect(host.viewportTop == 1_300)
+    }
+
+    /// Without pinning too, a jump before the reveal or while folded is kept.
+    @Test(arguments: [false, true])
+    func aJumpNeedsNoPinning(isRevealed: Bool) async {
+        let controller = makeController()
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        if isRevealed {
+            await settle(controller)
+            host.viewport = nil
+            controller.viewportDidChange()
+        }
+        controller.jumpToEnd(animated: false)
+        #expect(!isRevealed || controller.savedPlace()?.anchorID == "39")
+        host.viewport = Self.viewport
+        controller.viewportDidChange()
+        await settle(controller)
+        #expect(host.viewportTop == 1_300)
+    }
+
+    /// Frames that a live scroll asked for stop with it, unless results wait to be shown.
+    @Test func framesStopWhenALiveScrollEnds() async {
+        let controller = makeController()
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        await settle(controller)
+        host.deliversFrameTicks = true
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: 50, controller: controller)
+        #expect(host.needsFrameUpdates)
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(host.needsFrameUpdates == controller.desiredFrameUpdates)
+    }
+
+    /// SwiftUI attaches a view's replacement before it detaches the view.
+    @Test func aReplacementTakesOverThePlace() async {
+        let controller = makeController()
+        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
+        await settle(controller)
+        host.deliversFrameTicks = true
+        host.simulateReaderScroll(to: 210, controller: controller)
+        #expect(host.needsFrameUpdates)
+        let replacement = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
+        controller.attach(replacement)
+        controller.detach(host)
+        #expect(controller.host === replacement && replacement.viewportTop == 210)
         #expect(!host.needsFrameUpdates)
     }
 
