@@ -128,6 +128,7 @@ final class DisplayItemLayer: CALayer {
         var overlaysKey: LayoutKey?
         var overlaysVisualRevision = 0
         var overlaysOrigin: CGPoint?
+        var overlaysToShow: [DisplayOverlaySlot]?
     }
 
     private var mounted = MountedState()
@@ -168,6 +169,11 @@ final class DisplayItemLayer: CALayer {
     var overlaysOrigin: CGPoint? {
         get { mounted.overlaysOrigin }
         set { mounted.overlaysOrigin = newValue }
+    }
+    /// The app's overlays that weren't shown yet.
+    var overlaysToShow: [DisplayOverlaySlot]? {
+        get { mounted.overlaysToShow }
+        set { mounted.overlaysToShow = newValue }
     }
 
     override func action(forKey event: String) -> (any CAAction)? { nil }

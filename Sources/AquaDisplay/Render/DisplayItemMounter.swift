@@ -51,6 +51,7 @@ final class DisplayItemMounter {
     // Shared parallel visible-band draw batch active during `place(...)` so scrollable regions
     // join the same concurrentPerform pass as regular item bands.
     var activeFrameDraws: FrameBandDraws?
+    private var newOverlays: [String] = []
 
     init(container: CALayer) {
         self.container = container
@@ -273,6 +274,13 @@ final class DisplayItemMounter {
             }
             imageHost.updatePrefetch(prefetches.sorted { $0.distance < $1.distance }.map(\.request))
         }
+        // Last, as the app's provider can change the list, or have it placed again.
+        for itemID in exchange(&newOverlays, with: []) {
+            guard let layer = mounted[itemID], let slots = layer.overlaysToShow, let origin = layer.overlaysOrigin
+            else { continue }
+            layer.overlaysToShow = nil
+            delegate?.showOverlays(itemID: itemID, slots: slots, origin: origin)
+        }
     }
 
     func showSelection(_ controller: DisplayController) {
@@ -342,9 +350,10 @@ final class DisplayItemMounter {
             layer.overlaysVisualRevision = entry.content.visualRevision
             layer.overlaysOrigin = origin
             let slots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
+            layer.overlaysToShow = slots.isEmpty ? nil : slots
             if !slots.isEmpty {
                 layer.hasOverlays = true
-                delegate?.showOverlays(itemID: item.id, slots: slots, origin: origin)
+                newOverlays.append(item.id)
             } else if layer.hasOverlays {
                 layer.hasOverlays = false
                 delegate?.removeOverlays(itemID: item.id)

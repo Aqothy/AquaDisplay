@@ -149,10 +149,8 @@ extension DisplayController {
         if !expandables.isEmpty {
             let ctx = context
             let expandedItems = concurrentMap(expandables.map(\.source)) { $0.expand(context: ctx) }
-            let batch = zip(expandables, expandedItems).map { item, built -> ExpandedBatchItem in
-                onExpanded?(item.source, built)
-                return ExpandedBatchItem(
-                    source: item.source, sourceVersion: item.version, items: built, prepared: nil)
+            let batch = zip(expandables, expandedItems).map {
+                ExpandedBatchItem(source: $0.source, sourceVersion: $0.version, items: $1, prepared: nil)
             }
             applyExpandedItems(batch, shouldSchedule: false)
         }
@@ -597,7 +595,6 @@ extension DisplayController {
                     discarded.append(contentsOf: expansion.prepared)
                     continue
                 }
-                onExpanded?(expansion.source, expansion.items)
                 let fits =
                     expansion.constraint == expectedConstraint
                     && expansion.themeVersion == appearance.themeVersion
@@ -667,6 +664,15 @@ extension DisplayController {
     }
 
     private func applyExpandedItems(_ expanded: [ExpandedBatchItem], shouldSchedule: Bool) {
+        // Scrolling can ask for an expansion again while its first result waits, and a callback can change
+        // the list, or the theme and width its items were prepared for.
+        let (width, themeVersion) = (itemWidth, appearance.themeVersion)
+        var told: Set<String> = []
+        for item in expanded
+        where currentIndex(of: item.source, version: item.sourceVersion) != nil && told.insert(item.source.id).inserted {
+            onExpanded?(item.source, item.items)
+        }
+        let fits = width == itemWidth && themeVersion == appearance.themeVersion
         var byIndex: [Int: ExpandedBatchItem] = [:]
         for item in expanded {
             guard let i = currentIndex(of: item.source, version: item.sourceVersion) else {
@@ -691,7 +697,7 @@ extension DisplayController {
                 for i in run {
                     guard let batch = byIndex[i] else { continue }
                     replacement.append(contentsOf: batch.items)
-                    guard let contents = batch.prepared else { continue }
+                    guard fits, let contents = batch.prepared else { continue }
                     for (child, content) in zip(batch.items, contents) {
                         sizes[child.id] = content.size
                         measuredItemSizes[child.id] = content.size

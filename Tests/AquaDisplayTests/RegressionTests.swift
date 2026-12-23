@@ -140,16 +140,9 @@ final class RegressionTests {
         select(controller, "high", 0..<5)
         await settle(controller)
 
-        func expansion(_ source: HeldPlaceholder) -> LayoutQueue.Result {
-            let index = controller.index(forItemID: source.id) ?? 0
-            return .expanded(
-                LayoutQueue.Expansion(
-                    source: source, sourceVersion: controller.itemVersions[index], items: source.children,
-                    prepared: [], constraint: controller.currentKey(forItemAt: index).constraint,
-                    themeVersion: controller.appearance.themeVersion))
-        }
-        controller.deferredBackfillResults = [expansion(low)]
-        controller.layoutInbox.state.withLock { $0.items = [(expansion(mid), false), (expansion(high), false)] }
+        controller.deferredBackfillResults = [expansion(of: low, in: controller)]
+        let results = [expansion(of: mid, in: controller), expansion(of: high, in: controller)]
+        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
         controller.drainInbox()
         #expect(await eventually { controller.deferredBackfillResults.isEmpty })
 
@@ -157,6 +150,84 @@ final class RegressionTests {
             ["top", "low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id)
             + ["high#0"]
         #expect(controller.items.map(\.id) == expected)
+    }
+
+    private func expansion(of source: HeldPlaceholder, in controller: DisplayController) -> LayoutQueue.Result {
+        let index = controller.index(forItemID: source.id) ?? 0
+        return .expanded(
+            LayoutQueue.Expansion(
+                source: source, sourceVersion: controller.itemVersions[index], items: source.children, prepared: [],
+                constraint: controller.currentKey(forItemAt: index).constraint,
+                themeVersion: controller.appearance.themeVersion))
+    }
+
+    /// The app may change the list when it is told of an expansion, also while sizes of other rows arrived
+    /// with it. It is told once, also when scrolling asked for the expansion twice.
+    @Test(arguments: [0..<0, 1..<2, 6..<9])
+    func expansionCallbacksCanChangeTheList(removed: Range<Int>) async {
+        let controller = makeController()
+        let gate = Gate()
+        defer { gate.open() }
+        let placeholder = HeldPlaceholder(id: "p", source: "p", rendered: ["a", "b"], gate: gate)
+        let rows = (0..<9).map { GatedItem(id: "r\($0)", height: 100) }
+        controller.setItems(rows)
+        controller.replaceItems(5..<5, with: [placeholder])
+        await settle(controller)
+        var told: [String] = []
+        controller.onExpanded = { source, _ in
+            told.append(source.id)
+            controller.replaceItems(removed, with: removed.isEmpty ? [GatedItem(id: "header", height: 77)] : [])
+        }
+        let last = controller.items.count - 1
+        let entry = PreparedEntry(
+            itemID: "r8", key: controller.currentKey(forItemAt: last), content: EmptyPreparedItem(width: 400, height: 170))
+        let results = [.prepared(entry), expansion(of: placeholder, in: controller), expansion(of: placeholder, in: controller)]
+        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
+        controller.drainInbox()
+        #expect(told == ["p"] && controller.index(forItemID: "p#1") != nil)
+        for (index, item) in controller.items.enumerated() where item is GatedItem {
+            let height: CGFloat = item.id == "r8" ? 170 : item.id == "header" ? 77 : 100
+            #expect(controller.layout.size(at: index).height == height, "\(item.id)")
+        }
+    }
+
+    /// Items prepared for the theme and width from before the app was told of them are prepared again.
+    @Test(arguments: [false, true])
+    func expandedItemsFitWhatACallbackChanges(isTheme: Bool) async {
+        struct Row: DisplayItem, Equatable {
+            let id: String
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 50)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                EmptyPreparedItem(width: constraint.width, height: constraint.width + CGFloat(context.appearance.themeVersion))
+            }
+        }
+        struct Placeholder: ExpandableDisplayItem, Equatable {
+            let id: String
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 50)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem { EmptyPreparedItem(width: constraint.width, height: 50) }
+            func expand(context: DisplayContext) -> [any DisplayItem] { [Row(id: "row")] }
+        }
+        let controller = makeController()
+        controller.onExpanded = { [host] _, _ in
+            if isTheme { return controller.setTheme(nil, version: 7) }
+            host.viewport?.size.width = 300
+            controller.viewportDidChange()
+        }
+        controller.setItems([Placeholder(id: "p")])
+        #expect(await eventually {
+            controller.frameDidTick()
+            return controller.preparedEntry(forItemID: "row") != nil
+        })
+        await settle(controller)
+        #expect(controller.layout.size(at: 0).height == (isTheme ? 407 : 300))
     }
 
     /// A placeholder can say it is shorter than the text it shows. The selected text stays selected in it.

@@ -38,11 +38,14 @@ final class DisplayOverlayHost {
     }
 
     func reload() {
-        guard let provider else { return }
-        for entries in mounted.values {
-            for entry in entries {
-                provider.configureOverlayView(entry.view, for: entry.slot)
-            }
+        for (itemID, entries) in mounted { configure(entries, ofItem: itemID) }
+    }
+
+    /// The app's provider can change the list or scroll, which can give the views left to other items.
+    private func configure(_ entries: [MountedOverlay], ofItem itemID: String) {
+        for entry in entries {
+            guard let current = mounted[itemID]?.first(where: { $0.view === entry.view }) else { continue }
+            provider?.configureOverlayView(current.view, for: current.slot)
         }
     }
 
@@ -75,10 +78,10 @@ final class DisplayOverlayHost {
             if view.superview !== container { container.addSubview(view) }
             let frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
             if view.frame != frame { view.frame = frame }
-            provider.configureOverlayView(view, for: slot)
             next.append(MountedOverlay(slot: slot, view: view))
         }
         mounted[itemID] = next
+        configure(next, ofItem: itemID)
     }
 
     func move(itemID: String, origin: CGPoint) {
