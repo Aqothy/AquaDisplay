@@ -324,7 +324,8 @@
         }
 
         private func scrollBy(deltaY: CGFloat) {
-            setViewportTop(viewportTop + deltaY)
+            guard let viewport else { return }
+            setViewportTop(min(max(0, viewportTop + deltaY), controller.endTop(viewport)))
         }
 
         public override func updateTrackingAreas() {

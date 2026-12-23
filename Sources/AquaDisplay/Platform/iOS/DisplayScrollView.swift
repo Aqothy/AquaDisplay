@@ -47,7 +47,7 @@
         private var hasResolvedAppearance = false
         private var updateLink: UIUpdateLink?
         private var needsFrames = false
-        private var wasTracking = false
+        private var wasLiveScrolling = false
         private static let offsetTolerance: CGFloat = 0.01
         private var isContentVisible = false
         private var laidOutSize = CGSize.zero
@@ -147,7 +147,7 @@
             super.didMoveToWindow()
             observeSceneGeometry()
             guard window != nil else {
-                wasTracking = false
+                wasLiveScrolling = false
                 updateLink?.isEnabled = false
                 updateLink = nil
                 controller.detach(self)
@@ -279,7 +279,7 @@
         public var viewportTop: CGFloat { contentOffset.y + adjustedContentInset.top }
 
         public func setDocumentHeight(_ height: CGFloat) {
-            noteTrackingIfActive()
+            noteLiveScrollIfActive()
             let size = CGSize(width: bounds.width, height: height)
             if contentSize != size { contentSize = size }
             matchContentWidth()
@@ -304,7 +304,7 @@
         // Assigning contentOffset preserves active drag/deceleration; setContentOffset would cancel it.
         // While a finger is down or a deceleration runs, UIKit owns the range (rubber-banding).
         public func setViewportTop(_ top: CGFloat) {
-            noteTrackingIfActive()
+            noteLiveScrollIfActive()
             var y = top - adjustedContentInset.top
             if !isTracking, !isDecelerating { y = restingOffset(y) }
             let aligned = (y * scale).rounded() / scale
@@ -347,7 +347,7 @@
         }
 
         private func notifySelectionGeometryIfChanged() {
-            guard controller.selection != nil, !isTracking, !isDecelerating else { return }
+            guard controller.selection != nil, !isLiveScrolling else { return }
             let current = currentSelectionRects()
             guard current != lastNotifiedSelectionRects else { return }
             lastNotifiedSelectionRects = current
@@ -362,7 +362,7 @@
         }
 
         private func updateFrameLink() {
-            let active = (needsFrames || wasTracking) && window?.windowScene != nil
+            let active = (needsFrames || wasLiveScrolling) && window?.windowScene != nil
             if active, updateLink == nil {
                 let link = UIUpdateLink(view: self)
                 link.addAction(target: self, selector: #selector(frameDidTick))
@@ -372,26 +372,27 @@
             updateLink?.requiresContinuousUpdates = active
         }
 
-        private func noteTrackingIfActive() {
-            guard isTracking, !wasTracking else { return }
-            wasTracking = true
+        private func noteLiveScrollIfActive() {
+            guard isLiveScrolling, !wasLiveScrolling else { return }
+            wasLiveScrolling = true
             updateFrameLink()
         }
 
         @objc private func frameDidTick() {
-            settleAfterStillTouch()
+            settleAfterLiveScroll()
             controller.frameDidTick()
         }
 
         /// UIKit brings an out-of-range offset back after a drag or a deceleration (including the
         /// bounce after catching one), but not after a touch that never dragged, which content can
         /// shrink under. On the first frame after such a touch, animates back into range the way
-        /// UIKit would.
-        private func settleAfterStillTouch() {
-            let previous = wasTracking
-            wasTracking = isTracking
-            if previous != wasTracking { updateFrameLink() }
-            guard previous, !isTracking, !isDecelerating else { return }
+        /// UIKit would. The selection highlight stays put during both, and moves to its text here.
+        private func settleAfterLiveScroll() {
+            let previous = wasLiveScrolling
+            wasLiveScrolling = isLiveScrolling
+            if previous != wasLiveScrolling { updateFrameLink() }
+            guard previous, !isLiveScrolling else { return }
+            notifySelectionGeometryIfChanged()
             let settled = restingOffset(contentOffset.y)
             guard abs(settled - contentOffset.y) > 0.5 / scale else { return }
             setContentOffset(CGPoint(x: contentOffset.x, y: settled), animated: true)
