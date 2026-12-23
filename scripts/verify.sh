@@ -25,15 +25,16 @@ require_finished_tests() {
 
 # Builds $2 and runs its tests, in a directory for each kind so that every build stays incremental, without
 # the index and debug data that nothing here reads. HostHistoryTests keeps one thread busy for longer than
-# all others take, so its $3 seeds are shared by two processes.
+# all others take, so two processes share its $3 seeds. Each run takes other seeds, to try
+# other histories; a failure names the seed that replays it.
 swift_test() {
-  local kind=$1 target=$2 seeds=$3 part job jobs=() failed=0; shift 3
+  local kind=$1 target=$2 seeds=$3 first=$RANDOM part job jobs=() failed=0; shift 3
   local build=(--scratch-path ".build/$kind" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
   [[ $kind == tsan ]] && build+=(--sanitize=thread) || build+=(--sanitize=address)
   swift build ${=target} $build
   test_process $build "$@" --skip HostHistoryTests & jobs+=($!)
   for part in 1 2; do
-    AQUADISPLAY_FUZZ_SEED=$(seq -s , $part 2 $seeds) test_process $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) 2 $((first + seeds))) test_process $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
   done
   for job in $jobs; do wait $job || failed=1; done
   return $failed
