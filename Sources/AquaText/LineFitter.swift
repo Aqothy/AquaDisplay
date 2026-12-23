@@ -432,21 +432,19 @@ struct LineFitter {
                     k += 1
                     continue
                 }
-                // Core Text's space rule: an overflow inside trailing whitespace still ends the line here.
+                // Core Text's space rule: an overflow inside trailing whitespace still ends the line here,
+                // with whatever invisible follows, which would otherwise be a blank line.
                 if seg.hasTrailingSpace, candidateVisW <= availW {
                     lineMetrics.formMax(segMetrics)
                     var last = k
-                    while last + 1 < count, !segments[last + 1].isHardBreak,
-                        segments[last + 1].hasTrailingSpace,
-                        segments[last + 1].visibleWidth == 0
-                    {
+                    while last + 1 < count, !segments[last].isHardBreak, segments[last + 1].visibleWidth == 0 {
                         last += 1
                         lineMetrics.formMax(para.metrics(of: segments[last]))
                     }
                     let end = Int(segments[last].end)
                     emit(
                         lineStart, end, visibleWidth: candidateVisW, metrics: lineMetrics,
-                        isHardBreak: false)
+                        isHardBreak: segments[last].isHardBreak, nextBiDiIsRTL: segments[last].nextLineIsRTL)
                     lineStart = end
                     segIdx = last + 1
                     broke = true
@@ -515,7 +513,6 @@ struct LineFitter {
                     kerned = StyledRun.kerningRange(ofRunAt: rIdx, in: runs)
                 }
                 let u = unitAt(globalI)
-                m.formMax(table.baseMetrics)
                 var w = Double(table.asciiWidths[u])
                 if table.hasASCIIKerning, globalI + 1 < kerned.upperBound, i + 1 < pLen {
                     w += Double(table.asciiKern[FontWidthTable.kernIndex(u, unitAt(globalI + 1))])
@@ -523,18 +520,15 @@ struct LineFitter {
                         w += Double(table.raisedColonShift(unitAt(globalI - 1), unitAt(globalI + 1)))
                     }
                 }
-                if tot + w > maxWidth {
-                    // Spaces only trail a segment, and Core Text lets them overhang the line.
-                    if i >= visEnd { return (end, tot, vis, m, false) }
-                    return i > start
-                        ? (i, tot, vis, m, false)
-                        : (i + 1, w, u == 0x20 || u == 0x0A || u == 0x0D ? 0 : w, m, false)
-                }
+                // A line takes at least one character. Spaces only trail a segment, and Core Text lets them
+                // overhang the line.
+                if tot + w > maxWidth, i > start, i < visEnd { return (i, tot, vis, m, false) }
+                m.formMax(table.baseMetrics)
                 tot += w
                 if u != 0x20 && u != 0x0A && u != 0x0D { vis = tot }
                 i += 1
             }
-            return (end, tot, vis, m, true)
+            return (end, tot, vis, m, tot <= maxWidth)
         }
         if prepared.text.utf8.count == prepared.length,
             let result = prepared.text.utf8.withContiguousStorageIfAvailable({ bytes in

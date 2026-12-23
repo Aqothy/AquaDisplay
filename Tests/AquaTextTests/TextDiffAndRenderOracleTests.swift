@@ -81,6 +81,18 @@ import Testing
         }
     }
 
+    /// Clips without an end draw everything, also of a long code line whose hidden columns are skipped.
+    @Test(arguments: ["", "\t"])
+    func anInfiniteClipDrawsEverything(indent: String) throws {
+        let code = PreparedText(code: indent + String(repeating: "x", count: 300), font: .monospaced(size: 4)).fit(width: 100)
+        let drawn = try [CGRect.infinite, CGRect(x: 0, y: 0, width: 1_200, height: 20)].map { clip in
+            let context = try #require(TextTestRender.bitmapContext(width: 1_200, height: 20))
+            TextRenderer.draw(code, at: .zero, clip: clip, colors: Self.colors, in: context)
+            return TextTestRender.pixels(context)
+        }
+        #expect(drawn[0] == drawn[1] && drawn[0].contains { $0 != 0 })
+    }
+
     /// Painted bounds, dirty bands, and the lines drawn into a band all trust `PreparedText.overhang`.
     @Test(arguments: ["", "Helvetica", "Georgia", "Menlo", "Chalkduster", "PT Mono", "Zapfino", "NotoNastaliqUrdu"])
     func glyphsStayInsideTheOverhang(family: String) throws {

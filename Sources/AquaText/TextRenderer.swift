@@ -201,8 +201,9 @@ public enum TextRenderer {
                 if segLen > 0 {
                     let segEndX = colX + CGFloat(segLen) * advance
                     if segEndX >= clipMinX {
-                        let lo = max(0, Int(floor((clipMinX - colX) / advance)))
-                        let hi = min(segLen, Int(ceil((clipMaxX - colX) / advance)))
+                        // Clamped before they are converted: `CGRect.infinite` has more columns than an Int.
+                        let lo = Int(max(0, floor((clipMinX - colX) / advance)))
+                        let hi = Int(min(CGFloat(segLen), ceil((clipMaxX - colX) / advance)))
                         if lo < hi {
                             if firstCol == nil {
                                 firstCol = (pos - startByte) + lo

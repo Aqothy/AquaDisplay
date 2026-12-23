@@ -322,6 +322,31 @@ import Testing
         }
     }
 
+    /// Where a line has room for one letter only, the space after it doesn't need a line of its own. A taller
+    /// space raises the line, and a taller letter that didn't fit doesn't.
+    @Test func lettersWiderThanTheColumnTakeTheirSpaces() {
+        let font = TextFont.system(size: 40)
+        for text in ["a b c", "1 W 2", "WWW  W"] {
+            let styled = StyledText(text, font: font)
+            let typesetter = CTTypesetterCreateWithAttributedString(
+                StyledText.attributedSlice(of: text as NSString, range: 0..<styled.length, runs: styled.runs))
+            for width in [6, 15, 30] as [CGFloat] {
+                var ends: [Int] = []
+                while (ends.last ?? 0) < styled.length {
+                    ends.append((ends.last ?? 0) + CTTypesetterSuggestLineBreak(typesetter, ends.last ?? 0, Double(width)))
+                }
+                let lines = TextLayoutEngine.layout(styled, width: width).lines
+                #expect(lines.map(\.range.upperBound) == ends, "\(text) \(width)")
+            }
+        }
+        for (next, end, isTall) in [("GHI", 4, false), (" GHI", 5, true)] {
+            var styled = StyledText("mmmm", font: .system(size: 12))
+            styled.append(next, font: font)
+            let line = TextLayoutEngine.layout(styled, width: 25).lines[1]
+            #expect(line.range == 2..<end && (line.height > 40) == isTall, "\(next) \(line)")
+        }
+    }
+
     /// Measured words are remembered for their font, which a word in two fonts has not.
     @Test func aWordInTwoFontsIsNotRemembered() {
         let (small, large) = (TextFont.system(size: 13), TextFont.system(size: 31))
