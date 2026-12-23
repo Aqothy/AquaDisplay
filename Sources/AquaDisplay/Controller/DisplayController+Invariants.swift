@@ -51,7 +51,9 @@ import Foundation
                         continue
                     }
                     if itemIndex.isSelectable(at: idx), let len = selectableLength(ofItemAt: idx),
+                        // An unexpanded placeholder can have more text than it says.
                         endpoint.offset < 0 || endpoint.offset > len
+                            && endpoint.offset > selectionSource(ofItemAt: idx)?.text.utf16.count ?? 0
                     {
                         violations.append(
                             "selection offset \(endpoint.offset) outside 0...\(len) in \(endpoint.itemID)"

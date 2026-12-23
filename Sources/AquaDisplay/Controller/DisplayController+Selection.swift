@@ -31,7 +31,12 @@ extension DisplayController {
     private func clampedToText(_ position: TextPosition) -> TextPosition {
         guard let index = itemIndex.index(for: position.itemID), let length = selectableLength(ofItemAt: index)
         else { return position }
-        return TextPosition(itemID: position.itemID, offset: min(max(0, position.offset), length))
+        guard position.offset > length else {
+            return TextPosition(itemID: position.itemID, offset: max(0, position.offset))
+        }
+        // An unexpanded placeholder can have more text than it says.
+        let count = selectionSource(ofItemAt: index)?.text.utf16.count ?? 0
+        return TextPosition(itemID: position.itemID, offset: min(position.offset, max(length, count)))
     }
 
     /// Returns the nearest selectable ``TextPosition`` for `point` in document coordinates.
@@ -284,8 +289,8 @@ extension DisplayController {
         }
         let renderedLength =
             (placeholder as? any SelectableDisplayItem)?.selectableUTF16Length(context: context) ?? total
-        let lower = from.map { $0 >= renderedLength ? total : min(max(0, $0), total) } ?? 0
-        let upper = to.map { $0 >= renderedLength ? total : min(max(0, $0), total) } ?? total
+        let lower = from.map { $0 == renderedLength ? total : min(max(0, $0), total) } ?? 0
+        let upper = to.map { $0 == renderedLength ? total : min(max(0, $0), total) } ?? total
         guard lower <= upper else { return copied }
         var start = 0
         for part in parts {
@@ -342,7 +347,8 @@ extension DisplayController {
 
     struct SelectionSource {
         let text: String
-        // Pre-expansion length of an unexpanded placeholder; offsets at or past it map to `text`'s end.
+        /// Length an unexpanded placeholder says it has, which stands for the end of `text`. As the text can
+        /// be longer, a larger offset is one in it.
         var renderedLength: Int?
 
         init(text: String) { self.text = text }
@@ -355,7 +361,7 @@ extension DisplayController {
         }
 
         private func clamped(_ offset: Int, _ count: Int) -> Int {
-            renderedLength.map { offset >= $0 ? count : min(max(0, offset), count) } ?? min(max(0, offset), count)
+            offset == renderedLength ? count : min(max(0, offset), count)
         }
 
         func utf8Offset(of offset: Int) -> Int {
@@ -413,9 +419,12 @@ extension DisplayController {
     /// Returns `nil` if the moved position falls before the first selectable item or past the last.
     public func position(from position: TextPosition, offset delta: Int) -> TextPosition? {
         guard var index = itemIndex.index(for: position.itemID) else { return nil }
-        var off = position.offset + delta
+        var start = clampedToText(position).offset
+        var off = start + delta
         while true {
-            guard let len = selectableLength(ofItemAt: index) else { return nil }
+            guard let length = selectableLength(ofItemAt: index) else { return nil }
+            let len = max(length, start)
+            start = 0
             if off < 0 {
                 guard
                     let prev = stride(from: index - 1, through: 0, by: -1).first(where: {
@@ -436,7 +445,7 @@ extension DisplayController {
             } else {
                 if delta != 0, off > 0, off < len, let text = selectableText(ofItemAt: index) {
                     let ns = text as NSString
-                    if !TextLayoutEngine.startsCluster(ns, at: off) {
+                    if off < ns.length, !TextLayoutEngine.startsCluster(ns, at: off) {
                         let c = TextLayoutEngine.clusterRange(in: ns, at: off)
                         off = delta > 0 ? NSMaxRange(c) : c.location
                     }
@@ -570,7 +579,7 @@ extension DisplayController {
         else { return 0 }
         if first == second { return b.offset - a.offset }
         if second < first { return -offset(from: b, to: a) }
-        return ((selectableLength(ofItemAt: first) ?? 0) - a.offset)
+        return max(0, (selectableLength(ofItemAt: first) ?? 0) - a.offset)
             + itemIndex.selectableSpan(in: (first + 1)..<second) + 1 + b.offset
     }
 

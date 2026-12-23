@@ -159,6 +159,32 @@ final class RegressionTests {
         #expect(controller.items.map(\.id) == expected)
     }
 
+    /// A placeholder can say it is shorter than the text it shows. The selected text stays selected in it.
+    @Test func aSelectionStaysInAShortPlaceholder() async {
+        let controller = makeController()
+        let text = "one two three four five six seven eight"
+        controller.setItems([TestTextItem(id: "a", text: text), TestTextItem(id: "b", text: "next")])
+        select(controller, "a", 20..<30)
+        controller.replaceItems(
+            0..<1, with: [LazyPlaceholderItem(id: "p", groupID: "p", sourceText: "short", expandedParts: [text + " nine"])])
+        #expect(controller.checkInvariants().isEmpty && controller.selectedText() == "ive six se")
+        // Its text goes on past the length it says, for steps of the caret and a longer selection too.
+        let (start, end) = (TextPosition(itemID: "p", offset: 20), TextPosition(itemID: "p", offset: 30))
+        let next = TextPosition(itemID: "b", offset: 3)
+        #expect(controller.position(from: end, offset: -1) == TextPosition(itemID: "p", offset: 29))
+        #expect(controller.position(from: end, offset: 0) == end)
+        #expect(controller.offset(from: start, to: next) == 4 && controller.position(from: start, offset: 4) == next)
+        controller.setSelection(DisplaySelection(anchor: start, focus: next))
+        #expect(controller.selectedText() == "ive six seven eight nine\nnex")
+        // An offset past all of it is its end.
+        controller.setSelection(DisplaySelection(anchor: start, focus: TextPosition(itemID: "p", offset: .max)))
+        #expect(controller.selection?.focus.offset == text.utf16.count + 5)
+        #expect(controller.position(from: TextPosition(itemID: "p", offset: .max), offset: 1)?.itemID == "b")
+        controller.setSelection(DisplaySelection(anchor: start, focus: end))
+        #expect(await eventually { controller.index(forItemID: "p") == nil })
+        #expect(controller.checkInvariants().isEmpty && controller.selectedText() == "ive six se")
+    }
+
     // MARK: - Sizes of prepared entries
 
     /// `setLayout` estimates every item it can't reuse a size for, and used to keep their entries.
