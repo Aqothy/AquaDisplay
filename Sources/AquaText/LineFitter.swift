@@ -244,41 +244,30 @@ struct LineFitter {
                 Self.unboundedTruncationSlice,
                 segmentBound ?? max(1, paragraphLength - start))
         }
-        let remaining = max(0, paragraphLength - start)
         func scanSliceEnd(limit: Int) -> Int {
-            let scanLen = min(remaining, limit)
-            guard scanLen > 0 else { return start }
             var end = start
-            withUnsafeTemporaryAllocation(of: UInt16.self, capacity: scanLen) { buf in
-                guard let basePtr = buf.baseAddress else { return }
-                ns.getCharacters(basePtr, range: NSRange(location: base + start, length: scanLen))
-                var offset = 0
-                while offset < scanLen && !TextLayoutEngine.endsLine(basePtr[offset]) { offset += 1 }
-                end = start + offset
-                if end < paragraphLength, offset > 0,
-                    UTF16.isLeadSurrogate(basePtr[offset - 1])
-                {
-                    end += 1
-                }
+            while end < min(paragraphLength, start + limit), !TextLayoutEngine.endsLine(ns.character(at: base + end)) {
+                end += 1
             }
-            return end
+            let splitsPair =
+                end > start && end < paragraphLength && UTF16.isLeadSurrogate(ns.character(at: base + end - 1))
+            return splitsPair ? end + 1 : end
         }
         var scanEnd = scanSliceEnd(limit: maxChars)
         var sourceRange = (base + start)..<(base + scanEnd)
-        var ctLine = TextLayoutEngine.truncatedCTLine(
+        var (ctLine, isFilled) = TextLayoutEngine.truncatedCTLine(
             for: prepared, range: sourceRange, availableWidth: availableWidth,
             baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
         // If a non-segmented slice hit `maxChars` (e.g. dense zero-width characters) before filling
         // `availableWidth` or reaching a line break, expand up to the safety cap once.
-        if isFiniteLimit, maxChars < Self.unboundedTruncationSlice,
-            scanEnd < paragraphLength, !TextLayoutEngine.endsLine(ns.character(at: base + scanEnd)),
-            Self.visibleWidth(of: ctLine, isRTL: bidiIsRTL) <= Double(availableWidth)
+        if !isFilled, isFiniteLimit, maxChars < Self.unboundedTruncationSlice,
+            scanEnd < paragraphLength, !TextLayoutEngine.endsLine(ns.character(at: base + scanEnd))
         {
             scanEnd = scanSliceEnd(limit: Self.unboundedTruncationSlice)
             sourceRange = (base + start)..<(base + scanEnd)
             ctLine = TextLayoutEngine.truncatedCTLine(
                 for: prepared, range: sourceRange, availableWidth: availableWidth,
-                baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
+                baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false).line
         }
         return (
             sourceRange,

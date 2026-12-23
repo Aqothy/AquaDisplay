@@ -130,6 +130,17 @@ struct TextFormattingAndBridgeTests {
 
     // MARK: - maximumNumberOfLines & Truncation
 
+    /// The cut line is shaped from about as much text as it shows, however much follows.
+    @Test(arguments: ["The quick brown fox jumps over the lazy dog. ", "שלום עולם זה משפט ארוך למדי. "])
+    func truncationShapesOnlyWhatFits(sentence: String) throws {
+        let layout = TextLayoutEngine.layout(
+            StyledText(String(repeating: sentence, count: 400), font: TextTestFonts.body), width: 300,
+            options: TextLayoutOptions(maximumNumberOfLines: 3))
+        let line = try #require(layout.lines.last)
+        #expect(line.isTruncated && line.width > 200)
+        #expect(line.range.count <= 300)
+    }
+
     @Test func maximumNumberOfLinesTruncatesAndExposesIsTruncated() throws {
         let font = TextTestFonts.body
         let longText =

@@ -224,7 +224,8 @@ public enum TextLayoutEngine {
             return truncatedCTLine(
                 for: prepared, range: line.range, availableWidth: lineAvailW,
                 baseWritingDirection: baseDir, colors: colors,
-                includeStyleIndex: includeStyleIndex)
+                includeStyleIndex: includeStyleIndex
+            ).line
         }
         let attr = StyledText.attributedSlice(
             of: prepared.text as NSString, range: line.range, runs: prepared.runs, colors: colors,
@@ -265,6 +266,8 @@ public enum TextLayoutEngine {
 
     private static let clearColor = CGColor(gray: 0, alpha: 0)
 
+    /// The text in `range` cut to `availableWidth` with a token at its end. It is filled if the text alone is
+    /// wider than that, so more text wouldn't change it.
     static func truncatedCTLine(
         for prepared: PreparedText,
         range: Range<Int>,
@@ -272,7 +275,7 @@ public enum TextLayoutEngine {
         baseWritingDirection: CTWritingDirection?,
         colors: (any TextColorResolving)?,
         includeStyleIndex: Bool
-    ) -> CTLine {
+    ) -> (line: CTLine, isFilled: Bool) {
         let ns = prepared.text as NSString
         let runs = prepared.runs
         let tokenString = prepared.options.truncationToken
@@ -322,23 +325,25 @@ public enum TextLayoutEngine {
                 sampleOffset = trimmedRange.lowerBound + localSample
             }
             let tokenLine = makeToken(samplingAt: sampleOffset)?.1
-            return CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
+            let line =
+                CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
                 ?? tokenLine ?? baseLine
+            return (line, true)
         }
 
         // Hard-break truncation: the line fits on its own, so append the token.
         let sampleOffset = trimmedEnd > range.lowerBound ? trimmedEnd - 1 : range.lowerBound
         guard let (tokenAttr, tokenLine) = makeToken(samplingAt: sampleOffset) else {
-            return baseLine
+            return (baseLine, false)
         }
         let combined = NSMutableAttributedString(attributedString: baseAttr)
         combined.append(tokenAttr)
         let combinedLine = CTLineCreateWithAttributedString(combined)
         if finiteLimit, LineFitter.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
-            return CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
-                ?? tokenLine
+            let line = CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
+            return (line ?? tokenLine, false)
         }
-        return combinedLine
+        return (combinedLine, false)
     }
 
     private static func run(at offset: Int, in runs: [StyledRun]) -> StyledRun? {

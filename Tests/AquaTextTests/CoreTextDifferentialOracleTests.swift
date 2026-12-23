@@ -344,6 +344,27 @@ import Testing
         #expect(zwspLayout.isTruncated)
         #expect(zwspLayout.lines.count == 1)
         #expect(zwspLayout.lines[0].width > 50 && zwspLayout.lines[0].width <= 130.75)
+        // Also on a line that isn't its paragraph's first.
+        let joined = "Hello there wide x" + String(repeating: "\u{2060}", count: 140) + "Hello world and more"
+        let second = TextLayoutEngine.layout(
+            StyledText("One\n" + joined, font: TextTestFonts.body),
+            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 3)
+        ).lines
+        #expect(second.count == 3 && second[2].range.lowerBound == 21 && second[2].isTruncated)
+        #expect(second[2].width > 50 && second[2].width <= 130.75)
+        let mixed = zwspPrefix + "שלום"
+        let mixedLine = TextLayoutEngine.layout(
+            StyledText(mixed + "\nLine 2", font: TextTestFonts.body),
+            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 1)
+        ).lines[0]
+        #expect(mixedLine.range == 0..<mixed.utf16.count && mixedLine.width > 20)
+        for text in ["\nLine 2", "\nשלום"] {
+            let line = TextLayoutEngine.layout(
+                StyledText(text, font: TextTestFonts.body), width: 130,
+                options: TextLayoutOptions(maximumNumberOfLines: 1)
+            ).lines[0]
+            #expect(line.range == 0..<0 && line.isTruncated)
+        }
 
         // 2. Code mode tabInterval <= 0 resolves to single-character advance identically across ASCII & non-ASCII.
         for tabInterval in [CGFloat(-8), 0, TextTestFonts.codeTabInterval] {

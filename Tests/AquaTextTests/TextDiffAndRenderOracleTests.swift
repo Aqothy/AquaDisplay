@@ -161,6 +161,15 @@ import Testing
         #expect(drawn[0] == drawn[1])
     }
 
+    @Test func textThatALineLimitHidesChangesNothing() {
+        let layouts = ["left out", "never shown"].map {
+            TextLayoutEngine.layout(
+                StyledText(String(repeating: "visible ", count: 40) + $0, font: TextTestFonts.body), width: 200,
+                options: TextLayoutOptions(maximumNumberOfLines: 2))
+        }
+        #expect(TextDiff.unchangedHeight(layouts[0], layouts[1]) == .infinity)
+    }
+
     @Test(arguments: 0..<3)
     func textDiffUnchangedHeightMatchesActualRenderedPixels(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xD1FF_0000 ^ seed)
