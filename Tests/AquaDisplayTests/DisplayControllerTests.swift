@@ -1617,7 +1617,7 @@ struct DisplayControllerTests {
         controller.attach(host)
         #expect(controller.itemWidth == 0)
         #expect(controller.isAwaitingInitialAlignment)
-        #expect(controller.revealClockStart == nil)
+        #expect(controller.reveal?.clockStart == nil)
     }
 
     @Test func boundedBackfillConvergesAcrossMutationsAndScroll() async throws {

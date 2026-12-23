@@ -74,11 +74,6 @@ public final class DisplayController {
         var timeoutTask: Task<Void, Never>?
     }
 
-    enum Phase {
-        case awaitingReveal(RevealState)
-        case active(backfill: BackfillState)
-    }
-
     @ObservationIgnored var deferredUpdates: DeferredUpdates = []
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
     // Owned by the controller during a drag so item mutations keep the drag anchor on its text.
@@ -90,7 +85,8 @@ public final class DisplayController {
     /// What the items in view were last prepared for.
     @ObservationIgnored var shownFor: (constraint: DisplaySizeConstraint, themeVersion: Int)?
     @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
-    @ObservationIgnored var phase: Phase = .awaitingReveal(RevealState())
+    /// `nil` once the first screen is shown.
+    @ObservationIgnored private(set) var reveal: RevealState? = RevealState()
     @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     @ObservationIgnored var lastRequestedFrameUpdates = false
@@ -98,27 +94,11 @@ public final class DisplayController {
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
-    public var isAwaitingInitialAlignment: Bool {
-        if case .awaitingReveal = phase { true } else { false }
-    }
+    public var isAwaitingInitialAlignment: Bool { reveal != nil }
 
-    var pendingRestorePlace: DisplaySavedPlace? {
-        if case .awaitingReveal(let reveal) = phase { reveal.pendingRestore } else { nil }
-    }
-
-    var revealClockStart: ContinuousClock.Instant? {
-        if case .awaitingReveal(let reveal) = phase { reveal.clockStart } else { nil }
-    }
-
-    var backfill: BackfillState {
-        get {
-            if case .active(let state) = phase { state } else { .idle }
-        }
-        set {
-            // Backfill only exists after initial reveal and when the controller lays out items.
-            guard case .active = phase, configuration.laysOutItems else { return }
-            phase = .active(backfill: newValue)
-        }
+    /// Stays idle before the first screen is shown, and when the app lays out the items.
+    @ObservationIgnored var backfill: BackfillState = .idle {
+        didSet { if reveal != nil || !configuration.laysOutItems { backfill = .idle } }
     }
 
     /// Colors and theme items are prepared and drawn with; change it through
@@ -377,10 +357,10 @@ public final class DisplayController {
     /// layout results, and tracks quiet frames so offscreen work resumes once motion and updates
     /// stop. Called by the platform host on each display link tick.
     public func frameDidTick() {
-        if endJump != nil, stepEndJump(updateFrames: false) {
+        if endJump != nil {
+            stepEndJump()
             viewportDidMove()
             requestPlacement()
-            updateFrameUpdates()
         }
         onFrameTick?()
         if hasPendingInboxDrain { drainInbox() }
@@ -388,15 +368,14 @@ public final class DisplayController {
     }
 
     private func startRevealClockIfNeeded() {
-        guard case .awaitingReveal(var reveal) = phase, reveal.timeoutTask == nil else { return }
+        guard let reveal, reveal.timeoutTask == nil else { return }
         let start = reveal.clockStart ?? .now
-        reveal.clockStart = start
-        reveal.timeoutTask = Task { [weak self] in
+        self.reveal?.clockStart = start
+        self.reveal?.timeoutTask = Task { [weak self] in
             try? await Task.sleep(until: start + Self.revealTimeout, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.alignInitialIfPossible()
         }
-        phase = .awaitingReveal(reveal)
     }
 
     /// Binds a platform ``DisplayViewportHost`` to this controller and syncs document height,
@@ -443,15 +422,10 @@ public final class DisplayController {
         releaseOffMain(consume pendingInbox)
         dropFarPreparedItems(
             from: baselineTop, screen: host.viewport?.visibleHeight ?? Self.fallbackScreenHeight)
-        switch phase {
-        case .awaitingReveal(var reveal):
-            reveal.timeoutTask?.cancel()
-            reveal.timeoutTask = nil
-            reveal.clockStart = nil
-            phase = .awaitingReveal(reveal)
-        case .active:
-            phase = .active(backfill: .idle)
-        }
+        reveal?.timeoutTask?.cancel()
+        reveal?.timeoutTask = nil
+        reveal?.clockStart = nil
+        backfill = .idle
         activity = .idle
         liveResizeChangedWidth = false
         hasPendingInboxDrain = false
@@ -1008,11 +982,8 @@ public final class DisplayController {
     /// When `animated` is `true` and ``host`` supports animated jumps, scrolls smoothly over 0.3
     /// seconds via display-link ticks.
     public func jumpToEnd(animated: Bool) {
-        if case .awaitingReveal(var reveal) = phase {
-            reveal.pendingRestore = nil
-            reveal.opensAtEnd = true
-            phase = .awaitingReveal(reveal)
-        }
+        reveal?.pendingRestore = nil
+        reveal?.opensAtEnd = true
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
         endJump = nil
         guard let host, let viewport = host.viewport else {
@@ -1042,20 +1013,18 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    @discardableResult
-    func stepEndJump(updateFrames: Bool = true) -> Bool {
+    func stepEndJump() {
         guard let jump = endJump, let viewport = host?.viewport else {
             endJump = nil
             updateFrameUpdates()
-            return false
+            return
         }
         let progress = min(1, jump.start.duration(to: .now) / Self.endJumpDuration)
         move(to: endTop(viewport) - jump.distance * pow(1 - progress, 3))
         if progress >= 1 {
             endJump = nil
-            if updateFrames { updateFrameUpdates() }
+            updateFrameUpdates()
         }
-        return true
     }
 
     /// Temporarily pauses end-following while an item expands in place, automatically resuming once
@@ -1126,10 +1095,7 @@ public final class DisplayController {
     ///
     /// Has no effect after initial alignment has already completed.
     public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
-        if case .awaitingReveal(var reveal) = phase {
-            reveal.pendingRestore = saved
-            phase = .awaitingReveal(reveal)
-        }
+        reveal?.pendingRestore = saved
     }
 
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
@@ -1227,11 +1193,10 @@ public final class DisplayController {
     }
 
     func initialTargetTop(_ viewport: DisplayViewport) -> (top: CGFloat, restored: Bool) {
-        if let saved = pendingRestorePlace, let offset = offset(for: saved) {
+        if let saved = reveal?.pendingRestore, let offset = offset(for: saved) {
             return (min(max(0, offset), endTop(viewport)), true)
         }
-        let opensAtEnd = if case .awaitingReveal(let reveal) = phase { reveal.opensAtEnd } else { false }
-        return (opensAtEnd || configuration.scrollBehavior.anchorEdge == .bottom ? endTop(viewport) : 0, false)
+        return (reveal?.opensAtEnd == true || configuration.scrollBehavior.anchorEdge == .bottom ? endTop(viewport) : 0, false)
     }
 
     private func updateEndVisibility() {
@@ -1246,7 +1211,7 @@ public final class DisplayController {
     }
 
     func alignInitialIfPossible() {
-        guard case .awaitingReveal(let reveal) = phase, let host, let viewport = host.viewport,
+        guard let reveal, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
         guard isInitialScreenReady(viewport) else { return startRevealClockIfNeeded() }
@@ -1257,7 +1222,7 @@ public final class DisplayController {
             follow.note(.awayFromEnd)
         }
         reveal.timeoutTask?.cancel()
-        phase = .active(backfill: .idle)
+        self.reveal = nil
         move(to: target.top)
         host.setContentVisible(true)
         requestPlacement()

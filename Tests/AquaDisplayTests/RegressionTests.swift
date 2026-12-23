@@ -577,7 +577,7 @@ final class RegressionTests {
         controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
         controller.restoreSavedPlace(DisplaySavedPlace(anchorID: "20", offsetIntoItem: 0, groupID: "20", offsetIntoGroup: 0))
         controller.jumpToEnd(animated: false)
-        #expect(controller.pendingRestorePlace == nil)
+        #expect(controller.reveal?.pendingRestore == nil)
     }
 
     /// The end keeps moving while a reply streams in. A jump there must arrive, and stay.
