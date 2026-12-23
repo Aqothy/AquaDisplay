@@ -73,7 +73,7 @@
                 default: .character
                 }
             var anchor = DisplaySelection(caret: position)
-            if granularity == .word, let word = controller.wordRange(around: position) {
+            if granularity == .word, let word = wordRange(at: point) {
                 anchor = word
             }
             if granularity == .paragraph,
@@ -148,7 +148,8 @@
         }
 
         private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint) {
-            guard let position = textPosition(at: point) else { return }
+            guard let position = granularity == .word ? characterPosition(at: point) : textPosition(at: point)
+            else { return }
             var focus = position
             var fixed = anchor.anchor
             let unit: DisplaySelection? =
@@ -178,13 +179,13 @@
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
             let linkURL = controller.link(atDocumentPoint: point, scrollX: regionScrollX)
-            let hit = controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX)
-            if let hit, !isSelected(hit), !isPointNearSelection(point) {
-                controller.setSelection(controller.wordRange(around: hit))
+            let isOnText = controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil
+            if isOnText, !isSelected(at: point) {
+                controller.setSelection(wordRange(at: point))
             }
             let hasSelection =
                 controller.hasNonEmptySelection
-                && (hit != nil || linkURL == nil && isPointNearSelection(point))
+                && (isOnText || linkURL == nil && isPointNearSelection(point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
             if let linkURL {
@@ -243,22 +244,16 @@
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if let hit = controller.strictTextPosition(
-                atDocumentPoint: point, scrollX: regionScrollX)
+            if controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil,
+                !isSelected(at: point), let word = wordRange(at: point)
             {
-                if !isSelected(hit), !isPointNearSelection(point),
-                    let word = controller.wordRange(around: hit)
-                {
-                    let text = controller.text(from: word.anchor, to: word.focus)
-                    guard !text.isEmpty else { return }
-                    let anchor =
-                        controller.selectionRects(
-                            from: word.anchor, to: word.focus, scrollX: regionScrollX
-                        )
-                        .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
-                    showDefinition(for: NSAttributedString(string: text), at: anchor)
-                    return
-                }
+                let text = controller.text(from: word.anchor, to: word.focus)
+                guard !text.isEmpty else { return }
+                let anchor =
+                    controller.selectionRects(from: word.anchor, to: word.focus, scrollX: regionScrollX)
+                    .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
+                showDefinition(for: NSAttributedString(string: text), at: anchor)
+                return
             }
             lookUp(nil)
         }
@@ -417,12 +412,23 @@
             controller.textPosition(atDocumentPoint: point, scrollX: regionScrollX)
         }
 
-        private func isSelected(_ position: TextPosition) -> Bool {
-            guard let ends = controller.orderedSelection(),
-                let index = controller.itemIndex.index(for: position.itemID)
-            else { return false }
-            let pos = (index, position.offset)
-            return pos >= ends.start && pos < ends.end
+        private func characterPosition(at point: CGPoint) -> TextPosition? {
+            controller.characterPosition(atDocumentPoint: point, scrollX: regionScrollX)
+        }
+
+        private func wordRange(at point: CGPoint) -> DisplaySelection? {
+            characterPosition(at: point).flatMap(controller.wordRange)
+        }
+
+        /// Whether the character at `point` is selected, or a highlight is close enough to be meant.
+        private func isSelected(at point: CGPoint) -> Bool {
+            if let ends = controller.orderedSelection(), let position = characterPosition(at: point),
+                let index = controller.itemIndex.index(for: position.itemID),
+                (index, position.offset) >= ends.start, (index, position.offset) < ends.end
+            {
+                return true
+            }
+            return isPointNearSelection(point)
         }
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {

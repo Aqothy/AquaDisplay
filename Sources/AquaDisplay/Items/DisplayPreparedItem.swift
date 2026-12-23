@@ -129,14 +129,21 @@ extension SelectablePreparedItem {
     /// Returns the nearest UTF-16 offset to `point` (in item coordinates), snapping to the closest
     /// segment even when `point` lies in whitespace outside text bounds.
     public func textOffset(closestTo point: CGPoint) -> Int? {
+        nearestSegment(to: point).map { $0.start + $0.layout.offset(closestTo: $1) }
+    }
+
+    /// Returns the UTF-16 offset of the character drawn at `point` (in item coordinates), or nearest to it.
+    func characterOffset(at point: CGPoint) -> Int? {
+        nearestSegment(to: point).map { $0.start + $0.layout.characterOffset(at: $1) }
+    }
+
+    /// The segment closest to `point`, and `point` in its coordinates.
+    private func nearestSegment(to point: CGPoint) -> (TextSegment, CGPoint)? {
         let segments = textSegments
-        guard !segments.isEmpty else { return nil }
         let segment =
             segments.first { $0.hitRect?.contains(point) == true }
             ?? segments.min { Self.segmentDistance(point, $0) < Self.segmentDistance(point, $1) }
-        guard let segment else { return nil }
-        let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
-        return segment.start + segment.layout.offset(closestTo: local)
+        return segment.map { ($0, CGPoint(x: point.x - $0.origin.x, y: point.y - $0.origin.y)) }
     }
 
     /// Returns the UTF-16 offset at `point` only when `point` falls directly over glyphs or an

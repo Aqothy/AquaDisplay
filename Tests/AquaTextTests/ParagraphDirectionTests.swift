@@ -48,6 +48,44 @@ struct ParagraphDirectionTests {
         }
     }
 
+    /// Every part of a character finds it, also where the direction changes and its caret is elsewhere on the
+    /// line. Beside the text or in the space between lines, a point finds a character of the nearest line.
+    @Test(arguments: 0..<UInt64(8))
+    func everyPointFindsACharacterOfItsLine(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xC4A2_0000 ^ seed)
+        for _ in 0..<40 {
+            let text = (0..<rng.int(in: 1..<14)).map { _ in rng.pick(HardText.pieces) }.joined()
+            let layout = TextLayoutEngine.layout(
+                StyledText(text, font: .system()), width: CGFloat(rng.int(in: 60..<260)),
+                options: TextLayoutOptions(lineSpacing: CGFloat(rng.int(in: 0..<2) * 8)))
+            #expect(layout.characterOffset(at: CGPoint(x: 5, y: layout.size.height + 5)) == layout.length - 1)
+            for (index, line) in layout.lines.enumerated() where !line.range.isEmpty {
+                var characters: [(range: Range<Int>, rect: CGRect)] = []
+                var offset = line.range.lowerBound
+                while offset < line.range.upperBound {
+                    let cluster = try #require(Range(TextLayoutEngine.clusterRange(in: text as NSString, at: offset)))
+                    offset = cluster.upperBound
+                    let unit = (text as NSString).character(at: cluster.lowerBound)
+                    guard !TextLayoutEngine.endsLine(unit), !FontWidthTable.isTrailingIgnorable(unit) else { continue }
+                    characters += layout.selectionRects(for: cluster).filter { $0.width > 1 }.map { (cluster, $0) }
+                }
+                for (range, rect) in characters {
+                    for part in [0.1, 0.45, 0.55, 0.9] {
+                        let point = CGPoint(x: rect.minX + rect.width * part, y: line.top + line.height / 2)
+                        guard characters.count(where: { $0.rect.minX <= point.x && point.x < $0.rect.maxX }) == 1 else { continue }
+                        #expect(range.contains(layout.characterOffset(at: point)), "\(text.debugDescription) \(range) at \(part)")
+                    }
+                }
+                for x in [-20, line.x + 1, line.x + line.width + 20] {
+                    let inside = layout.characterOffset(at: CGPoint(x: x, y: line.top + line.height / 2))
+                    #expect(line.range.contains(inside), "\(text.debugDescription) line \(index) at \(x)")
+                    guard index > 0, line.top - layout.lines[index - 1].bottom > 2 else { continue }
+                    #expect(layout.characterOffset(at: CGPoint(x: x, y: line.top - 1)) == inside)
+                }
+            }
+        }
+    }
+
     /// Each line starts where Core Text's frame puts it, also where a tab the line wrapped at, or a
     /// letter wider than the view, doesn't fit. Left-to-right text differs by design when centered or
     /// trailing: Core Text makes room for a tab at the end, which nobody sees.

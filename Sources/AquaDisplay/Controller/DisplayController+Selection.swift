@@ -46,9 +46,21 @@ extension DisplayController {
     public func textPosition(
         atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
+        nearestPosition(to: point, scrollX: scrollX) { $0.textOffset(closestTo: $1) }
+    }
+
+    /// The position of the character drawn at `point`, or nearest to it. ``textPosition(atDocumentPoint:scrollX:)``
+    /// is after the character on its far half.
+    func characterPosition(atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }) -> TextPosition? {
+        nearestPosition(to: point, scrollX: scrollX) { $0.characterOffset(at: $1) }
+    }
+
+    private func nearestPosition(
+        to point: CGPoint, scrollX: (String) -> CGFloat, offset: (any SelectablePreparedItem, CGPoint) -> Int?
+    ) -> TextPosition? {
         guard let index = layout.indexClosest(to: point) else { return nil }
         if itemIndex.isSelectable(at: index),
-            let pos = position(inItemAt: index, point: point, scrollX: scrollX)
+            let pos = position(inItemAt: index, point: point, scrollX: scrollX, offset: offset)
         {
             return pos
         }
@@ -80,13 +92,14 @@ extension DisplayController {
     }
 
     private func position(
-        inItemAt index: Int, point: CGPoint, scrollX: (String) -> CGFloat
+        inItemAt index: Int, point: CGPoint, scrollX: (String) -> CGFloat,
+        offset: (any SelectablePreparedItem, CGPoint) -> Int? = { $0.textOffset(closestTo: $1) }
     ) -> TextPosition? {
         guard let entry = preparedCache[items[index].id],
             let s = entry.content as? any SelectablePreparedItem,
             let local = localPoint(
                 for: point, inItemAt: index, entry: entry, scrollX: scrollX, strict: false),
-            let offset = s.textOffset(closestTo: local)
+            let offset = offset(s, local)
         else { return nil }
         return TextPosition(itemID: items[index].id, offset: offset)
     }

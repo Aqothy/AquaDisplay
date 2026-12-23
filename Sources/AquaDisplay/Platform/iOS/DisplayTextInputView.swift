@@ -238,9 +238,8 @@
         }
 
         func characterRange(at point: CGPoint) -> UITextRange? {
-            guard
-                let start = controller?.textPosition(atDocumentPoint: point, scrollX: scrollX),
-                let cluster = controller?.characterRange(around: start)
+            guard let controller, let position = controller.characterPosition(atDocumentPoint: point, scrollX: scrollX),
+                let cluster = controller.characterRange(around: position)
             else { return nil }
             return DisplayTextRange(from: cluster.anchor, to: cluster.focus)
         }

@@ -337,6 +337,55 @@ extension TextLayout {
         return offset
     }
 
+    /// The offset of the character drawn at `point`, or nearest to it on its line.
+    ///
+    /// On a character's far half, ``offset(closestTo:)`` is after it, which can be on the next line or,
+    /// where the direction changes, elsewhere on this one.
+    package func characterOffset(at point: CGPoint) -> Int {
+        let caret = min(offset(closestTo: point), max(0, length - 1))
+        guard point.y >= 0, point.y < size.height, let index = lineIndex(nearestY: point.y) else { return caret }
+        let (line, start) = (lines[index], lines[index].range.lowerBound)
+        guard line.fastASCIIByteRange == nil, !line.range.isEmpty else {
+            let isPast = caret == line.range.upperBound || caretX(forLocalOffset: caret - start, inLineAt: index) > point.x
+            return isPast && caret > start ? caret - 1 : caret
+        }
+        let shaped = shapedLine(at: index)
+        var (first, found) = (start, min(caret, line.range.upperBound - 1))
+        if shaped.hasComplexBiDi {
+            var left = shaped.visualStartX
+            for run in shaped.runs {
+                let right = left + run.visualWidth
+                defer { left = right }
+                guard left <= point.x, point.x < right else { continue }
+                var x = run.isRightToLeft ? right : left
+                first = run.range.lowerBound
+                for offset in run.range {
+                    let isLast = offset + 1 == run.range.upperBound
+                    let next =
+                        isLast ? (run.isRightToLeft ? left : right) : shaped.caretOffsets[offset + 1 - start]
+                    if min(x, next) <= point.x, point.x < max(x, next) { found = offset }
+                    x = next
+                }
+            }
+        } else {
+            let x = max(point.x, shaped.caretOffsets[0])
+            var (low, high) = (1, line.range.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if shaped.caretOffsets[middle] <= x { low = middle + 1 } else { high = middle }
+            }
+            found = start + low - 1
+        }
+        // An invisible character shares the place of the one before it.
+        let string = prepared.text as NSString
+        while found > first, case let unit = string.character(at: found), FontWidthTable.isTrailingIgnorable(unit),
+            !TextLayoutEngine.endsLine(unit)
+        {
+            found -= 1
+        }
+        return found
+    }
+
     func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
         if let byteRange = line.fastASCIIByteRange,
