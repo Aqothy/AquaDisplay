@@ -221,7 +221,7 @@ import Testing
         queue.enqueueCancelAll(urgentGeneration: 3, backfillGeneration: 3)
         queue.enqueueUrgent([job(GatedItem(id: "keep-u4"))], generation: 4)
         queue.enqueueBackfill([job(GatedItem(id: "keep-b4"))], generation: 4)
-        await queue.flushMailbox()
+        await queue.drainMailbox()
         gate.open()
 
         let waitEnd = ContinuousClock.now + .seconds(60)

@@ -7,7 +7,6 @@
 
 Rules the compiler and SwiftLint only partly check:
 
-- Send work to `LayoutQueue` only through its `enqueue…` functions.
 - After changing `viewportTop`, call `viewportDidMove()` and `requestPlacement()`.
 - Take run positions from `TextLayoutEngine.visualStartX`, never `CTRunGetPositions`.
 - Paragraphs end at `\r\n`, `\r`, `\n`, U+2028, and U+2029.

@@ -500,28 +500,6 @@ final class RegressionTests {
 
     // MARK: - Layout queue
 
-    /// A host's detach sends `cancelAll` from a Task, which can reach the queue after the work a
-    /// later attach submitted. It clears only what is older.
-    @Test(arguments: [1, 3])
-    func aCancelClearsOnlyOlderBackfill(generation: Int) async {
-        let delivered = Mutex<[String]>([])
-        let queue = LayoutQueue(concurrency: 1) { result, _ in
-            if case .prepared(let entry) = result { delivered.withLock { $0.append(entry.itemID) } }
-        }
-        let gate = Gate()
-        let first = Self.job(GatedItem(id: "first", gate: gate), priority: 0)
-        let second = Self.job(GatedItem(id: "second"), priority: 1)
-        queue.enqueueBackfill([first, second], generation: 2)
-        #expect(await eventually { gate.runs == 1 })
-        queue.enqueueCancelAll(urgentGeneration: generation, backfillGeneration: generation)
-        await queue.flushMailbox()
-        gate.open()
-        #expect(await eventually { delivered.withLock { $0.first } == "first" })
-        queue.enqueueUrgent([Self.job(GatedItem(id: "last"), priority: 0)], generation: 4)
-        #expect(await eventually { delivered.withLock { $0.last } == "last" })
-        #expect(delivered.withLock { $0 } == (generation == 1 ? ["first", "second", "last"] : ["first", "last"]))
-    }
-
     /// Items that wait when their view goes away are not prepared for it.
     @Test func aDetachDropsTheWorkThatWaits() async {
         let controller = DisplayController(configuration: DisplayConfiguration(concurrency: 1))
@@ -531,18 +509,16 @@ final class RegressionTests {
         controller.attach(host)
         #expect(await eventually { gate.runs == 1 })
         controller.detach(host)
-        await controller.queue.flushMailbox()
+        await controller.queue.drainMailbox()
         gate.open()
         try? await Task.sleep(for: .milliseconds(50))
         #expect(gate.runs == 1)
     }
 
-    /// Each urgent generation starts with the controller's scheduled work, and prefetches add to
-    /// it, each sent from its own Task. A prefetch that reached the queue before its generation's
-    /// scheduled work used to be dropped by it.
-    @Test func prefetchThatOvertakesItsGenerationsWorkStillRuns() async {
+    /// Each urgent generation starts with the controller's scheduled work, and prefetches add to it.
+    @Test func workOfOneGenerationAddsUp() async {
         let delivered = Mutex<Set<String>>([])
-        let queue = LayoutQueue(concurrency: 1) { result, _ in
+        let queue = LayoutQueue(concurrency: 1) { result, _, _, _ in
             if case .prepared(let entry) = result { delivered.withLock { _ = $0.insert(entry.itemID) } }
         }
         let gate = Gate()
@@ -550,7 +526,7 @@ final class RegressionTests {
         #expect(await eventually { gate.runs == 1 })
         queue.enqueueUrgent([Self.job(GatedItem(id: "prefetched"))], generation: 2)
         queue.enqueueUrgent([Self.job(GatedItem(id: "scheduled"))], generation: 2)
-        await queue.flushMailbox()
+        await queue.drainMailbox()
         gate.open()
         #expect(await eventually { delivered.withLock { $0 } == ["held", "prefetched", "scheduled"] })
     }

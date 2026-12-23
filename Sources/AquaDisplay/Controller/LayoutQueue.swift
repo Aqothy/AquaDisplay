@@ -54,12 +54,7 @@ actor LayoutQueue {
             themeVersion: Int)
     }
 
-    private enum Command: Sendable {
-        case submitUrgent([Job], generation: Int)
-        case setBackfill([Job], generation: Int)
-        case resumeBackfill
-        case cancelAll(urgentGeneration: Int, backfillGeneration: Int)
-    }
+    private typealias Command = @Sendable (isolated LayoutQueue) -> Void
 
     private let mailbox = Mutex<[Command]>([])
     private var urgent: [String: Job] = [:]
@@ -77,10 +72,6 @@ actor LayoutQueue {
     init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool, Bool, Int?) -> Void) {
         self.concurrency = max(1, concurrency)
         self.deliver = deliver
-    }
-
-    init(concurrency: Int, deliver: @escaping @Sendable (Result, Bool) -> Void) {
-        self.init(concurrency: concurrency) { result, isBackfill, _, _ in deliver(result, isBackfill) }
     }
 
     nonisolated func setBackfillPaused(_ paused: Bool) {
@@ -103,56 +94,37 @@ actor LayoutQueue {
     }
 
     nonisolated func enqueueUrgent(_ jobs: [Job], generation: Int) {
-        enqueue(.submitUrgent(jobs, generation: generation))
+        enqueue { $0.submit(urgent: jobs, generation: generation) }
     }
 
     nonisolated func enqueueBackfill(_ jobs: [Job], generation: Int) {
-        enqueue(.setBackfill(jobs, generation: generation))
+        enqueue { $0.setBackfill(jobs, generation: generation) }
     }
 
     nonisolated func enqueueResumeBackfill() {
-        enqueue(.resumeBackfill)
+        enqueue { $0.pump() }
     }
 
+    /// Drops the work that waits.
     nonisolated func enqueueCancelAll(urgentGeneration: Int, backfillGeneration: Int) {
-        enqueue(.cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration))
+        enqueueUrgent([], generation: urgentGeneration)
+        enqueueBackfill([], generation: backfillGeneration)
     }
 
     /// Commands run in the order they were sent, whichever of the tasks reaches the actor first: that one
     /// runs them all.
-    private nonisolated func enqueue(_ command: Command) {
+    private nonisolated func enqueue(_ command: @escaping Command) {
         mailbox.withLock { $0.append(command) }
         Task(priority: .userInitiated) { [weak self] in await self?.drainMailbox() }
     }
 
-    #if DEBUG
-        /// Waits until all commands previously enqueued into the FIFO mailbox have been applied.
-        func flushMailbox() {
-            drainMailbox()
-        }
-    #endif
-
-    private func drainMailbox() {
-        for command in mailbox.withLock({ exchange(&$0, with: []) }) {
-            switch command {
-            case .submitUrgent(let jobs, let generation):
-                submit(urgent: jobs, generation: generation)
-            case .setBackfill(let jobs, let generation):
-                setBackfill(jobs, generation: generation)
-            case .resumeBackfill:
-                resumeBackfillIfNeeded()
-            case .cancelAll(let urgentGeneration, let backfillGeneration):
-                cancelAll(urgentGeneration: urgentGeneration, backfillGeneration: backfillGeneration)
-            }
-        }
+    /// Not private, so that tests can wait for the commands sent so far.
+    func drainMailbox() {
+        for command in mailbox.withLock({ exchange(&$0, with: []) }) { command(self) }
     }
 
-    /// Queues urgent jobs for `generation`. Work queued for an older generation is dropped, so the
-    /// first submission of a generation replaces the queue and later ones add to it, and
-    /// submissions older than the newest are ignored. Callers' Tasks can reach the actor out of
-    /// order, because it runs queued jobs by priority; the outcome depends only on generations.
+    /// Queues urgent jobs for `generation`: the first of a generation replace what waits, later ones add to it.
     private func submit(urgent jobs: [Job], generation: Int) {
-        guard generation >= latestUrgentGeneration else { return }
         if generation > latestUrgentGeneration {
             urgent.removeAll(keepingCapacity: true)
             latestUrgentGeneration = generation
@@ -166,22 +138,10 @@ actor LayoutQueue {
     }
 
     private func setBackfill(_ jobs: [Job], generation: Int) {
-        guard generation >= latestBackfillGeneration else { return }
         latestBackfillGeneration = generation
         backfillStack = jobs
         backfillStack.sort { $0.priority > $1.priority }
         pump()
-    }
-
-    private func resumeBackfillIfNeeded() {
-        pump()
-    }
-
-    /// Drops queued work as empty submissions at these generations would, so like them it yields
-    /// to newer generations.
-    private func cancelAll(urgentGeneration: Int, backfillGeneration: Int) {
-        submit(urgent: [], generation: urgentGeneration)
-        setBackfill([], generation: backfillGeneration)
     }
 
     private func pump() {

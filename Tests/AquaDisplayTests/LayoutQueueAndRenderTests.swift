@@ -19,7 +19,7 @@ struct LayoutQueueAndRenderTests {
     @Test func layoutQueueDeduplicatesIdenticalJobAndRunsNewWidth() async throws {
         let context = DisplayContext()
         let delivered = Mutex<[LayoutKey]>([])
-        let queue = LayoutQueue(concurrency: 2) { result, _ in
+        let queue = LayoutQueue(concurrency: 2) { result, _, _, _ in
             if case .prepared(let entry) = result {
                 delivered.withLock { $0.append(entry.key) }
             }
@@ -41,7 +41,7 @@ struct LayoutQueueAndRenderTests {
         }
         queue.enqueueUrgent([job1], generation: 1)
         queue.enqueueUrgent([job2], generation: 2)
-        await queue.flushMailbox()
+        await queue.drainMailbox()
         gate.open()
 
         for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
@@ -56,7 +56,7 @@ struct LayoutQueueAndRenderTests {
         let context = DisplayContext()
         let urgentDelivered = Mutex<Int>(0)
         let backfillDelivered = Mutex<Int>(0)
-        let queue = LayoutQueue(concurrency: 2) { _, isBackfill in
+        let queue = LayoutQueue(concurrency: 2) { _, isBackfill, _, _ in
             if isBackfill {
                 backfillDelivered.withLock { $0 += 1 }
             } else {
