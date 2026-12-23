@@ -5,14 +5,8 @@ import Testing
 
 @testable import AquaText
 
-/// Universal Core Text differential oracle for `AquaText`.
-///
-/// Scales cleanly via `AQUADISPLAY_FUZZ_SCALE` (default `1` for fast local/CI checks, `10` for
-/// PR gates, `100+` for extended fuzz runs). Covers all geometry outputs (`range`, `x`, `width`,
-/// `height`, `baseline`, `bidiIsRTL`, `isTruncated`), incremental `previous:`, `resized(toWidth:)`,
-/// inline decorations, wrapped RTL selection/links, CRLF cluster boundaries, code tab intervals,
-/// and rendered pixel parity against `CTLineDraw`.
-@Suite(.serialized) struct CoreTextDifferentialOracleTests {
+/// Random text in many scripts, fonts, and options, compared with what Core Text does with it.
+struct CoreTextDifferentialOracleTests {
     private static let scale: Int = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
 

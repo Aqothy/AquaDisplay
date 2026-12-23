@@ -7,11 +7,7 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
-/// Pure differential oracles for `AquaDisplay` algorithmic cores and a stateful, shrinkable
-/// state-machine fuzzer for `DisplayController` + `DisplayItemMounter` + `LayoutQueue`.
-///
-/// Scales cleanly via `AQUADISPLAY_FUZZ_SCALE` (default `1` for fast pre-commit checks, `10` for
-/// PR gates, `100+` for extended chaos runs).
+/// Random edits to the parts of `DisplayController`, each compared with a simple slow version.
 @Suite struct DataStructureOracleTests {
     private static let scale: Int = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
@@ -71,6 +67,7 @@ import Testing
             #expect(wrongIDs.isEmpty, "seed \(seed) step \(step)")
             let wrongGroups = groupPool.filter { index.groupStart(for: $0) != modelGroups.firstIndex(of: $0) }
             #expect(wrongGroups.isEmpty, "seed \(seed) step \(step)")
+            #expect(modelSpans.indices.allSatisfy { index.isSelectable(at: $0) == (modelSpans[$0] > 0) })
             let m = modelIDs.count
             for _ in 0..<3 {
                 let a = rng.int(in: 0..<(m + 1))
@@ -81,70 +78,60 @@ import Testing
     }
 
     @Test(arguments: 0..<6)
-    func listAndWaterfallLayoutsMatchBruteForceAndFreshRebuild(seed: UInt64) {
+    func layoutsMatchOnesBuiltAtOnce(seed: UInt64) {
+        let columns: WaterfallLayout.Columns = seed.isMultiple(of: 2) ? .fixed(1 + Int(seed)) : .adaptive(minimumWidth: 130)
+        compareWithRebuilt(ListLayout(maxWidth: 640, horizontalPadding: 16), seed: seed)
+        compareWithRebuilt(
+            WaterfallLayout(columns: columns, columnSpacing: 8, rowSpacing: 6, insets: DisplayEdgeInsets(all: 12)), seed: seed)
+    }
+
+    private func compareWithRebuilt(_ empty: some DisplayLayout, seed: UInt64) {
         var rng = TestRNG(seed: 0x5A70_0000 ^ seed)
-        let columns: WaterfallLayout.Columns =
-            seed.isMultiple(of: 2) ? .fixed(rng.int(in: 1..<5)) : .adaptive(minimumWidth: 130)
-        let template = WaterfallLayout(
-            columns: columns, columnSpacing: 8, rowSpacing: 6,
-            insets: DisplayEdgeInsets(all: 12))
-        var waterfall = template
-        var list = ListLayout(maxWidth: 640, horizontalPadding: 16)
-        var sizes: [CGSize] = []
-        var width: CGFloat = 480
-        waterfall.setViewportWidth(width)
-        list.setViewportWidth(width)
+        var (layout, width) = (empty, CGFloat(480))
+        layout.setViewportWidth(width)
+        func randomSizes(_ count: Range<Int>) -> [CGSize] {
+            (0..<rng.int(in: count)).map { _ in CGSize(width: 0, height: CGFloat(rng.int(in: 1..<250))) }
+        }
+        var sizes = randomSizes(40..<41)
+        layout.replaceSizes(in: 0..<0, with: sizes)
 
         for step in 0..<(100 * Self.scale) {
-            let n = sizes.count
-            switch rng.int(in: 0..<6) {
-            case 0:
-                let lo = rng.int(in: 0..<(n + 1))
-                let hi = min(n, lo + rng.int(in: 0..<5))
-                let added = (0..<rng.int(in: 0..<6)).map { _ in
-                    CGSize(width: 0, height: CGFloat(rng.int(in: 1..<250)))
-                }
-                waterfall.replaceSizes(in: lo..<hi, with: added)
-                list.replaceSizes(in: lo..<hi, with: added)
-                sizes.replaceSubrange(lo..<hi, with: added)
-            case 1 where n > 0:
-                let ups = (0..<rng.int(in: 1..<5)).map { _ in
-                    (rng.int(in: 0..<n), CGSize(width: 0, height: CGFloat(rng.int(in: 1..<250))))
-                }
-                waterfall.setSizes(ups)
-                list.setSizes(ups)
-                for (i, s) in ups { sizes[i] = s }
-            case 2:
-                width = CGFloat(rng.pick([0, 20, 240, 480, 900]))
-                waterfall.setViewportWidth(width)
-                list.setViewportWidth(width)
+            let count = sizes.count
+            switch rng.int(in: 0..<10) {
+            case 0..<5:
+                let start = rng.int(in: 0..<(count + 1))
+                let range = start..<min(count, start + rng.int(in: 0..<5))
+                let added = randomSizes(0..<(count > 120 ? 3 : 6))
+                layout.replaceSizes(in: range, with: added)
+                sizes.replaceSubrange(range, with: added)
+            case 5..<8 where count > 0:
+                let updates = randomSizes(1..<5).map { (index: rng.int(in: 0..<count), size: $0) }
+                layout.setSizes(updates)
+                for update in updates { sizes[update.index] = update.size }
+            case 8:
+                width = rng.pick([0, 20, 240, 480, 900])
+                layout.setViewportWidth(width)
             default:
-                let added = (0..<rng.int(in: 1..<4)).map { _ in
-                    CGSize(width: 0, height: CGFloat(rng.int(in: 1..<250)))
-                }
-                waterfall.replaceSizes(in: n..<n, with: added)
-                list.replaceSizes(in: n..<n, with: added)
+                let added = randomSizes(1..<4)
+                layout.replaceSizes(in: count..<count, with: added)
                 sizes += added
             }
 
-            var fresh = template
-            fresh.setViewportWidth(width)
-            fresh.replaceSizes(in: 0..<0, with: sizes)
-            #expect(waterfall.contentSize == fresh.contentSize, "seed \(seed) step \(step)")
-            let wrongFrames = sizes.indices.filter { waterfall.frame(forItemAt: $0) != fresh.frame(forItemAt: $0) }
-            #expect(wrongFrames.isEmpty, "seed \(seed) step \(step)")
+            var rebuilt = empty
+            rebuilt.setViewportWidth(width)
+            rebuilt.replaceSizes(in: 0..<0, with: sizes)
+            let frames = sizes.indices.map { rebuilt.frame(forItemAt: $0) }
+            #expect(layout.contentSize == rebuilt.contentSize, "seed \(seed) step \(step)")
+            #expect(sizes.indices.map { layout.frame(forItemAt: $0) } == frames, "seed \(seed) step \(step)")
 
-            let h = max(1, waterfall.contentSize.height)
-            let rect = CGRect(
-                x: 0, y: CGFloat(rng.int(in: -20..<Int(h) + 20)),
-                width: max(1, width), height: CGFloat(rng.int(in: 1..<400)))
-            let wfBrute = (0..<waterfall.count).filter { waterfall.frame(forItemAt: $0).intersects(rect) }
-            #expect(waterfall.indices(overlapping: rect) == wfBrute, "wf indices seed \(seed) step \(step)")
-            if list.columnWidth > 0 {
-                let listRect = CGRect(x: -1e5, y: rect.minY, width: 2e5, height: rect.height)
-                let lBrute = (0..<list.count).filter { list.frame(forItemAt: $0).intersects(listRect) }
-                #expect(list.indices(overlapping: listRect) == lBrute, "list indices seed \(seed) step \(step)")
-            }
+            guard width >= 240 else { continue }
+            let point = CGPoint(
+                x: CGFloat(rng.int(in: 0..<Int(width))) + 0.25, y: CGFloat(rng.int(in: -20..<(Int(layout.totalHeight) + 20))))
+            let rect = CGRect(x: 0, y: point.y, width: width, height: CGFloat(rng.int(in: 1..<400)))
+            #expect(
+                layout.indices(overlapping: rect) == frames.indices.filter { frames[$0].intersects(rect) },
+                "seed \(seed) step \(step) \(rect)")
+            #expect(layout.index(at: point) == frames.firstIndex { $0.contains(point) }, "seed \(seed) step \(step) \(point)")
         }
     }
 
@@ -241,13 +228,8 @@ private struct SizedBlobPrepared: DisplayPreparedItem {
     func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
 }
 
-/// Stateful, shrinkable state-machine fuzzer for `DisplayController` + `DisplayItemMounter`.
-///
-/// Explicitly exercises every transition that previously escaped unit tests: narrowing width below
-/// horizontal padding (`itemWidth == 0`) and widening back, `viewport = nil` mid-`endJump`,
-/// collapsed carets across `setItems`/`replaceItems`, `hasCustomGroups` flipping, color-only
-/// `setAppearance`, stale/orphaned `storePreparedItem`, `jumpToEnd` (animated/non-animated),
-/// inset `WaterfallLayout` width resizes at `y == 0`, and `DisplayItemMounter` `readySpan` staleness.
+/// Random calls to `DisplayController` in every state a host can bring it to, also those a real view
+/// can't reach on purpose: no width, no viewport during a jump, and a touch that nothing reports.
 @Suite(.serialized)
 @MainActor
 struct StateMachineFuzzTests {

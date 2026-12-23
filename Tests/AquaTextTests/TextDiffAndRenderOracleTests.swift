@@ -7,7 +7,7 @@ import Testing
 
 /// Pixel-level `TextDiff.unchangedHeight` oracle, `TextRenderer` real-`CGContext` raster + hit-test
 /// round-trip oracle, and `PreparedText(code:)` differential oracle.
-@Suite(.serialized) struct TextDiffAndRenderOracleTests {
+struct TextDiffAndRenderOracleTests {
     private static let scale: Int = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
 
