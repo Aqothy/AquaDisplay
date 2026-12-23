@@ -498,6 +498,7 @@ struct LineFitter {
             }
             var rIdx = lo
             var table = FontWidthTable.table(for: runs[rIdx].font)
+            var kerned = StyledRun.kerningRange(ofRunAt: rIdx, in: runs)
             var tot: Double = 0
             var vis: Double = 0
             var m = LineFontMetrics.zero
@@ -511,11 +512,12 @@ struct LineFitter {
                         rIdx += 1
                     }
                     table = FontWidthTable.table(for: runs[rIdx].font)
+                    kerned = StyledRun.kerningRange(ofRunAt: rIdx, in: runs)
                 }
                 let u = unitAt(globalI)
                 m.formMax(table.baseMetrics)
                 var w = Double(table.asciiWidths[u])
-                if table.hasASCIIKerning, globalI + 1 < runs[rIdx].range.upperBound, i + 1 < pLen {
+                if table.hasASCIIKerning, globalI + 1 < kerned.upperBound, i + 1 < pLen {
                     w += Double(table.asciiKern[FontWidthTable.kernIndex(u, unitAt(globalI + 1))])
                 }
                 if tot + w > maxWidth {

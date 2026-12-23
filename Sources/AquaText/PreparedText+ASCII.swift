@@ -50,6 +50,8 @@ extension PreparedText {
                     let table = fonts.tables[runIdx - runSlice.lowerBound]
                     let (hasKern, runMetrics) = (table.hasASCIIKerning, table.baseMetrics)
                     let chunkEnd = min(n, max(i + 1, allRuns[runIdx].range.upperBound - origin))
+                    let kerned = hasKern ? StyledRun.kerningRange(ofRunAt: runIdx, in: allRuns) : 0..<0
+                    let kerningEnd = min(n, kerned.upperBound - origin)
                     segM.formMax(runMetrics)
                     table.asciiWidths.withUnsafeBufferPointer { wBuf in
                         table.asciiKern.withUnsafeBufferPointer { kBuf in
@@ -107,7 +109,7 @@ extension PreparedText {
                                     continue
                                 }
                                 var w = Double(wBuf[u])
-                                if hasKern, nextIdx < chunkEnd {
+                                if hasKern, nextIdx < kerningEnd {
                                     w += Double(kBuf[FontWidthTable.kernIndex(u, Int(units[nextIdx]))])
                                 }
                                 tot += w

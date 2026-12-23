@@ -266,6 +266,7 @@ public enum TextRenderer {
         struct DrawRun {
             let start: Int
             let end: Int
+            let kerningEnd: Int
             let table: FontWidthTable
             let color: CGColor?
         }
@@ -303,7 +304,10 @@ public enum TextRenderer {
                     return false
                 }
             }
-            drawRuns.append(DrawRun(start: s, end: e, table: tbl, color: color))
+            let kerningEnd =
+                tbl.hasASCIIKerning
+                ? min(len, StyledRun.kerningRange(ofRunAt: rIdx, in: runs).upperBound - lineStart) : 0
+            drawRuns.append(DrawRun(start: s, end: e, kerningEnd: kerningEnd, table: tbl, color: color))
         }
         guard !drawRuns.isEmpty else { return true }
 
@@ -334,7 +338,7 @@ public enum TextRenderer {
                     positions.append(CGPoint(x: x, y: negBaseline))
                 }
                 var adv = CGFloat(tbl.asciiWidths[b])
-                if tbl.hasASCIIKerning, i + 1 < dr.end {
+                if i + 1 < dr.kerningEnd {
                     let next = Int(units[i + 1])
                     if next >= 0x20 {
                         adv += CGFloat(tbl.asciiKern[FontWidthTable.kernIndex(b, next)])

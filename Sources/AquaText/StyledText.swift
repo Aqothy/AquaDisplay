@@ -23,6 +23,19 @@ public struct StyledRun: Equatable, Sendable {
         lhs.range == rhs.range && lhs.style == rhs.style && lhs.tabInterval == rhs.tabInterval
             && lhs.font == rhs.font
     }
+
+    /// The characters that can be kerned with one of run `index`: its own, and the nearest of the runs
+    /// beside it that are shaped alike, as when only the color changes.
+    static func kerningRange(ofRunAt index: Int, in runs: [StyledRun]) -> Range<Int> {
+        let run = runs[index]
+        func reach(_ other: Int) -> Int {
+            guard runs.indices.contains(other) else { return 0 }
+            let (style, font) = (runs[other].style, runs[other].font)
+            return style.tracking == run.style.tracking && style.baselineOffset == run.style.baselineOffset
+                && font == run.font ? 1 : 0
+        }
+        return (run.range.lowerBound - reach(index - 1))..<(run.range.upperBound + reach(index + 1))
+    }
 }
 
 /// An attributed text model built for fast off-main measurement with ``PreparedText``.

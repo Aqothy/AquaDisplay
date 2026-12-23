@@ -90,7 +90,7 @@ struct ParagraphMeasurer {
     // Pure-ASCII words come straight from FontWidthTable; unique non-ASCII tokens batch into U+FFFC-separated CTLines.
     private mutating func measureSparse() {
         let count = units.count
-        var batch: [(span: Range<Int>, tableIndex: Int, cacheKey: [UInt16]?)] = []
+        var batch: [SparseToken] = []
         var batchLen = 0
         var pos = 0
         var runCursor = runSlice.lowerBound
@@ -125,9 +125,24 @@ struct ParagraphMeasurer {
                 runs[runCursor].range.upperBound <= start + tokStart
             { runCursor += 1 }
             let tblIdx = runCursor - runSlice.lowerBound
+            let runEnd = runs[runCursor].range.upperBound - start
+            var shapedEnd = tokEnd
+            var lastRun = runCursor
+            while runs[lastRun].range.upperBound < start + tokEnd { lastRun += 1 }
+            if units[tokEnd - 1] == 0x20,
+                tokEnd < min(count, StyledRun.kerningRange(ofRunAt: lastRun, in: runs).upperBound - start)
+            {
+                // The space is kerned with what follows it, and can share its font if this one lacks both words.
+                let (next, table) = (units[tokEnd], tables[lastRun - runSlice.lowerBound])
+                let changesSpace =
+                    next < 0x80
+                    ? table.hasASCIIKerning && table.asciiKern[FontWidthTable.kernIndex(0x20, Int(next))] != 0
+                    : !UTF16.isLeadSurrogate(next)
+                if changesSpace { shapedEnd += 1 }
+            }
             var cacheKey: [UInt16]?
-            if tokLen <= 64, runs[runCursor].range.upperBound >= start + tokEnd {
-                let key = Array(units[tokStart..<tokEnd])
+            if tokLen <= 64, runEnd >= tokEnd {
+                let key = Array(units[tokStart..<shapedEnd])
                 if let cached = tables[tblIdx].cachedSparseWord(for: key) {
                     for k in 0..<tokLen {
                         widths[tokStart + k] = cached.widths[k]
@@ -142,7 +157,7 @@ struct ParagraphMeasurer {
                 while s < tokEnd {
                     let e = min(tokEnd, s + Self.window)
                     let (low, high) = (
-                        max(tokStart, s - Self.context), min(tokEnd, e + Self.context)
+                        max(tokStart, s - Self.context), min(shapedEnd, e + Self.context)
                     )
                     let slice = StyledText.attributedSlice(
                         of: text, range: (start + low)..<(start + high), runs: runs)
@@ -156,16 +171,20 @@ struct ParagraphMeasurer {
                 flushSparseBatch(&batch, &batchLen)
             }
             if !batch.isEmpty { batchLen += 1 }
-            batch.append((tokStart..<tokEnd, tblIdx, cacheKey))
-            batchLen += tokLen
+            batch.append(SparseToken(span: tokStart..<tokEnd, shapedEnd: shapedEnd, tableIndex: tblIdx, cacheKey: cacheKey))
+            batchLen += shapedEnd - tokStart
         }
         flushSparseBatch(&batch, &batchLen)
     }
 
-    private mutating func flushSparseBatch(
-        _ batch: inout [(span: Range<Int>, tableIndex: Int, cacheKey: [UInt16]?)],
-        _ batchLen: inout Int
-    ) {
+    private struct SparseToken {
+        let span: Range<Int>
+        let shapedEnd: Int
+        let tableIndex: Int
+        let cacheKey: [UInt16]?
+    }
+
+    private mutating func flushSparseBatch(_ batch: inout [SparseToken], _ batchLen: inout Int) {
         guard !batch.isEmpty,
             let attributed = CFAttributedStringCreateMutable(nil, batchLen)
         else { return }
@@ -185,7 +204,7 @@ struct ParagraphMeasurer {
                     runs[runIdx].font.font)
                 map.append(-1)
             }
-            let global = (start + span.lowerBound)..<(start + span.upperBound)
+            let global = (start + span.lowerBound)..<(start + item.shapedEnd)
             CFAttributedStringReplaceString(
                 attributed, CFRange(location: map.count, length: 0),
                 CFStringCreateWithSubstring(
@@ -201,6 +220,7 @@ struct ParagraphMeasurer {
                         length: piece.count), kCTFontAttributeName, run.font.font)
             }
             map.append(contentsOf: span)
+            if item.shapedEnd > span.upperBound { map.append(-1) }
         }
         CFAttributedStringEndEditing(attributed)
 
@@ -225,14 +245,16 @@ struct ParagraphMeasurer {
             { asciiRun += 1 }
             let runUpper = runs[runSlice.lowerBound + asciiRun].range.upperBound
             let table = tables[asciiRun]
+            let kerned =
+                table.hasASCIIKerning
+                ? StyledRun.kerningRange(ofRunAt: runSlice.lowerBound + asciiRun, in: runs) : 0..<0
+            let kerningEnd = min(units.count, kerned.upperBound - start)
             let chunkEnd = min(span.upperBound, max(unit + 1, runUpper - start))
             for j in unit..<chunkEnd {
                 metrics[j] = table.baseMetrics
                 let code = Int(units[j])
                 var w = table.asciiWidths[code]
-                if table.hasASCIIKerning, start + j + 1 < runUpper, j + 1 < units.count,
-                    units[j + 1] < FontWidthTable.asciiCount
-                {
+                if j + 1 < kerningEnd, units[j + 1] < FontWidthTable.asciiCount {
                     w += table.asciiKern[FontWidthTable.kernIndex(code, Int(units[j + 1]))]
                 }
                 widths[j] = w
@@ -290,11 +312,9 @@ struct ParagraphMeasurer {
                     let nextX = g + 1 < glyphCount ? Double(positions[g + 1].x) : runRight
                     let w = nextX - prevX
                     let prevIdx = g > 0 ? indices[g - 1] : indices[g]
-                    let idx =
-                        isRTL && w < 0 && g > 0 && prevIdx > indices[g]
-                        ? prevIdx : indices[g]
+                    let idx = isRTL && w < 0 && prevIdx > indices[g] ? prevIdx : indices[g]
                     var unit = unitForStringIndex(idx)
-                    if isRTL, w > 0, g > 0, prevIdx > indices[g],
+                    if isRTL, w > 0, prevIdx > indices[g],
                         valid.contains(unit),
                         let scalar = Unicode.Scalar(units[unit]),
                         scalar.properties.generalCategory == .nonspacingMark

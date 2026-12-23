@@ -249,6 +249,8 @@ extension PreparedText {
             if runLo >= range.upperBound { break }
             let runHi = run.range.upperBound - pStart
             let table = tables[idx - runSlice.lowerBound]
+            let kerned = table.hasASCIIKerning ? StyledRun.kerningRange(ofRunAt: idx, in: runs) : 0..<0
+            let kerningEnd = min(range.upperBound, kerned.upperBound - pStart)
             idx += 1
             let piece = range.clamped(to: runLo..<runHi)
             if piece.isEmpty { continue }
@@ -268,9 +270,7 @@ extension PreparedText {
                     }
                 } else if c >= 0x20 && c < 0x7F {
                     x += Double(table.asciiWidths[c])
-                    if table.hasASCIIKerning, i + 1 < piece.upperBound,
-                        (0x20..<0x7F).contains(units[i + 1])
-                    {
+                    if i + 1 < kerningEnd, (0x20..<0x7F).contains(units[i + 1]) {
                         x += Double(table.asciiKern[FontWidthTable.kernIndex(c, Int(units[i + 1]))])
                     }
                 } else {

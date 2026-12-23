@@ -178,6 +178,35 @@ import Testing
         }
     }
 
+    /// Words are measured apart, but a space is kerned with the word after it, and takes its font when the
+    /// text's own font lacks the letters on both sides.
+    @Test(arguments: ["Arial", "Times New Roman", "Helvetica", "PingFang SC"])
+    func mixedLinesAreAsWideAsCoreTextSetsThem(family: String) {
+        let font = CTFontCreateWithName(family as CFString, 15, nil)
+        let long = "é" + String(repeating: "a", count: 2_000)
+        for text in ["À café AVTo ÉA P. W À", "é To Ye A é Ä. Ö, T Ü", "日本 AVTo 日本 TA", "“A” T’A V 👩🏽‍💻 A", long + " A", long + "é" + long] {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): font]))
+            let width = PreparedText(StyledText(text, font: TextFont(font: font))).fit(width: 100_000).lines[0].width
+            #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - width) < 0.05, "\(text.prefix(30))")
+        }
+    }
+
+    /// Measured words are remembered for their font, which a word in two fonts has not.
+    @Test func aWordInTwoFontsIsNotRemembered() {
+        let (small, large) = (TextFont.system(size: 13), TextFont.system(size: 31))
+        var styled = StyledText("First\n", font: small)
+        styled.append("ñandú", font: small)
+        styled.append("ñandú", font: large)
+        styled.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 6)]
+        let mixed = PreparedText(styled).fit(width: 1_000).lines[1].width
+        let plain = PreparedText(StyledText("ñandúñandú", font: small)).fit(width: 1_000).lines[0].width
+        #expect(mixed > plain * 1.5)
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: "ñandúñandú", attributes: [.init(kCTFontAttributeName as String): small.font]))
+        #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - plain) < 0.05)
+    }
+
     @Test(arguments: 0..<3)
     func coreTextLineHeightAndBreakParityOracle(seed: UInt64) {
         var rng = TextTestRNG(seed: 0xC07E_5000 ^ seed)
