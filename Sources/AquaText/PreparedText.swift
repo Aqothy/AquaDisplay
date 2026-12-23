@@ -117,6 +117,7 @@ public final class PreparedText: Sendable {
         let isPureASCII: Bool
         let hasInlineDecorations: Bool
         let hasBiDiUnits: Bool
+        let overhang: GlyphOverhang
 
         // A paragraph is fitted from one or the other, so sharing a field saves a retain per copy.
         enum Content: Sendable {
@@ -141,7 +142,7 @@ public final class PreparedText: Sendable {
                 styled: styled, range: range, runSlice: newRunSlice, isRTL: isRTL,
                 defaultMetrics: defaultMetrics, extraMetrics: extraMetrics, content: content,
                 isPureASCII: isPureASCII, hasInlineDecorations: hasInlineDecorations,
-                hasBiDiUnits: hasBiDiUnits)
+                hasBiDiUnits: hasBiDiUnits, overhang: overhang)
         }
     }
 
@@ -157,6 +158,8 @@ public final class PreparedText: Sendable {
     public let codeLines: [CodeLine]?
     let codeFontTable: FontWidthTable?
     let codeTabInterval: CGFloat
+    /// The most any line's glyphs can leave their line.
+    package let overhang: GlyphOverhang
     /// Approximate heap memory retained by this prepared text, in bytes.
     public let retainedBytes: Int
 
@@ -259,7 +262,8 @@ public final class PreparedText: Sendable {
                     Self.preparePureASCIIParagraph(
                         styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
                         units: .init(rebasing: bytes[pRange]),
-                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache))
+                        fonts: RunFonts(runSlice, of: styled.runs, cache: &fontTableCache),
+                        fixedLineHeight: options.fixedLineHeight)
                 }
             }
         } else {
@@ -298,6 +302,7 @@ public final class PreparedText: Sendable {
         }
 
         paragraphs = builtParagraphs
+        overhang = builtParagraphs.reduce(into: GlyphOverhang()) { $0.formMax($1.overhang) }
         retainedBytes = bytes
     }
 
@@ -357,13 +362,15 @@ public final class PreparedText: Sendable {
             lineSpacing: 0, wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight)
         codeFontTable = table
         codeTabInterval = effectiveTabInterval
+        overhang = GlyphOverhang(
+            of: [table], hasTallGlyphs: scanned.hasTallGlyphs, fixedLineHeight: options.fixedLineHeight)
         paragraphs = [
             Paragraph(
                 styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,
                 isRTL: false,
                 defaultMetrics: table.baseMetrics, extraMetrics: [], content: .segments([]),
                 isPureASCII: false,
-                hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi)
+                hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi, overhang: overhang)
         ]
         codeLines = scanned.lines
         retainedBytes =
@@ -398,6 +405,9 @@ public final class PreparedText: Sendable {
         var hasInlineDecorations = false
         var hasTabs = false
         var hasCustomShaping = false
+        private var backgroundInset: CGFloat = 0
+        /// How far the baseline goes up and down.
+        private var (raise, drop) = (CGFloat(0), CGFloat(0))
         init(
             _ runSlice: Range<Int>, of runs: [StyledRun],
             cache: inout [(font: CTFont, table: FontWidthTable)]
@@ -410,6 +420,8 @@ public final class PreparedText: Sendable {
                 }
                 if run.tabInterval > 0 { hasTabs = true }
                 if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
+                (raise, drop) = (max(raise, s.baselineOffset), max(drop, -s.baselineOffset))
+                if s.backgroundColor != nil { backgroundInset = max(backgroundInset, s.backgroundInsets.vertical) }
                 tables.append(Self.table(for: run.font.font, cache: &cache))
             }
         }
@@ -427,6 +439,14 @@ public final class PreparedText: Sendable {
             return table
         }
         var defaultMetrics: LineFontMetrics { tables[0].baseMetrics }
+
+        func overhang(
+            hasTallGlyphs: Bool, fixedLineHeight: CGFloat?, lineMetrics: [LineFontMetrics] = []
+        ) -> GlyphOverhang {
+            GlyphOverhang(
+                of: tables, hasTallGlyphs: hasTallGlyphs, fixedLineHeight: fixedLineHeight,
+                lineMetrics: lineMetrics, raise: raise, drop: drop, backgroundInset: backgroundInset)
+        }
     }
 
     struct SegmentMetrics {
@@ -514,7 +534,7 @@ public final class PreparedText: Sendable {
             {
                 return preparePureASCIIParagraph(
                     styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
-                    units: slice, fonts: fonts)
+                    units: slice, fonts: fonts, fixedLineHeight: options.fixedLineHeight)
             }
             let pStart = range.lowerBound
             let pLen = range.count
@@ -532,7 +552,8 @@ public final class PreparedText: Sendable {
                 styled: local.styled, range: range, runSlice: runSlice, isRTL: local.isRTL,
                 defaultMetrics: local.defaultMetrics, extraMetrics: local.extraMetrics,
                 content: local.content, isPureASCII: local.isPureASCII,
-                hasInlineDecorations: local.hasInlineDecorations, hasBiDiUnits: local.hasBiDiUnits)
+                hasInlineDecorations: local.hasInlineDecorations, hasBiDiUnits: local.hasBiDiUnits,
+                overhang: local.overhang)
         }
         return result.flatMap { $0 }
     }
@@ -550,11 +571,13 @@ public final class PreparedText: Sendable {
 
         var nonASCIICount = 0
         var hasBiDiUnits = false
+        var hasTallGlyphs = false
         var hasControlOrTab = !options.wraps || fonts.hasTabs || fonts.hasCustomShaping
         for u in units {
             if u >= 0x80 {
                 nonASCIICount += 1
                 if TextLayoutEngine.isBiDiCodeUnit(u) { hasBiDiUnits = true }
+                if GlyphOverhang.isTall(u) { hasTallGlyphs = true }
             } else if (u < 0x20 && u != 0x0A && u != 0x0D) || u == 0x7F {
                 hasControlOrTab = true
             }
@@ -562,22 +585,24 @@ public final class PreparedText: Sendable {
         let isRTL = hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart)
 
         if hasControlOrTab {
+            let hardLines = measureCoreTextHardLines(
+                units: units, pStart: pStart, nsString: nsString, runs: allRuns,
+                runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
+                wraps: options.wraps)
             return Paragraph(
                 styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
                 defaultMetrics: fonts.defaultMetrics, extraMetrics: [],
-                content: .coreTextHardLines(
-                    measureCoreTextHardLines(
-                        units: units, pStart: pStart, nsString: nsString, runs: allRuns,
-                        runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
-                        wraps: options.wraps)),
-                isPureASCII: false,
-                hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
+                content: .coreTextHardLines(hardLines), isPureASCII: false,
+                hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits,
+                overhang: fonts.overhang(
+                    hasTallGlyphs: hasTallGlyphs, fixedLineHeight: options.fixedLineHeight,
+                    lineMetrics: hardLines.map(\.metrics)))
         }
         if nonASCIICount == 0, !fonts.tables.contains(where: \.hasASCIILigatures) {
             return units.withUnsafeBufferPointer {
                 preparePureASCIIParagraph(
                     styled: styled, range: range, runSlice: runSlice, allRuns: allRuns,
-                    units: $0, fonts: fonts)
+                    units: $0, fonts: fonts, fixedLineHeight: options.fixedLineHeight)
             }
         }
 
@@ -662,7 +687,10 @@ public final class PreparedText: Sendable {
             styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
             content: .segments(segs), isPureASCII: false,
-            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits)
+            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: hasBiDiUnits,
+            overhang: fonts.overhang(
+                hasTallGlyphs: hasTallGlyphs, fixedLineHeight: options.fixedLineHeight,
+                lineMetrics: segmentMetrics.extras))
     }
 
     static func tokenizeRange(

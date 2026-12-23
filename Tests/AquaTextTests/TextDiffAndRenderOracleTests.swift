@@ -11,12 +11,6 @@ import Testing
     private static let scale: Int = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
 
-    private static let pieces: [String] = [
-        "hello ", "world ", "alpha-beta ", "12:34 ", "AVTo ", "fluffy ",
-        "日本語", "مرحبا ", "بِسْمِ ", "שלום ", "👩🏽‍💻 ", "café ", "e\u{301} ",
-        "a\tb ", "   ", "\n", "\r\n", "\u{2028}",
-    ]
-
     private static let colors: TextColorMap = {
         let primary = CGColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
         let secondary = CGColor(srgbRed: 0.15, green: 0.45, blue: 0.85, alpha: 1)
@@ -36,6 +30,137 @@ import Testing
         return styled
     }
 
+    /// A font whose accents rise well above its ascent.
+    private static let tall = TextFont(font: CTFontCreateWithName("Helvetica" as CFString, 17, nil))
+
+    /// Text is drawn in bands. Stacked, they must be the same picture as one drawing of everything,
+    /// wherever they meet: ink that leaves its line's box must not be cut off.
+    @Test(arguments: [("Åse Ấy ậ gjp ", 17.0), ("مرحبا إلى لُّغَةٌ ", 24), ("ปั๊ม กู้ Ệ ", 34)])
+    func bandsStackIntoTheWholePicture(text: String, size: Double) throws {
+        let font = TextFont(font: CTFontCreateWithName("Helvetica" as CFString, size, nil))
+        var styled = StyledText(String(repeating: text, count: 30) + "\n", font: font)
+        styled.append(  // Its background reaches into the lines around it.
+            "note", font: font,
+            style: TextRunStyle(backgroundColor: .secondary, backgroundInsets: TextEdgeInsets(horizontal: 3, vertical: 14)))
+        styled.append("\n" + text, font: font)
+        try Self.expectBandsStack(TextLayoutEngine.layout(styled, width: 200), bands: [7, 25, 31, 50])
+    }
+
+    /// Lines of long paragraphs are only measured when they wrap, so what raised text needs in a low line
+    /// can't come from them.
+    @Test(arguments: [("nn", 6.0, 18.0), ("nn", -5, 20), ("ÅTH", 10, 18), ("gjp", -10, 18)])
+    func raisedTextInALongLineIsDrawnWhole(text: String, offset: Double, lineHeight: Double) throws {
+        let font = TextFont.system(size: 15)
+        for background in [nil, .secondary] as [TextColor?] {
+            var styled = StyledText(String(repeating: "word ", count: 60), font: font)
+            styled.append(text, font: font, style: TextRunStyle(backgroundColor: background, baselineOffset: offset))
+            styled.append("g", font: font, style: TextRunStyle(baselineOffset: -offset))
+            styled.append("\nlast line", font: font)
+            styled.paragraphs = [StyledParagraph(start: 0)]
+            let layout = TextLayoutEngine.layout(
+                styled, width: 200, options: TextLayoutOptions(fixedLineHeight: lineHeight))
+            try Self.expectBandsStack(layout, bands: Array(200..<230))
+        }
+    }
+
+    private static func expectBandsStack(_ layout: TextLayout, bands: [Int]) throws {
+        let (width, height) = (200, Int(ceil(layout.size.height)))
+        func rows(_ top: Int, _ count: Int) throws -> ArraySlice<UInt8> {
+            let context = try TextTestRender.drawTopDown(
+                layout, origin: CGPoint(x: 0, y: -top), width: width, height: count, scale: 1, colors: Self.colors)
+            return TextTestRender.pixels(context)[...]
+        }
+        let whole = try rows(0, height)
+        #expect(whole.contains { $0 != 0 })
+        for band in bands {
+            var stacked: [UInt8] = []
+            for top in stride(from: 0, to: height, by: band) { stacked += try rows(top, min(band, height - top)) }
+            // Core Graphics rounds the edge of a background differently from one clip to the next.
+            let isSame = stacked.count == whole.count && zip(stacked, whole).allSatisfy { max($0, $1) - min($0, $1) <= 1 }
+            #expect(isSame, "bands of \(band)")
+        }
+    }
+
+    /// Painted bounds, dirty bands, and the lines drawn into a band all trust `PreparedText.overhang`.
+    @Test(arguments: ["", "Helvetica", "Georgia", "Menlo", "Chalkduster", "PT Mono", "Zapfino", "NotoNastaliqUrdu"])
+    func glyphsStayInsideTheOverhang(family: String) throws {
+        let font =
+            family.isEmpty
+            ? TextFont.system(size: 40) : TextFont(font: CTFontCreateWithName(family as CFString, 40, nil))
+        let texts = [
+            "gjpqy|(){}@", "ÅẤẪǛŮÇŢỵ gjpqy|(){}@", "ЙЁЩґ ΐΆ", "مرحبا لُّغَةٌ ٱللَّٰهِ ﷺ", "یہ پاکستان ججج يِٖ", "ปั๊ม กู้ ที่", "क्षि र्त्स्न्य ॐ", "မြန်မာ ဦး",
+            "ភាសាខ្មែរ ស្ត្រី", "日本語、한국어", "👩🏽‍💻 ⌘∑√←", "e\u{301}\u{302}\u{303} Z\u{327}\u{323}", "שָׁלוֹם", "𝔸𝒵∮⎧",
+        ]
+        let (margin, width) = (CGFloat(100), 1_300)
+        for text in texts {
+            let styled = StyledText(text, font: font)
+            let lowered = StyledText(text, font: font, style: TextRunStyle(baselineOffset: -20))
+            let raised = StyledText(text, font: font, style: TextRunStyle(baselineOffset: 20))
+            let boxed = StyledText(text, font: font, style: TextRunStyle(
+                backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 3, vertical: 60)))
+            let cases = [
+                PreparedText(boxed), PreparedText(boxed, options: TextLayoutOptions(fixedLineHeight: 20)),
+                PreparedText(styled), PreparedText(code: text, font: font), PreparedText(lowered),
+                PreparedText(styled, options: TextLayoutOptions(fixedLineHeight: 30)),
+                PreparedText(styled, options: TextLayoutOptions(fixedLineHeight: 20)),
+                PreparedText(lowered, options: TextLayoutOptions(fixedLineHeight: 30)),
+                PreparedText(raised, options: TextLayoutOptions(fixedLineHeight: 30)),
+            ]
+            for prepared in cases {
+                let layout = prepared.fit(width: CGFloat(width))
+                try #require(layout.lines.count == 1)
+                let height = Int(layout.size.height + 2 * margin)
+                let context = try TextTestRender.drawTopDown(
+                    layout, origin: CGPoint(x: 0, y: margin), width: width, height: height, scale: 1,
+                    colors: Self.colors)
+                let blank = [UInt8](repeating: 0, count: context.bytesPerRow)
+                let pixels = try #require(context.data)
+                let isInked = (0..<height).map { memcmp(pixels + $0 * blank.count, blank, blank.count) != 0 }
+                let top = CGFloat(try #require(isInked.firstIndex(of: true))) - margin
+                let bottom = CGFloat(try #require(isInked.lastIndex(of: true)) + 1) - margin
+                #expect(top > -prepared.overhang.above - 1, "\(text) \(prepared.options)")
+                #expect(bottom < layout.size.height + prepared.overhang.below + 1, "\(text) \(prepared.options)")
+            }
+        }
+    }
+
+    /// Everything above also draws and keeps what the overhang covers, so plain text must need little of
+    /// it, and an edit must allow for the glyphs it adds or removes.
+    @Test func onlyTallGlyphsNeedRoom() {
+        for font in [TextTestFonts.body, TextTestFonts.code] {
+            for text in ["Plain wörds, gjpqy", "let x = 1"] {
+                for prepared in [PreparedText(StyledText(text, font: font)), PreparedText(code: text, font: font)] {
+                    #expect(max(prepared.overhang.above, prepared.overhang.below) < 6, "\(prepared.overhang)")
+                }
+            }
+            let plain = PreparedText(StyledText("a\nb", font: font)).fit(width: 100)
+            let tall = PreparedText(StyledText("a\nกู้", font: font)).fit(width: 100)
+            let kept = plain.lines[1].top - tall.prepared.overhang.above
+            #expect(TextDiff.unchangedHeight(plain, tall) == max(0, kept))
+            #expect(TextDiff.unchangedHeight(tall, plain) == max(0, kept))
+            let shorter = PreparedText(StyledText("a\n", font: font)).fit(width: 100)
+            #expect(TextDiff.unchangedHeight(shorter, tall) == max(0, kept))
+        }
+    }
+
+    /// A background drawn beside an empty line is drawn whatever else the paragraph holds.
+    @Test func emptyLinesKeepTheirBackground() throws {
+        let font = TextTestFonts.body
+        let style = TextRunStyle(backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 2, vertical: 6))
+        let drawn = try ["x", "ب"].map { last in
+            var styled = StyledText("\r\n", font: font)
+            styled.append("\n", font: font, style: style)
+            styled.append(last, font: font)
+            styled.paragraphs = [StyledParagraph(start: 0)]
+            let layout = TextLayoutEngine.layout(styled, width: 100)
+            let empty = Int(layout.lines[2].top - 8)
+            return try TextTestRender.pixels(TextTestRender.drawTopDown(
+                layout, origin: CGPoint(x: 10, y: 0), width: 100, height: empty, scale: 1, colors: Self.colors))
+        }
+        #expect(drawn[0].contains { $0 != 0 })
+        #expect(drawn[0] == drawn[1])
+    }
+
     @Test(arguments: 0..<3)
     func textDiffUnchangedHeightMatchesActualRenderedPixels(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xD1FF_0000 ^ seed)
@@ -43,16 +168,19 @@ import Testing
             TextTestFonts.body,
             TextTestFonts.body.with(bold: true, italic: false),
             TextTestFonts.code,
+            Self.tall,
         ]
         let palette: [TextColor] = [.primary, .secondary, .tertiary]
         let widths: [CGFloat] = [140, 220, 320]
         let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
 
         for iteration in 0..<(10 * Self.scale) {
-            let chunkCount = rng.int(in: 4..<12)
+            // A line limit cuts most of a short text, and its first lines are often empty.
+            let limit = rng.pick([0, 0, 1, 2, 3])
+            let chunkCount = rng.int(in: limit == 0 ? 4..<12 : 1..<6)
             var chunks: [(text: String, font: TextFont, style: TextRunStyle)] = []
             for _ in 0..<chunkCount {
-                let text = rng.pick(Self.pieces)
+                let text = limit > 0 && rng.int(in: 0..<3) == 0 ? "\n" : rng.pick(HardText.pieces)
                 let font = rng.pick(fonts)
                 let style = TextRunStyle(
                     color: rng.pick(palette),
@@ -66,7 +194,7 @@ import Testing
             let beforeStyled = Self.makeStyled(from: chunks, alignment: align)
             let wBefore = rng.pick(widths)
             let optionsBefore = TextLayoutOptions(
-                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2, wraps: true)
+                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2, wraps: true, maximumNumberOfLines: limit)
             let beforeLayout = PreparedText(beforeStyled, options: optionsBefore).fit(width: wBefore)
 
             // Apply a realistic mutation: streaming append, middle edit, style-only tweak, or width change.
@@ -75,10 +203,10 @@ import Testing
             var optionsAfter = optionsBefore
             switch rng.int(in: 0..<6) {
             case 0:
-                afterChunks.append((rng.pick(Self.pieces), rng.pick(fonts), TextRunStyle()))
+                afterChunks.append((rng.pick(HardText.pieces), rng.pick(fonts), TextRunStyle()))
             case 1 where !afterChunks.isEmpty:
                 let idx = rng.int(in: 0..<afterChunks.count)
-                afterChunks[idx].text = rng.pick(Self.pieces)
+                afterChunks[idx].text = rng.pick(HardText.pieces)
             case 2 where !afterChunks.isEmpty:
                 let idx = rng.int(in: 0..<afterChunks.count)
                 afterChunks[idx].style.color = rng.pick(palette)
@@ -90,7 +218,7 @@ import Testing
             case 4:
                 wAfter = rng.pick(widths)
             default:
-                optionsAfter = TextLayoutOptions(lineSpacing: optionsBefore.lineSpacing + 1, wraps: true)
+                optionsAfter.lineSpacing += 1
             }
 
             let afterStyled = Self.makeStyled(from: afterChunks, alignment: align)
@@ -154,7 +282,7 @@ import Testing
             var styled = StyledText()
             let linkIdx = styled.link(url)
             for j in 0..<rng.int(in: 2..<10) {
-                let piece = rng.pick(Self.pieces)
+                let piece = rng.pick(HardText.pieces)
                 styled.append(
                     piece, font: rng.pick(fonts),
                     style: TextRunStyle(

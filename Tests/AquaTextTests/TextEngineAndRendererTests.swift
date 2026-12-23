@@ -252,6 +252,8 @@ struct TextEngineAndRendererTests {
         #expect(decorations.count == 1)
         #expect(decorations.first?.kind == .background(cornerRadius: 6))
         #expect(decorations.first?.color == .token(pillToken))
+        let (pill, line) = (try #require(decorations.first).rect, try #require(layout.lines.first))
+        #expect(pill.minY >= line.top - 1 && pill.maxY <= line.bottom + 1 && pill.height > font.lineHeight - 2)
 
         // Clear text stays selectable/measurable but draws zero opaque pixels.
         let clearStyled = StyledText("---", font: font, style: TextRunStyle(color: .clear))

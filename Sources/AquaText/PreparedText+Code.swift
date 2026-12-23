@@ -9,10 +9,11 @@ extension PreparedText {
 
     static func scanCodeLines(
         code: String, table: FontWidthTable, tabInterval: CGFloat
-    ) -> (lines: [CodeLine], hasBiDi: Bool, text: String) {
+    ) -> (lines: [CodeLine], hasBiDi: Bool, hasTallGlyphs: Bool, text: String) {
         var lines: [CodeLine] = []
         var totalUTF16 = 0
         var anyBiDi = false
+        var anyTallGlyph = false
         let (asciiWidths, uniformAdv) = (table.asciiWidths, table.uniformASCIIAdvance)
 
         func scanBytes(_ bytes: UnsafeBufferPointer<UInt8>) {
@@ -50,6 +51,7 @@ extension PreparedText {
                         table: table, tabInterval: tabInterval)
                     width = CGFloat(measured.width)
                     if measured.hasBiDi { anyBiDi = true }
+                    if measured.hasTallGlyphs { anyTallGlyph = true }
                 }
                 lines.append(
                     CodeLine(
@@ -119,7 +121,7 @@ extension PreparedText {
 
         var contiguous = code
         contiguous.withUTF8(scanBytes)
-        return (lines, anyBiDi, contiguous)
+        return (lines, anyBiDi, anyTallGlyph, contiguous)
     }
 
     func fitCode(_ codeLines: [CodeLine], table: FontWidthTable, width: CGFloat) -> TextLayout {
@@ -153,7 +155,7 @@ extension PreparedText {
 
     private static func measureNonASCIICodeLine(
         bytes: UnsafeBufferPointer<UInt8>, table: FontWidthTable, tabInterval: CGFloat
-    ) -> (width: Double, hasBiDi: Bool) {
+    ) -> (width: Double, hasBiDi: Bool, hasTallGlyphs: Bool) {
         let text = String(decoding: bytes, as: UTF8.self)
         let run = StyledRun(
             range: 0..<text.utf16.count, font: TextFont(font: table.font), style: TextRunStyle(),
@@ -162,7 +164,7 @@ extension PreparedText {
             StyledText.attributedSlice(of: text as NSString, range: run.range, runs: [run]))
         let hasBiDi = (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).contains(
             where: TextLayoutEngine.needsCoreTextCarets)
-        return (LineFitter.visibleWidth(of: line), hasBiDi)
+        return (LineFitter.visibleWidth(of: line), hasBiDi, text.utf16.contains(where: GlyphOverhang.isTall))
     }
 
     // Inlined, this cold path slows the non-ASCII one by 2%.

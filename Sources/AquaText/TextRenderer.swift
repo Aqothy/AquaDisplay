@@ -10,8 +10,8 @@ public enum TextRenderer {
 
     /// Draws the lines of `layout` that intersect `clip` into a top-down Core Graphics context.
     ///
-    /// Pass a flipped (top-down) `CGContext` where `y` increases downward. Only lines overlapping
-    /// `clip` are shaped and painted. Pure-ASCII prose lines without ligatures or inline
+    /// Pass a flipped (top-down) `CGContext` where `y` increases downward. Only lines that can paint
+    /// inside `clip` are shaped and painted. Pure-ASCII prose lines without ligatures or inline
     /// decorations bypass Core Text line shaping and draw glyphs directly from cached glyph widths.
     ///
     /// - Parameters:
@@ -26,7 +26,9 @@ public enum TextRenderer {
         in context: CGContext
     ) {
         let local = clip.offsetBy(dx: -origin.x, dy: -origin.y)
-        let visibleIndices = layout.lineIndices(overlapping: local.minY, local.maxY)
+        let overhang = layout.prepared.overhang
+        let visibleIndices = layout.lineIndices(
+            overlapping: local.minY - overhang.below, local.maxY + overhang.above)
         guard !visibleIndices.isEmpty else { return }
 
         context.saveGState()
@@ -249,7 +251,6 @@ public enum TextRenderer {
         }
         let lineStart = range.lowerBound
         let len = lineEnd - lineStart
-        guard len > 0 else { return true }
 
         var lo = 0
         var hi = runs.count
@@ -271,16 +272,18 @@ public enum TextRenderer {
         let lineTabInterval = runs[lo].tabInterval
         var drawRuns: [DrawRun] = []
         var rIdx = lo
-        while rIdx < runs.count, runs[rIdx].range.lowerBound < lineEnd {
+        while rIdx < runs.count, runs[rIdx].range.lowerBound < range.upperBound {
             let run = runs[rIdx]
-            rIdx += 1
+            defer { rIdx += 1 }
+            // The line break counts too: a background shows beside it.
+            guard run.style.tracking == 0, run.style.baselineOffset == 0,
+                run.style.backgroundColor == nil, !run.style.isUnderlined, !run.style.isStruck
+            else { return false }
             let s = max(lineStart, run.range.lowerBound) - lineStart
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
             let tbl = tableFor(run.font.font)
-            guard !tbl.hasASCIILigatures, run.style.tracking == 0, run.style.baselineOffset == 0,
-                run.style.backgroundColor == nil, !run.style.isUnderlined, !run.style.isStruck
-            else { return false }
+            guard !tbl.hasASCIILigatures else { return false }
             let color = colors.resolve(run.style.color)
             for i in s..<e {
                 let u = units[i]

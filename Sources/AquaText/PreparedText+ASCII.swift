@@ -26,7 +26,7 @@ extension PreparedText {
     // Fused single-pass ASCII UAX #14 tokenizer, space-splitter, and width accumulator (zero intermediate array).
     static func preparePureASCIIParagraph<Unit: UnsignedInteger>(
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
-        units: UnsafeBufferPointer<Unit>, fonts: RunFonts
+        units: UnsafeBufferPointer<Unit>, fonts: RunFonts, fixedLineHeight: CGFloat?
     ) -> Paragraph {
         let n = units.count
         let origin = range.lowerBound
@@ -157,7 +157,8 @@ extension PreparedText {
             styled: styled, range: range, runSlice: runSlice, isRTL: false,
             defaultMetrics: segmentMetrics.defaultMetrics, extraMetrics: segmentMetrics.extras,
             content: .segments(segs), isPureASCII: true,
-            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: false)
+            hasInlineDecorations: fonts.hasInlineDecorations, hasBiDiUnits: false,
+            overhang: fonts.overhang(hasTallGlyphs: false, fixedLineHeight: fixedLineHeight))
     }
 
     // MARK: - UAX #14 ASCII Line-Break Tables

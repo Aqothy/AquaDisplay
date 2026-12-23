@@ -1,4 +1,4 @@
-import CoreGraphics
+package import CoreGraphics
 import CoreText
 import Foundation
 import Synchronization
@@ -37,6 +37,60 @@ struct LineFontMetrics: Hashable, Sendable {
     @inline(__always)
     var isZero: Bool {
         ascent == 0 && descent == 0 && leading == 0
+    }
+}
+
+/// How far glyphs can paint past the top and bottom of their line, in points.
+package struct GlyphOverhang: Sendable {
+    /// At least 2 points, as antialiasing also spreads.
+    package private(set) var above: CGFloat = 2
+    package private(set) var below: CGFloat = 2
+
+    init() {}
+
+    /// The overhang of lines set in the fonts of `tables`, on baselines up to `raise` higher and `drop`
+    /// lower, with backgrounds that reach `backgroundInset` past their text.
+    init(
+        of tables: [FontWidthTable], hasTallGlyphs: Bool, fixedLineHeight: CGFloat?,
+        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInset: CGFloat = 0
+    ) {
+        for table in tables {
+            // What any script, or three stacked marks, needs in the system's fonts.
+            let size = hasTallGlyphs ? CTFontGetSize(table.font) : 0
+            formMax(above: table.overhang.above + 0.5 * size, below: table.overhang.below + 0.8 * size)
+        }
+        formMax(above: backgroundInset + 1, below: backgroundInset + 1)
+        if let fixedLineHeight {
+            // Text is centered in its line, so it leaves a line that is too low on both sides.
+            var metrics = lineMetrics.reduce(into: LineFontMetrics.zero) { $0.formMax($1) }
+            for table in tables {
+                var shifted = table.baseMetrics
+                shifted.ascent += Float(raise)
+                shifted.descent += Float(drop)
+                metrics.formMax(shifted)
+            }
+            let excess = max(0, (CGFloat(metrics.ascent + metrics.descent) - fixedLineHeight) / 2)
+            above += excess
+            below += excess
+        }
+    }
+
+    /// Characters whose glyphs can rise or hang further than `FontWidthTable.overhang`: stacked marks,
+    /// complex scripts, and symbols that come from other fonts.
+    static func isTall(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0..<0x200, 0x370..<0x460, 0x48A..<0x530, 0x1E00..<0x1F00, 0x2010..<0x2028, 0x2E80..<0xA000,
+            0xAC00..<0xD800, 0xD83C..<0xFB00, 0xFE0F, 0xFF00...:
+            false
+        default: true
+        }
+    }
+
+    mutating func formMax(_ other: GlyphOverhang) { formMax(above: other.above, below: other.below) }
+
+    private mutating func formMax(above: CGFloat, below: CGFloat) {
+        self.above = max(self.above, above)
+        self.below = max(self.below, below)
     }
 }
 
@@ -97,6 +151,9 @@ final class FontWidthTable: @unchecked Sendable {
 
     let font: CTFont
     let baseMetrics: LineFontMetrics
+    /// How far letters, accented ones too, paint past this font's ascent and descent. The font may leave
+    /// some to another one.
+    let overhang: (above: CGFloat, below: CGFloat)
     let isMonospace: Bool
     let uniformASCIIAdvance: CGFloat
     let asciiWidths: [Float]
@@ -153,6 +210,7 @@ final class FontWidthTable: @unchecked Sendable {
     private init(font: CTFont) {
         self.font = font
         self.baseMetrics = LineFontMetrics(font: font)
+        self.overhang = Self.measureOverhang(of: font, baseMetrics)
         let traits = CTFontGetSymbolicTraits(font)
         self.isMonospace = traits.contains(.traitMonoSpace)
 
@@ -268,6 +326,20 @@ final class FontWidthTable: @unchecked Sendable {
         self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
         self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+    }
+
+    private static func measureOverhang(
+        of font: CTFont, _ metrics: LineFontMetrics
+    ) -> (above: CGFloat, below: CGFloat) {
+        // The letters that reach furthest in the system's fonts.
+        let letters = String(decoding: 0x21..<0x7F, as: UTF8.self) + "ǺẲỄǛṨÅṌŮĪĥÇģỵȚḐḀЙ"
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: letters, attributes: [Self.fontKey: font]))
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        // With a point for antialiasing.
+        return (
+            max(0, ink.maxY - CGFloat(metrics.ascent)) + 1, max(0, -ink.minY - CGFloat(metrics.descent)) + 1
+        )
     }
 
     private static func pairSeparator(for font: CTFont, widths: [Float]) -> UInt16 {

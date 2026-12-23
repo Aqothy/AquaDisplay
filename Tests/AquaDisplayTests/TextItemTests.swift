@@ -1,5 +1,6 @@
 import AquaText
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 
@@ -217,5 +218,34 @@ struct TextItemTests {
             #expect(rect.maxY <= cardPrepared.size.height + 0.01)
         }
 
+    }
+
+    /// Accents above the first line and marks below the last fit in what the item says it paints.
+    @Test(arguments: [15.0, 34, 60])
+    func paintedBoundsHoldAllTheInk(size: Double) throws {
+        let font = TextFont(font: CTFontCreateWithName("Helvetica" as CFString, size, nil))
+        let item = TextItem(id: "a", text: "Åse Ấy ậ gjp مرحبا إلى กู้", font: font, insets: DisplayEdgeInsets(all: 40))
+        let prepared = item.prepare(for: DisplaySizeConstraint(width: 400), context: DisplayContext(), previous: nil)
+        let bounds = prepared.paintedBounds(in: prepared.size)
+        let pixels = try Self.renderPixels(prepared, appearance: .testAppearance)
+        let rows = Int(ceil(prepared.size.height))
+        let perRow = pixels.count / rows
+        let inked = (0..<rows).filter { y in pixels[(y * perRow)..<((y + 1) * perRow)].contains { $0 != 0 } }
+        #expect(CGFloat(try #require(inked.first)) >= bounds.minY)
+        #expect(CGFloat(try #require(inked.last)) < bounds.maxY)
+        // Short text at the far side paints only there.
+        var trailing = StyledText("abc", font: font)
+        trailing.paragraphs = [StyledParagraph(start: 0, alignment: .trailing)]
+        let short = TextLayoutEngine.layout(trailing, width: 400)
+        let line = short.lines[0]
+        let tight = TextItem.Prepared.tightTextBounds(short, at: .zero, in: CGSize(width: 600, height: 200))
+        #expect((line.x - 5..<line.x).contains(tight.minX))
+        #expect((400...405).contains(tight.maxX))
+        // With room for a rule or a bar beside the text.
+        let wide = TextItem.Prepared.tightTextBounds(
+            TextLayoutEngine.layout(StyledText("abc", font: .system()), width: 400), at: CGPoint(x: 0, y: 50),
+            in: CGSize(width: 600, height: 200), expandsToFullWidth: true)
+        #expect(wide.minX == 0 && wide.width == 600)
+        #expect(wide.minY <= 46 && wide.maxY >= 70)
     }
 }

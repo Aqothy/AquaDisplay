@@ -77,14 +77,14 @@ extension DisplayPreparedItem {
         expandsToFullWidth: Bool = false
     ) -> CGRect {
         guard !layout.lines.isEmpty else { return .zero }
-        // Glyphs can paint outside their typographic bounds (italics, accents, swashes).
         let outset = TextPaintOutset.self
+        let overhang = layout.prepared.overhang
+        let (top, bottom) = (origin.y - overhang.above, origin.y + layout.size.height + overhang.below)
         if expandsToFullWidth {
+            let minY = min(top, origin.y - outset.fullWidthVertical)
+            let maxY = max(bottom, origin.y + layout.size.height + outset.fullWidthVertical)
             return clampPaintedBounds(
-                CGRect(
-                    x: 0, y: origin.y - outset.fullWidthVertical, width: itemSize.width,
-                    height: layout.size.height + 2 * outset.fullWidthVertical),
-                in: itemSize)
+                CGRect(x: 0, y: minY, width: itemSize.width, height: maxY - minY), in: itemSize)
         }
         // Scanning every line for the leftmost costs more than it saves on long text.
         let minLineX: CGFloat =
@@ -93,10 +93,10 @@ extension DisplayPreparedItem {
             } else {
                 0
             }
+        // Italics and swashes can also paint past the sides of a line.
         let rect = CGRect(
-            x: origin.x + minLineX - outset.horizontal, y: origin.y - outset.vertical,
-            width: max(0, layout.size.width - minLineX) + 2 * outset.horizontal,
-            height: layout.size.height + 2 * outset.vertical)
+            x: origin.x + minLineX - outset.horizontal, y: top,
+            width: max(0, layout.size.width - minLineX) + 2 * outset.horizontal, height: bottom - top)
         return clampPaintedBounds(rect, in: itemSize)
     }
 }
@@ -269,7 +269,6 @@ public struct EmptyPreparedItem: DisplayPreparedItem {
 
 private enum TextPaintOutset {
     static let horizontal: CGFloat = 4
-    static let vertical: CGFloat = 2
     static let fullWidthVertical: CGFloat = 4
     static let maxScannedLines = 32
 }

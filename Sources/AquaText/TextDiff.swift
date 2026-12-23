@@ -6,9 +6,8 @@ public enum TextDiff {
     /// Returns the height in points from the top of `before` and `after` whose rendered pixels are
     /// guaranteed to be identical.
     ///
-    /// Returns `.infinity` when the two layouts have identical content and geometry. Otherwise
-    /// subtracts a 2 pt safety margin above the first differing line to cover antialiasing and
-    /// glyph overhang.
+    /// Returns `.infinity` when every line is the same, whatever a line limit hides. Otherwise ends
+    /// above everything the first differing line can paint, including accents past its top.
     public static func unchangedHeight(_ before: TextLayout, _ after: TextLayout) -> CGFloat {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
             return .infinity
@@ -22,20 +21,19 @@ public enum TextDiff {
                 before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
                 newRuns: after.prepared.runs, aUTF16Length: before.prepared.length)
         let shared = min(before.lines.count, after.lines.count)
-        let margin: CGFloat = 2
+        let overhang = max(before.prepared.overhang.above, after.prepared.overhang.above)
         for index in 0..<shared {
             let old = before.lines[index]
             let new = after.lines[index]
-            guard old == new, old.range.upperBound <= firstDiffUTF16 else {
-                return max(0, min(old.top, new.top) - margin)
+            // An empty line's ellipsis looks like the character after it.
+            let drawnEnd = old.range.upperBound + (old.isTruncated && old.range.isEmpty ? 1 : 0)
+            guard old == new, drawnEnd <= firstDiffUTF16 else {
+                return max(0, min(old.top, new.top) - overhang)
             }
         }
-        if before.lines.count == after.lines.count {
-            return firstDiffUTF16 == Int.max
-                ? .infinity : max(0, min(before.size.height, after.size.height) - margin)
-        }
+        if before.lines.count == after.lines.count { return .infinity }
         let extra = shared < before.lines.count ? before.lines[shared] : after.lines[shared]
-        return max(0, extra.top - margin)
+        return max(0, extra.top - overhang)
     }
 
     private static func firstDifferingUTF16(

@@ -193,6 +193,13 @@ struct BandPlacementTests {
         BandRasterizer.drainSurfacePool()
         let fresh = try #require(BandRasterizer.bitmap(shortRaster))
         #expect(readBytes(reused.surface) == readBytes(fresh.surface))
+
+        // A surface is tagged with its color space, so another one's pixels would show wrong colors.
+        BandRasterizer.recycle([fresh])
+        let wide = BandRaster(
+            content: shortRaster.content, appearance: appearance, rect: bandRect, scale: 2,
+            colorSpace: try #require(CGColorSpace(name: CGColorSpace.displayP3)))
+        #expect(try #require(BandRasterizer.bitmap(wide)).surface.surfaceID != fresh.surface.surfaceID)
     }
 
     private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
@@ -232,6 +239,59 @@ struct BandPlacementTests {
         #expect(expectedBounds.width <= DisplayItemLayer.bandWidth)
         #expect(expectedBounds.height <= DisplayItemLayer.bandHeight)
         #expect(bands.map(\.frame) == [expectedBounds])
+    }
+
+    private struct Painted: DisplayPreparedItem {
+        let size = CGSize(width: 2_000, height: 1_500)
+        var painted = CGRect(x: 30, y: 20, width: 1_700, height: 1_200)
+        var backgroundShape: DisplayBackgroundShape?
+        func paintedBounds(in itemSize: CGSize) -> CGRect { painted }
+        func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { .infinity }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+    }
+
+    /// When wide text grows sideways, only the columns that end elsewhere are drawn again.
+    @Test func bandsThatWidenAreDrawnAgain() {
+        func entry(_ version: Int, width: CGFloat) -> PreparedEntry {
+            let content = Painted(painted: CGRect(x: 0, y: 0, width: width, height: 100))
+            let key = LayoutKey(contentVersion: version, width: content.size.width, themeVersion: 0)
+            return PreparedEntry(itemID: "row", key: key, content: content)
+        }
+        let appearance = DisplayAppearance.testAppearance
+        let layer = mountedLayer(entry(0, width: 1_000), appearance: appearance)
+        layer.show(itemID: "row", entry: entry(1, width: 1_100), appearance: appearance, scale: 2)
+        let bands = (layer.sublayers ?? []).compactMap { $0 as? DisplayBandLayer }.sorted { $0.frame.minX < $1.frame.minX }
+        #expect(bands.map(\.isCurrent) == [true, false])
+    }
+
+    /// The bands of a large item meet without gaps or overlaps, and end where its painting does.
+    @Test func bandsTileWhatIsPainted() {
+        let content = Painted()
+        let key = LayoutKey(contentVersion: 0, width: content.size.width, themeVersion: 0)
+        let layer = mountedLayer(
+            PreparedEntry(itemID: "row", key: key, content: content), appearance: .testAppearance)
+        let frames = (layer.sublayers ?? []).compactMap { ($0 as? DisplayBandLayer)?.frame }
+        #expect(frames.count == 9)
+        #expect(frames.reduce(.null) { $0.union($1) } == content.painted)
+        #expect(frames.reduce(0) { $0 + $1.width * $1.height } == content.painted.width * content.painted.height)
+        // None stay behind when it shrinks by whole bands.
+        let small = CGRect(x: 0, y: 0, width: DisplayItemLayer.bandWidth, height: DisplayItemLayer.bandHeight)
+        layer.show(
+            itemID: "row",
+            entry: PreparedEntry(
+                itemID: "row", key: LayoutKey(contentVersion: 1, width: content.size.width, themeVersion: 0),
+                content: Painted(painted: small)), appearance: .testAppearance, scale: 2)
+        #expect((layer.sublayers ?? []).compactMap { ($0 as? DisplayBandLayer)?.frame } == [small])
+        layer.show(
+            itemID: "row", entry: PreparedEntry(itemID: "row", key: key, content: content), appearance: .testAppearance,
+            scale: 2)
+        // Only what is asked for is drawn.
+        layer.releaseBands(outside: .null)
+        layer.drawBands(in: CGRect(x: 0, y: 600, width: 700, height: 10), visible: .null)
+        #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 1)
+        layer.releaseBands(outside: .null)
+        layer.drawBands(in: CGRect(x: 790, y: 525, width: 10, height: 10), visible: .null)  // Where four meet.
+        #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 4)
     }
 
     @Test func bandTakesNewerBitmapOnlyAndIgnoresPreReleaseBitmaps() {
