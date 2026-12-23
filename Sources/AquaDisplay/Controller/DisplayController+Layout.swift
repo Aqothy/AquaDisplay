@@ -256,7 +256,8 @@ extension DisplayController {
     func viewportDidMove() {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
-        let moved = abs(viewportTop - lastScheduledTop)
+        // A taller view reaches past the prepared screens just as one that scrolled does.
+        let moved = max(abs(viewportTop - lastScheduledTop), viewport.visibleHeight - lastScheduledHeight)
         let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
         if shouldReschedule { backfill = .needsRebuild }
         noteActivity()
@@ -422,7 +423,7 @@ extension DisplayController {
         let downward =
             abs(top - lastScheduledTop) > Self.scrollDirectionThreshold
             ? top > lastScheduledTop : isScrollingDown
-        lastScheduledTop = top
+        (lastScheduledTop, lastScheduledHeight) = (top, viewport.visibleHeight)
         let (above, below) =
             downward
             ? (Self.urgentScreensBehind, Self.urgentScreensAhead) : (Self.urgentScreensAhead, Self.urgentScreensBehind)

@@ -148,6 +148,7 @@ public final class DisplayController {
     @ObservationIgnored var urgentGeneration = 0
     @ObservationIgnored var backfillGeneration = 0
     @ObservationIgnored var lastScheduledTop: CGFloat = 0
+    @ObservationIgnored var lastScheduledHeight: CGFloat = 0
     @ObservationIgnored var isScrollingDown = true
     // Initial alignment reveals unconditionally once `revealTimeout` elapses so slow items cannot leave the view blank.
     static let revealTimeout: Duration = .seconds(1)
