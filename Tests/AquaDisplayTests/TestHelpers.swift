@@ -7,7 +7,7 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
-struct TestRNG {
+struct TestRNG: RandomNumberGenerator {
     private var state: UInt64
 
     init(seed: UInt64) {

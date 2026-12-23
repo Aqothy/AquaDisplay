@@ -1,0 +1,802 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+import Testing
+
+@testable import AquaDisplay
+@testable import AquaText
+
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+/// A static label whose role and text a test can change under one ID.
+private struct RoleItem: AccessibleDisplayItem, Equatable {
+    let id: String
+    let descriptor: DisplayAccessibilityDescriptor
+
+    func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? { descriptor }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 20)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem { EmptyPreparedItem(width: constraint.width, height: 20) }
+}
+
+/// A row that is taller in a narrower view, and with each version of the theme.
+private struct GrowingRow: DisplayItem, Equatable {
+    let id: String
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 50)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(
+            width: constraint.width, height: 40_000 / constraint.width + CGFloat(context.appearance.themeVersion * 60))
+    }
+}
+
+/// An item that counts how often it is prepared and drawn. Each revision changes its last 10 points.
+private struct CountedItem: DisplayItem {
+    final class Count: Sendable {
+        let prepared = Mutex(0)
+        let drawn = Mutex(0)
+    }
+
+    struct Prepared: DisplayPreparedItem {
+        let size: CGSize
+        let count: Count
+        let revision: Int
+
+        func paintedBounds(in itemSize: CGSize) -> CGRect {
+            CGRect(x: 0, y: 0, width: itemSize.width - CGFloat(revision), height: itemSize.height)
+        }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            count.drawn.withLock { $0 += 1 }
+        }
+        func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { size.height - 10 }
+    }
+
+    let id: String
+    let count: Count
+    var height: CGFloat = 20
+    var revision = 0
+
+    func isContentEqual(to other: any DisplayItem) -> Bool { (other as? CountedItem)?.revision == revision }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: height)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        count.prepared.withLock { $0 += 1 }
+        return Prepared(size: CGSize(width: constraint.width, height: height), count: count, revision: revision)
+    }
+}
+
+/// Drives the platform hosts with the input a reader gives them: the mouse, keys, and menus on
+/// macOS, and UIKit's text interaction on iOS.
+@Suite(.serialized)
+@MainActor
+struct ReaderInputTests {
+    private static let words = ["alpha beta gamma delta epsilon zeta eta theta", "one two three", "", "last words here"]
+
+    private static func makeRig(_ items: [any DisplayItem]? = nil) async -> HostRig {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(layout: ListLayout(horizontalPadding: 10)))
+        controller.setItems(items ?? words.enumerated().map { TextItem(id: "i\($0.offset)", text: $0.element) })
+        let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+        let error = await rig.settle()
+        #expect(error == nil)
+        return rig
+    }
+
+    private static func randomPosition(_ rng: inout TestRNG) -> TextPosition {
+        let item = rng.pick([0, 1, 3])
+        return TextPosition(itemID: "i\(item)", offset: rng.int(in: 0..<(words[item].utf16.count + 1)))
+    }
+
+    #if os(macOS)
+        private static func event(
+            _ type: NSEvent.EventType, at point: CGPoint, in rig: HostRig, clicks: Int = 1,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.mouseEvent(
+                    with: type, location: rig.view.convert(point, to: nil), modifierFlags: modifiers, timestamp: 0,
+                    windowNumber: rig.window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks,
+                    pressure: 1))
+        }
+
+        /// Presses at `start`, drags to `end` if given, and releases.
+        private static func press(
+            _ rig: HostRig, from start: CGPoint, to end: CGPoint? = nil, clicks: Int = 1,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws {
+            rig.window.events = [try event(.leftMouseUp, at: end ?? start, in: rig)]
+            if let end { rig.window.events.insert(try event(.leftMouseDragged, at: end, in: rig), at: 0) }
+            rig.view.mouseDown(with: try event(.leftMouseDown, at: start, in: rig, clicks: clicks, modifiers: modifiers))
+        }
+
+        private static func point(_ rig: HostRig, _ position: TextPosition) throws -> CGPoint {
+            let caret = try #require(rig.controller.caretRect(for: position))
+            return CGPoint(x: caret.minX, y: caret.midY)
+        }
+
+        private static func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws
+            -> NSEvent
+        {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                    context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+                    keyCode: code))
+        }
+
+        @Test(arguments: 0..<UInt64(4))
+        func draggingSelectsBetweenTwoPoints(seed: UInt64) async throws {
+            var rng = TestRNG(seed: 0xD4A6_0000 ^ seed)
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let controller = rig.controller
+            for _ in 0..<15 {
+                let a = try Self.point(rig, Self.randomPosition(&rng))
+                let b = try Self.point(rig, Self.randomPosition(&rng))
+                guard hypot(a.x - b.x, a.y - b.y) > 4 else { continue }
+                // What the points hit, as a wrapped line's end draws at the start of the next.
+                let from = try #require(controller.textPosition(atDocumentPoint: a))
+                let to = try #require(controller.textPosition(atDocumentPoint: b))
+                controller.setSelection(nil)
+                try Self.press(rig, from: a, to: b)
+                #expect(controller.selection == DisplaySelection(anchor: from, focus: to))
+                #expect(controller.dragAnchor == nil)
+
+                // Shift extends from the same anchor.
+                let c = try Self.point(rig, Self.randomPosition(&rng))
+                let end = try #require(controller.textPosition(atDocumentPoint: c))
+                try Self.press(rig, from: c, modifiers: .shift)
+                #expect(controller.selection == (end == from ? nil : DisplaySelection(anchor: from, focus: end)))
+
+                // Double-clicking and dragging covers whole words from either side.
+                try Self.press(rig, from: a, to: b, clicks: 2)
+                let first = try #require(controller.wordRange(around: from))
+                let last = try #require(controller.wordRange(around: to))
+                let ends = controller.orderedSelection()
+                let covered = controller.isBefore(from, to) == true ? (first.anchor, last.focus) : (last.anchor, first.focus)
+                #expect(ends.map { controller.items[$0.start.index].id } == covered.0.itemID)
+                #expect(ends?.start.offset == covered.0.offset && ends?.end.offset == covered.1.offset)
+            }
+            // A click clears, and a triple click takes the paragraph.
+            try Self.press(rig, from: Self.point(rig, TextPosition(itemID: "i1", offset: 5)))
+            #expect(controller.selection == nil)
+            try Self.press(rig, from: Self.point(rig, TextPosition(itemID: "i1", offset: 5)), clicks: 3)
+            #expect(controller.selectedText() == Self.words[1])
+        }
+
+        @Test
+        func tappingAnItemTheAppHandlesSelectsNothing() async throws {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            var tapped: [String] = []
+            rig.view.onTapItem = { id, _ in
+                tapped.append(id)
+                return id == "i1"
+            }
+            try Self.press(rig, from: Self.point(rig, TextPosition(itemID: "i1", offset: 5)), clicks: 2)
+            #expect(tapped == ["i1"] && rig.controller.selection == nil)
+        }
+
+        @Test
+        func theContextMenuActsOnTheWordUnderIt() async throws {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let controller = rig.controller
+            var offered: [String] = []
+            rig.view.menuActions = { context in
+                offered.append(context.selectedText)
+                return [DisplayMenuAction(title: "Quote") { offered.append("quoted") }]
+            }
+            let caret = try Self.point(rig, TextPosition(itemID: "i1", offset: 5))
+            let menu = try #require(rig.view.menu(for: try Self.event(.rightMouseDown, at: caret, in: rig)))
+            #expect(controller.selectedText() == "two")
+            #expect(menu.items.prefix(3).map(\.title) == ["Look Up", "Copy", "Quote"])
+            menu.performActionForItem(at: 2)
+            #expect(offered == ["two", "quoted"])
+            #expect(menu.items.prefix(2).allSatisfy { rig.view.validateMenuItem($0) })
+
+            // Inside a selection it keeps the selection; off the text there is no menu.
+            controller.selectAll()
+            let everything = controller.selection
+            _ = rig.view.menu(for: try Self.event(.rightMouseDown, at: caret, in: rig))
+            #expect(controller.selection == everything)
+            controller.setSelection(nil)
+            let elsewhere = try Self.event(.rightMouseDown, at: CGPoint(x: 215, y: 290), in: rig)
+            #expect(rig.view.menu(for: elsewhere) == nil)
+            #expect(!rig.view.validateMenuItem(menu.items[1]))
+        }
+
+        /// Right beside the selection, the context menu acts on the word under it, not the selected one.
+        @Test
+        func theContextMenuTakesTheWordBesideTheSelection() async throws {
+            let text = StyledText("日本語を勉強する", font: .system(size: 24))
+            let rig = await Self.makeRig([TextItem(id: "a", styledText: text)])
+            defer { rig.detach() }
+            for (offset, word) in [(3, "を"), (4, "勉強"), (5, "勉強"), (6, "する")] {
+                rig.controller.setSelection(DisplaySelection(
+                    anchor: TextPosition(itemID: "a", offset: 4), focus: TextPosition(itemID: "a", offset: 6)))
+                let caret = try Self.point(rig, TextPosition(itemID: "a", offset: offset))
+                _ = rig.view.menu(for: try Self.event(.rightMouseDown, at: CGPoint(x: caret.x + 15, y: caret.y), in: rig))
+                #expect(rig.controller.selectedText() == word)
+            }
+        }
+
+        /// A double-click takes the word under it, on either half of a letter and beside invisible characters.
+        @Test(arguments: [
+            ("hello world mom, it's a wrapped paragraph\nsecond (line) x\n\nlast one", 5),
+            ("\u{2068}bar\u{2069} qux \u{200E}foo\u{2060}bar\n\u{FEFF}one \u{200E}two\n\u{2068}three\u{2069} four", 3),
+        ])
+        func doubleClicksSelectWhatATextViewDoes(text: String, lines: Int) async throws {
+            let font = try #require(NSFont(name: "Helvetica", size: 16))
+            let rig = await Self.makeRig([TextItem(id: "a", styledText: StyledText(text, font: TextFont(font: font)))])
+            defer { rig.detach() }
+            let reference = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 300))
+            reference.textContainerInset = .zero
+            reference.textContainer?.lineFragmentPadding = 0
+            reference.font = font
+            reference.string = text
+            let (manager, container) = (try #require(reference.layoutManager), try #require(reference.textContainer))
+            var line = 0
+            manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { fragment, _, _, glyphs, _ in
+                let caret = rig.controller.caretRect(for: TextPosition(itemID: "a", offset: glyphs.location))
+                for x in stride(from: CGFloat(1), to: 200, by: 3) {
+                    let index = manager.characterIndex(
+                        for: CGPoint(x: x, y: fragment.midY), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+                    let word = reference.selectionRange(
+                        forProposedRange: NSRange(location: index, length: 0), granularity: .selectByWord)
+                    let point = CGPoint(x: x + (caret?.minX ?? 0), y: caret?.midY ?? 0)
+                    #expect(throws: Never.self) { try Self.press(rig, from: point, clicks: 2) }
+                    #expect(rig.controller.selectedText() == (text as NSString).substring(with: word), "line \(line) at \(x)")
+                }
+                line += 1
+            }
+            #expect(line == lines)
+        }
+
+        /// Above a line, in the space between it and the one before, a double-click takes its word.
+        @Test(arguments: [true, false])
+        func doubleClicksBetweenLinesTakeTheLineBelow(isParagraph: Bool) async throws {
+            var text = StyledText("first line here\nsecond line here", font: .system())
+            text.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 16, spacingBefore: 16)]
+            let wrapped = TextItem(
+                id: "a", text: "alpha beta gamma delta epsilon zeta eta theta iota", options: .init(lineSpacing: 8))
+            let rig = await Self.makeRig([isParagraph ? TextItem(id: "a", styledText: text) : wrapped])
+            defer { rig.detach() }
+            let entry = try #require(rig.controller.preparedEntry(forItemID: "a"))
+            let line = try #require((entry.content as? TextItem.Prepared)?.layout.lines[1])
+            let start = try #require(rig.controller.caretRect(for: TextPosition(itemID: "a", offset: line.range.lowerBound)))
+            let word = rig.controller.wordRange(around: TextPosition(itemID: "a", offset: line.range.lowerBound))
+            try Self.press(rig, from: CGPoint(x: start.minX + 3, y: start.minY - 1.5), clicks: 2)
+            #expect(rig.controller.hasNonEmptySelection && rig.controller.selection == word)
+        }
+
+        /// The word a drag began on stays selected wherever the pointer goes.
+        @Test(arguments: [("alpha beta gamma", "beta"), ("foo-bar", "bar"), ("日本語を勉強する", "勉強")])
+        func wordDragsKeepTheirWord(text: String, word: String) async throws {
+            let rig = await Self.makeRig([TextItem(id: "a", text: text)])
+            defer { rig.detach() }
+            let start = (text as NSString).range(of: word).location
+            let from = try Self.point(rig, TextPosition(itemID: "a", offset: start + 1))
+            let edge = try Self.point(rig, TextPosition(itemID: "a", offset: start))
+            for x in stride(from: edge.x - 30, to: edge.x + 60, by: 1) {
+                try Self.press(rig, from: from, to: CGPoint(x: x, y: from.y), clicks: 2)
+                #expect(rig.controller.selectedText().contains(word), "at \(x)")
+            }
+        }
+
+        @Test
+        func servicesReceiveTheSelectedText() async {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            #expect(!rig.view.writeSelection(to: pasteboard, types: [.string]))
+            rig.controller.selectAll()
+            #expect(rig.view.validRequestor(forSendType: .string, returnType: nil) as? NSView === rig.view)
+            #expect(rig.view.writeSelection(to: pasteboard, types: [.string]))
+            #expect(pasteboard.string(forType: .string) == rig.controller.selectedText())
+        }
+
+        @Test
+        func keysScrollAndClear() async throws {
+            let rig = await Self.makeRig((0..<60).map { TextItem(id: "r\($0)", text: "row \($0)") })
+            defer { rig.detach() }
+            let view = rig.view
+            #expect(view.viewportTop == 0)
+            view.keyDown(with: try Self.key("\u{F701}", code: 125, modifiers: .function))
+            #expect(view.viewportTop == 40)
+            view.keyDown(with: try Self.key("\u{F700}", code: 126, modifiers: .function))
+            #expect(view.viewportTop == 0)
+            view.keyDown(with: try Self.key(" ", code: 49))
+            #expect(view.viewportTop == 270)
+            view.keyDown(with: try Self.key(" ", code: 49, modifiers: .shift))
+            #expect(view.viewportTop == 0)
+            view.doCommand(by: #selector(NSResponder.scrollToEndOfDocument(_:)))
+            _ = await rig.settle()
+            #expect(rig.controller.isEndVisible)
+            view.doCommand(by: #selector(NSResponder.moveToBeginningOfDocument(_:)))
+            #expect(view.viewportTop == 0)
+
+            view.selectAll(nil)
+            #expect(rig.controller.hasNonEmptySelection)
+            view.keyDown(with: try Self.key("\u{1B}", code: 53))
+            #expect(rig.controller.selection == nil)
+        }
+
+        /// Nothing brings the view back into range after a live scroll that a key took out of it.
+        @Test
+        func keysStayInRangeDuringALiveScroll() async throws {
+            let rig = await Self.makeRig((0..<60).map { TextItem(id: "r\($0)", text: "row \($0)") })
+            defer { rig.detach() }
+            let end = rig.controller.endTop(try #require(rig.view.viewport))
+            for (top, modifiers, expected) in [(end - 20, [], end), (20, NSEvent.ModifierFlags.shift, 0)] {
+                rig.scroll(to: top)
+                NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: rig.scrollView)
+                rig.view.keyDown(with: try Self.key(" ", code: 49, modifiers: modifiers))
+                NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: rig.scrollView)
+                #expect(rig.view.viewportTop == expected)
+            }
+        }
+
+        private static func elements(_ rig: HostRig) -> [DisplayAccessibilityElement] {
+            (rig.view.accessibilityChildren() ?? []).compactMap { $0 as? DisplayAccessibilityElement }
+        }
+
+        private static func spoken(_ element: DisplayAccessibilityElement) -> [String] {
+            [element.accessibilityLabel(), element.accessibilityValue() as? String].compactMap { $0 }
+        }
+    #else
+        private static func position(_ position: TextPosition) -> DisplayTextPosition { DisplayTextPosition(position) }
+
+        @Test(arguments: 0..<UInt64(4))
+        func textInputAgreesWithTheController(seed: UInt64) async throws {
+            var rng = TestRNG(seed: 0x1047_0000 ^ seed)
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let (controller, input) = (rig.controller, rig.view.contentView)
+            for _ in 0..<40 {
+                let (a, b) = (Self.randomPosition(&rng), Self.randomPosition(&rng))
+                let (from, to) = (Self.position(a), Self.position(b))
+                let distance = controller.offset(from: a, to: b)
+                #expect(input.offset(from: from, to: to) == distance)
+                #expect(input.compare(from, to: to).rawValue == -distance.signum())
+                let moved = input.position(from: from, offset: distance) as? DisplayTextPosition
+                #expect(moved?.position == b)
+
+                // A range is in document order whichever end comes first.
+                let range = try #require(input.textRange(from: from, to: to) as? DisplayTextRange)
+                #expect(controller.offset(from: range.from.position, to: range.to.position) == abs(distance))
+                #expect(input.text(in: range)?.utf16.count == abs(distance))
+                input.selectedTextRange = range
+                #expect(controller.hasNonEmptySelection == (distance != 0))
+                #expect((input.selectedTextRange as? DisplayTextRange)?.from.position == (distance == 0 ? nil : range.from.position))
+                let rects = input.selectionRects(for: range)
+                #expect(rects.filter(\.containsStart).count == 1 && rects.filter(\.containsEnd).count == 1)
+                #expect(input.firstRect(for: range) == rects.first?.rect)
+
+                // Words and sentences stay inside their item.
+                let index = try #require(controller.index(forItemID: a.itemID))
+                for granularity in [UITextGranularity.word, .sentence] {
+                    for direction in [UITextDirection.storage(.forward), .storage(.backward)] {
+                        let unit = input.rangeEnclosingPosition(from, with: granularity, inDirection: direction)
+                        if let unit = unit as? DisplayTextRange {
+                            #expect(unit.from.position.itemID == a.itemID && unit.to.position.itemID == a.itemID)
+                            #expect(input.compare(unit.from, to: from) != .orderedDescending)
+                            #expect(input.compare(unit.to, to: from) != .orderedAscending)
+                        }
+                        let edge = input.position(from: from, toBoundary: granularity, inDirection: direction)
+                        if let edge = edge as? DisplayTextPosition { #expect(edge.position.itemID == a.itemID) }
+                        // At the item's own end in this direction, a word or sentence always stops.
+                        let isBackward = direction == .storage(.backward)
+                        if a.offset == (isBackward ? 0 : controller.selectableLength(ofItemAt: index)) {
+                            #expect(input.isPosition(from, atBoundary: granularity, inDirection: direction))
+                            #expect(!input.isPosition(from, withinTextUnit: granularity, inDirection: direction))
+                        }
+                    }
+                }
+                // A handle dragged out of its range stops at the nearer end.
+                let caret = try #require(controller.caretRect(for: Self.randomPosition(&rng)))
+                let point = CGPoint(x: caret.minX, y: caret.midY)
+                let hit = try #require(controller.textPosition(atDocumentPoint: point))
+                let clamped = input.closestPosition(to: point, within: range) as? DisplayTextPosition
+                let (low, high) = (range.from.position, range.to.position)
+                let nearest = controller.isBefore(hit, low) == true ? low : controller.isBefore(high, hit) == true ? high : hit
+                #expect(clamped?.position == nearest)
+            }
+        }
+
+        /// A character is under both of its halves, also where the caret after it is nearer.
+        @Test
+        func pointsFindTheCharacterUnderThem() async throws {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let input = rig.view.contentView
+            for offset in 0..<Self.words[1].utf16.count {
+                let position = TextPosition(itemID: "i1", offset: offset)
+                let character = try #require(rig.controller.characterRange(around: position))
+                let rect = try #require(rig.controller.selectionRects(from: character.anchor, to: character.focus).first)
+                for part in [0.25, 0.75] {
+                    let point = CGPoint(x: rect.minX + rect.width * part, y: rect.midY)
+                    let found = try #require(input.characterRange(at: point) as? DisplayTextRange)
+                    #expect(found.from.position == position && found.to.position.offset == offset + 1)
+                }
+            }
+        }
+
+        /// The highlight stays while a finger is down, and goes to its text after.
+        @Test
+        func theHighlightFollowsItsTextAfterATouch() async throws {
+            final class Delegate: NSObject, UITextInputDelegate {
+                var changes = 0
+                func selectionWillChange(_ textInput: (any UITextInput)?) {}
+                func selectionDidChange(_ textInput: (any UITextInput)?) { changes += 1 }
+                func textWillChange(_ textInput: (any UITextInput)?) {}
+                func textDidChange(_ textInput: (any UITextInput)?) {}
+                @available(iOS 18.4, *)
+                func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {}
+            }
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            rig.controller.setSelection(DisplaySelection(
+                anchor: TextPosition(itemID: "i3", offset: 0), focus: TextPosition(itemID: "i3", offset: 4)))
+            let delegate = Delegate()
+            rig.view.contentView.inputDelegate = delegate
+            // UIKit sets this for real touches only.
+            let getter = try #require(class_getInstanceMethod(UIScrollView.self, #selector(getter: UIScrollView.isTracking)))
+            let touched: @convention(block) (AnyObject) -> Bool = { [view = rig.view] in $0 === view }
+            let original = method_setImplementation(getter, imp_implementationWithBlock(touched))
+            rig.controller.updateItems([(0, TextItem(id: "i0", text: Self.words[0] + Self.words[0] + Self.words[0]))])
+            rig.layOut()
+            let during = delegate.changes
+            method_setImplementation(getter, original)
+            rig.view.perform(NSSelectorFromString("frameDidTick"))
+            #expect(during == 0 && delegate.changes == 1)
+        }
+
+        @Test
+        func handlesReachItemsWithoutText() async throws {
+            let rig = await Self.makeRig(["", "words", ""].enumerated().map { TextItem(id: "i\($0.offset)", text: $0.element) })
+            defer { rig.detach() }
+            let input = rig.view.contentView
+            let all = try #require(input.textRange(from: input.beginningOfDocument, to: input.endOfDocument))
+            let rects = input.selectionRects(for: all)
+            #expect(rects.first?.containsStart == true && rects.last?.containsEnd == true)
+            #expect(!input.caretRect(for: input.endOfDocument).isNull)
+            let down = input.position(from: input.beginningOfDocument, in: .down, offset: 1) as? DisplayTextPosition
+            #expect(down?.position.itemID == "i1")
+        }
+
+        @Test
+        func editsTellTheInputDelegateInPairs() async {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let delegate = InputDelegate()
+            rig.view.contentView.inputDelegate = delegate
+            rig.controller.setSelection(
+                DisplaySelection(anchor: .init(itemID: "i1", offset: 0), focus: .init(itemID: "i1", offset: 7)))
+            delegate.calls = []
+            rig.controller.updateItems([(1, TextItem(id: "i1", text: "1 2 3"))])
+            _ = await rig.settle()
+            #expect(delegate.calls.filter { $0.hasPrefix("text") } == ["textWillChange", "textDidChange"])
+        }
+
+        @Test
+        func leavingTheWindowClearsTheSelection() async {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            rig.controller.selectAll()
+            #expect(rig.controller.selection != nil)
+            rig.detach()
+            #expect(rig.controller.selection == nil)
+        }
+
+        private final class InputDelegate: NSObject, UITextInputDelegate {
+            var calls: [String] = []
+            func selectionWillChange(_ textInput: (any UITextInput)?) { calls.append("selectionWillChange") }
+            func selectionDidChange(_ textInput: (any UITextInput)?) { calls.append("selectionDidChange") }
+            func textWillChange(_ textInput: (any UITextInput)?) { calls.append("textWillChange") }
+            func textDidChange(_ textInput: (any UITextInput)?) { calls.append("textDidChange") }
+            @available(iOS 18.4, *)
+            func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {}
+        }
+
+        /// VoiceOver doesn't look inside an element.
+        private static func elements(_ rig: HostRig) -> [DisplayAccessibilityRow] {
+            guard !rig.view.contentView.isAccessibilityElement else { return [] }
+            rig.view.contentView.invalidateAccessibilityElements()
+            return (rig.view.contentView.accessibilityElements ?? []).compactMap { $0 as? DisplayAccessibilityRow }
+        }
+
+        private static func spoken(_ element: DisplayAccessibilityRow) -> [String] {
+            [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
+        }
+    #endif
+
+    @Test
+    func memoryWarningsDropItemsFarFromTheView() async {
+        let rig = await Self.makeRig((0..<400).map { TextItem(id: "r\($0)", text: "row \($0)") })
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.scroll(to: 6_000)
+        _ = await rig.settle()
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        #expect(controller.preparedEntry(forItemID: "r0") != nil)
+        rig.releaseMemory()
+        #expect(controller.preparedEntry(forItemID: "r0") == nil)
+        let visible = controller.layout.indices(overlapping: rig.visibleRect)
+        #expect(visible.allSatisfy { controller.preparedEntry(forItemAt: $0) != nil })
+        #expect(rig.snapshot().structure.contains { $0.hasPrefix("item") })
+    }
+
+    /// Old rows dropped from the start, up to one that is partly on screen, leave the reader at the first
+    /// row that stays. Rows put in their place count as what was read.
+    @Test(arguments: [0, 1, 100])
+    func droppingTheStartKeepsWhatStays(added: Int) async {
+        let count = CountedItem.Count()
+        let rows = (0..<200).map { CountedItem(id: "r\($0)", count: count) }
+        let new = (0..<added).map { CountedItem(id: "new\($0)", count: count) }
+        for replacesAll in [false, true] {
+            let rig = await Self.makeRig(rows)
+            defer { rig.detach() }
+            rig.scroll(to: 990)
+            _ = await rig.settle()
+            if replacesAll { rig.controller.setItems(new + rows[50...]) } else { rig.controller.replaceItems(0..<50, with: new) }
+            #expect(await rig.settle() == nil)
+            #expect(rig.visibleRect.minY == min(990, CGFloat(added) * 20))
+        }
+    }
+
+    /// A view keeps its place while it is folded shut, out of its window, or moved to another one,
+    /// whatever changes meanwhile.
+    @Test(arguments: ["folded", "detached", "moved"])
+    func aViewThatComesBackKeepsItsPlace(way: String) async {
+        let count = CountedItem.Count()
+        let rig = await Self.makeRig((0..<200).map { CountedItem(id: "r\($0)", count: count) })
+        defer { rig.detach() }
+        rig.scroll(to: 990)
+        _ = await rig.settle()
+        let size = rig.visibleRect.size
+        switch way {
+        case "folded": rig.resize(to: CGSize(width: size.width, height: 0))
+        case "detached": rig.detach()
+        default: rig.moveToNewWindow()
+        }
+        rig.controller.replaceItems(0..<0, with: (0..<30).map { CountedItem(id: "new\($0)", count: count) })
+        #expect(rig.controller.savedPlace()?.anchorID == "r49")
+        switch way {
+        case "folded": rig.resize(to: size)
+        case "detached": rig.attach()
+        default: break
+        }
+        #expect(await rig.settle() == nil)
+        #expect(rig.visibleRect.minY == 1_590)
+    }
+
+    /// A highlight stays on its text when the text wraps elsewhere.
+    @Test
+    func aHighlightFollowsItsText() async {
+        let rig = await Self.makeRig()
+        defer { rig.detach() }
+        rig.controller.setSelection(
+            DisplaySelection(anchor: TextPosition(itemID: "i0", offset: 6), focus: TextPosition(itemID: "i1", offset: 3)))
+        rig.layOut()
+        rig.resize(to: CGSize(width: 120, height: 300))
+        #expect(await rig.settle() == nil)
+        #expect(rig.snapshot().difference(from: rig.reference(), tolerance: 3) == nil)
+    }
+
+    /// A view that gets taller prepares the screens around it as if it had opened that tall.
+    @Test
+    func aTallerViewPreparesMore() async {
+        let count = CountedItem.Count()
+        let rig = await Self.makeRig((0..<400).map { CountedItem(id: "r\($0)", count: count) })
+        defer { rig.detach() }
+        func ready() -> Int { rig.controller.items.count { rig.controller.preparedEntry(forItemID: $0.id) != nil } }
+        let width = rig.visibleRect.width
+        rig.resize(to: CGSize(width: width, height: 100))
+        #expect(await rig.settle() == nil)
+        rig.resize(to: CGSize(width: width, height: 900))
+        #expect(await rig.settle() == nil)
+        #expect(ready() >= 45 * 3)
+        // A small step plans nothing anew.
+        rig.scroll(to: 2_000)
+        #expect(await rig.settle() == nil)
+        let planned = rig.controller.lastScheduledTop
+        rig.scroll(to: 2_010)
+        #expect(await rig.settle() == nil)
+        #expect(rig.controller.viewportTop == 2_010 && rig.controller.lastScheduledTop == planned)
+    }
+
+    /// A row above that turns out much taller than its estimate doesn't push away what is shown, also in a
+    /// list too short to scroll to it at first.
+    @Test
+    func rowsStayWhenOneAboveIsMeasured() async {
+        let rig = await Self.makeRig()
+        defer { rig.detach() }
+        let tall = TextItem(id: "tall", text: (0..<120).map { "Line \($0)" }.joined(separator: "\n"))
+        rig.controller.replaceItems(0..<0, with: [tall])
+        #expect(await rig.settle() == nil)
+        #expect(rig.controller.layout.frame(forItemAt: 0).height > 1_500)
+        #expect(rig.visibleRect.contains(rig.controller.layout.frame(forItemAt: 1)))
+    }
+
+    /// Sizes from another width or theme are estimates too, so a row above that is measured again doesn't
+    /// push away what is shown.
+    @Test(arguments: [true, false])
+    func rowsStayWhenOneAboveIsMeasuredAgain(isResize: Bool) async {
+        let rig = await Self.makeRig((0..<60).map { GrowingRow(id: "r\($0)") })
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.scroll(to: controller.layout.frame(forItemAt: 30).minY)
+        #expect(await rig.settle() == nil)
+        // Offscreen work is applied between turns, so the rows above keep their old sizes until then.
+        if isResize {
+            rig.resize(to: CGSize(width: 150, height: 300))
+        } else {
+            controller.setTheme("wide", version: controller.appearance.themeVersion + 1)
+            rig.layOut()
+        }
+        let shown = controller.layout.indices(overlapping: rig.visibleRect)[0]
+        #expect(controller.preparedEntry(forItemAt: shown - 1).map { $0.key != controller.currentKey(forItemAt: shown - 1) } == true)
+        rig.scroll(to: controller.layout.frame(forItemAt: shown).minY - 100)
+        rig.layOut()
+        #expect(abs(controller.layout.frame(forItemAt: shown).minY - rig.visibleRect.minY - 100) < 1)
+    }
+
+    /// A row the reader sees keeps its place when it is measured for a new theme, whichever comes first.
+    @Test(arguments: [[30], [30, 31], [31]])
+    func rowsInViewStayWhenTheyAreMeasuredAgain(stored: [Int]) async {
+        let rig = await Self.makeRig((0..<60).map { GrowingRow(id: "r\($0)") })
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.scroll(to: controller.layout.frame(forItemAt: 30).minY)
+        #expect(await rig.settle() == nil)
+        controller.updating {
+            controller.setTheme("wide", version: controller.appearance.themeVersion + 1)
+            for index in stored { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        }
+        #expect(await rig.settle() == nil)
+        #expect(abs(controller.layout.frame(forItemAt: 30).minY - rig.visibleRect.minY) < 1)
+    }
+
+    /// The app may change the list when it is asked to fill an overlay.
+    @Test
+    func overlaysCanChangeTheList() async {
+        final class Provider: DisplayOverlayProvider {
+            var change: (() -> Void)?
+            func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView { DisplayPlatformView() }
+            func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) { change.take()?() }
+        }
+        let rig = await Self.makeRig((0..<12).map { OverlayTestItem(id: "o\($0)", label: "\($0)", height: 40) })
+        defer { rig.detach() }
+        let provider = Provider()
+        provider.change = { [weak rig] in
+            rig?.controller.replaceItems(4..<12, with: [])
+            rig?.layOut()
+        }
+        rig.view.overlayProvider = provider
+        rig.layOut()
+        #expect(await rig.settle() == nil)
+        #expect(provider.change == nil && rig.controller.items.count == 4)
+    }
+
+    /// Every row shows its own overlay and no others do, though the app replaced, moved, or scrolled
+    /// away the rows while it filled one.
+    @Test(arguments: ["replace", "insert", "scroll"])
+    func overlaysBelongToTheirRows(change: String) async {
+        final class Provider: DisplayOverlayProvider {
+            var change: (() -> Void)?
+            var shown: [ObjectIdentifier: (view: DisplayPlatformView, slot: String)] = [:]
+            func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView { DisplayPlatformView() }
+            func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
+                shown[ObjectIdentifier(view)] = (view, slot.id)
+                if ["a2", "b2"].contains(slot.id) { change.take()?() }
+            }
+        }
+        func rows(_ name: String) -> [OverlayTestItem] {
+            (0..<200).map { OverlayTestItem(id: "\(name)\($0)", label: "", height: 40) }
+        }
+        let rig = await Self.makeRig(rows("a"))
+        defer { rig.detach() }
+        let provider = Provider()
+        rig.view.overlayProvider = provider
+        #expect(await rig.settle() == nil)
+        provider.change = { [weak rig] in
+            switch change {
+            case "replace": rig?.controller.setItems(rows("c"))
+            case "insert": rig?.controller.replaceItems(0..<0, with: [GatedItem(id: "header", height: 40)])
+            default: rig?.scroll(to: 6_000)
+            }
+            rig?.layOut()
+        }
+        if change == "replace" { rig.view.reloadOverlays() } else { rig.controller.setItems(rows("b")) }
+        #expect(await rig.settle() == nil)
+        let visible = provider.shown.values.filter { !$0.view.isHidden && $0.view.superview != nil }
+        #expect(provider.change == nil && visible.count >= 6)
+        for (view, slot) in visible {
+            let row = rig.controller.layout.index(at: CGPoint(x: view.frame.midX, y: view.frame.midY))
+            #expect(row.map { rig.controller.items[$0].id } == slot)
+            #expect(abs(view.frame.midY - rig.visibleRect.midY) < 1_000, "\(slot)")
+        }
+    }
+
+    /// Opening and jumping around a long document prepares only what is near the view, once, and a
+    /// document at rest does nothing. Counts, unlike times, don't depend on the machine.
+    @Test
+    func workStaysNearTheView() async {
+        let count = CountedItem.Count()
+        let rig = await Self.makeRig((0..<50_000).map { CountedItem(id: "r\($0)", count: count) })
+        defer { rig.detach() }
+        func taken() -> Int { count.prepared.withLock { count in
+                defer { count = 0 }
+                return count
+            } }
+        let rowsPerScreen = Int(rig.visibleRect.height / 20)
+        let limit = rowsPerScreen * 12
+        #expect((rowsPerScreen...limit).contains(taken()))
+        for top in [500_000, 499_000, 200_000, 990_000] as [CGFloat] {
+            rig.scroll(to: top)
+            #expect(await rig.settle() == nil)
+            #expect(taken() <= limit)
+        }
+        #expect(!rig.controller.desiredFrameUpdates)
+        rig.scroll(to: 989_990)
+        #expect(await rig.settle() == nil)
+        #expect(taken() <= 2)
+    }
+
+    /// Text streaming into a tall item draws the band it changes and leaves the others alone, also when
+    /// what it paints gets narrower or wider.
+    @Test
+    func streamingDrawsOnlyTheBandThatChanged() async {
+        let count = CountedItem.Count()
+        let height = DisplayItemLayer.bandHeight * 2
+        let rig = await Self.makeRig([CountedItem(id: "a", count: count, height: height)])
+        defer { rig.detach() }
+        rig.resize(to: CGSize(width: 220, height: height))
+        #expect(await rig.settle() == nil)
+        #expect(count.drawn.withLock { $0 } >= 2)
+        for revision in 1...5 {
+            count.drawn.withLock { $0 = 0 }
+            rig.controller.updateItems([(0, CountedItem(id: "a", count: count, height: height, revision: revision))])
+            #expect(await rig.settle() == nil)
+            #expect(count.drawn.withLock { $0 } == 1)
+        }
+    }
+
+    /// VoiceOver elements are reused by item ID, so nothing from an earlier role may be read out.
+    @Test
+    func accessibilityFollowsAnItemsRole() async {
+        let roles: [DisplayAccessibilityDescriptor.Role] = [
+            .disclosure(isExpanded: true), .staticText, .image, .staticText, .disclosure(isExpanded: false), .image,
+        ]
+        func item(_ step: Int) -> RoleItem {
+            RoleItem(id: "a", descriptor: DisplayAccessibilityDescriptor(label: "step \(step)", role: roles[step]))
+        }
+        let rig = await Self.makeRig([item(0)])
+        defer { rig.detach() }
+        _ = Self.elements(rig)
+        for step in roles.indices.dropFirst() {
+            rig.controller.setItems([item(step)])
+            _ = await rig.settle()
+            let reused = Self.elements(rig).map(Self.spoken)
+            let fresh = await Self.makeRig([item(step)])
+            #expect(reused == Self.elements(fresh).map(Self.spoken))
+            fresh.detach()
+        }
+    }
+}

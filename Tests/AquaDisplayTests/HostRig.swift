@@ -1,0 +1,452 @@
+import CoreGraphics
+import Foundation
+import QuartzCore
+import Synchronization
+
+@testable import AquaDisplay
+@testable import AquaText
+
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+/// A real platform host (`DisplayDocumentView` in an `NSScrollView`, or `DisplayScrollView`) in an
+/// offscreen window, driven the same way on macOS and iOS.
+@MainActor
+final class HostRig {
+    let controller: DisplayController
+    private let overlays = LabelOverlayProvider()
+
+    #if os(macOS)
+        private(set) var window: ScriptedWindow
+        let scrollView = NSScrollView()
+        let view: DisplayDocumentView
+    #else
+        private(set) var window: UIWindow
+        let view: DisplayScrollView
+    #endif
+
+    init(
+        controller: DisplayController, size: CGSize, insets: (top: CGFloat, bottom: CGFloat) = (0, 0),
+        scale: CGFloat = 2
+    ) {
+        self.controller = controller
+        // Fixed colors, so a run doesn't depend on the machine's appearance settings.
+        controller.appearanceProvider = { [weak controller] base in
+            HostRig.appearance(
+                isDark: controller?.appearance.isDark ?? false, theme: base.theme,
+                themeVersion: base.themeVersion)
+        }
+        #if os(macOS)
+            view = DisplayDocumentView(controller: controller)
+            window = Self.makeWindow(size)
+            scrollView.frame = NSRect(origin: .zero, size: size)
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.documentView = view
+        #else
+            view = DisplayScrollView(controller: controller)
+            window = Self.makeWindow(size)
+            view.frame = window.bounds
+        #endif
+        view.overlayProvider = overlays
+        setInsets(insets)
+        setScale(scale)
+        attach()
+    }
+
+    static func appearance(isDark: Bool, theme: (any Sendable)?, themeVersion: Int) -> DisplayAppearance {
+        let ink = CGColor(srgbRed: isDark ? 1 : 0, green: isDark ? 1 : 0, blue: isDark ? 1 : 0, alpha: 1)
+        let tint = CGColor(srgbRed: 0.2, green: 0.4, blue: 0.9, alpha: 0.4)
+        let card = CGColor(srgbRed: 0.5, green: 0.7, blue: 0.6, alpha: 1)
+        return DisplayAppearance(
+            isDark: isDark, selectionColor: tint, inactiveSelectionColor: tint,
+            colors: TextColorMap(primary: ink, secondary: card, tertiary: ink), theme: theme,
+            themeVersion: themeVersion)
+    }
+
+    // MARK: Driving
+
+    #if os(macOS)
+        private static func makeWindow(_ size: CGSize) -> ScriptedWindow {
+            let window = ScriptedWindow(
+                contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered,
+                defer: false)
+            window.isReleasedWhenClosed = false
+            window.colorSpace = .sRGB
+            return window
+        }
+    #else
+        private static func makeWindow(_ size: CGSize) -> UIWindow {
+            UIWindow(frame: CGRect(origin: .zero, size: size))
+        }
+    #endif
+
+    /// Moves the view straight to a new window, which tells it only that it has another one.
+    func moveToNewWindow() {
+        #if os(macOS)
+            let old = window
+            window = Self.makeWindow(old.frame.size)
+            window.scale = old.scale
+        #else
+            window = Self.makeWindow(window.bounds.size)
+        #endif
+        attach()
+    }
+
+    var isAttached: Bool { controller.host != nil }
+
+    func attach() {
+        #if os(macOS)
+            window.contentView = scrollView
+        #else
+            window.addSubview(view)
+        #endif
+        layOut()
+    }
+
+    func detach() {
+        #if os(macOS)
+            window.contentView = nil
+        #else
+            view.removeFromSuperview()
+        #endif
+    }
+
+    func layOut() {
+        #if os(macOS)
+            view.needsLayout = true
+            window.layoutIfNeeded()
+        #else
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        #endif
+    }
+
+    func resize(to size: CGSize) {
+        #if os(macOS)
+            window.setContentSize(size)
+            scrollView.frame = NSRect(origin: .zero, size: size)
+        #else
+            window.frame = CGRect(origin: .zero, size: size)
+            view.frame = window.bounds
+        #endif
+        layOut()
+    }
+
+    func setInsets(_ insets: (top: CGFloat, bottom: CGFloat)) {
+        #if os(macOS)
+            scrollView.contentInsets = NSEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
+        #else
+            view.setViewportInsets(UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
+        #endif
+        layOut()
+    }
+
+    /// Moves the window to a display with this scale.
+    func setScale(_ scale: CGFloat) {
+        #if os(macOS)
+            window.scale = scale
+            view.viewDidChangeBackingProperties()
+        #else
+            view.traitOverrides.displayScale = scale
+            view.updateTraitsIfNeeded()
+        #endif
+        layOut()
+    }
+
+    /// Scrolls as a reader does: the platform view moves and tells the controller.
+    func scroll(to top: CGFloat) {
+        let viewport = view.viewport ?? DisplayViewport(size: .zero)
+        let target = min(max(0, top), max(0, controller.layout.totalHeight - viewport.visibleHeight))
+        #if os(macOS)
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: target - viewport.topInset))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        #else
+            view.contentOffset = CGPoint(x: 0, y: target - viewport.topInset)
+        #endif
+    }
+
+    /// Scrolls the mounted code blocks sideways as a reader does.
+    func scrollCode(to x: CGFloat) {
+        for region in view.scrollableRegions.values {
+            #if os(macOS)
+                let limit = (region.documentView?.frame.width ?? 0) - region.contentView.bounds.width
+                region.contentView.scroll(to: NSPoint(x: min(x, max(0, limit)), y: 0))
+                region.reflectScrolledClipView(region.contentView)
+            #else
+                region.contentOffset.x = min(x, max(0, region.contentSize.width - region.bounds.width))
+            #endif
+        }
+    }
+
+    func releaseMemory() {
+        #if os(macOS)
+            view.releaseOffscreenMemory()
+        #else
+            NotificationCenter.default.post(
+                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #endif
+    }
+
+    /// Runs frames until no work is left, as a display link would. Returns what is still pending if
+    /// that takes longer than `timeout` and 500 frames: on a busy machine time passes without any.
+    func settle(timeout: Duration = .seconds(5)) async -> String? {
+        let deadline = ContinuousClock.now + timeout
+        var (quiet, frames) = (0, 0)
+        while quiet < 4 {
+            frames += 1
+            if frames > 500, ContinuousClock.now > deadline { return "did not settle: \(pendingWork)" }
+            if controller.desiredFrameUpdates { controller.frameDidTick() }
+            layOut()
+            quiet = pendingWork.isEmpty ? quiet + 1 : 0
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return nil
+    }
+
+    private var pendingWork: String {
+        let c = controller
+        var pending: [String] = []
+        if c.isAwaitingInitialAlignment, !c.items.isEmpty, c.itemWidth > 0 { pending.append("reveal") }
+        if c.desiredFrameUpdates { pending.append("frames") }
+        if !c.layoutInbox.state.withLock({ $0.items.isEmpty && !$0.isDrainScheduled }) { pending.append("inbox") }
+        // A selection holds offscreen work back on purpose.
+        if c.selection == nil, c.backfill != .idle { pending.append("backfill \(c.backfill)") }
+        if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
+        // Bands in view are drawn before they show; ones just outside may still be drawing.
+        if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
+        return pending.joined(separator: ", ")
+    }
+
+    private var bands: [DisplayBandLayer] {
+        Self.descendants(of: view.mounter.container).compactMap { $0 as? DisplayBandLayer }
+    }
+
+    // MARK: Observing
+
+    var visibleRect: CGRect {
+        #if os(macOS)
+            scrollView.contentView.documentVisibleRect
+        #else
+            CGRect(x: 0, y: view.contentOffset.y, width: view.bounds.width, height: view.bounds.height)
+        #endif
+    }
+
+    /// Everything a reader sees, in viewport coordinates.
+    func snapshot() -> HostSnapshot {
+        let visible = visibleRect
+        var snapshot = HostSnapshot(size: visible.size, scale: view.scale)
+        snapshot.draw { canvas in
+            canvas.translateBy(x: -visible.minX, y: -visible.minY)
+            view.mounter.container.render(in: canvas)
+        }
+        for case let item as DisplayItemLayer in view.mounter.container.sublayers ?? [] where !item.isHidden {
+            snapshot.describe("item \(item.itemID ?? "none")", at: item.frame.offsetBy(dx: -visible.minX, dy: -visible.minY))
+        }
+        for (id, region) in view.scrollableRegions {
+            let frame = region.frame.offsetBy(dx: -visible.minX, dy: -visible.minY)
+            snapshot.describe("region \(id) x \(Int(region.scrollX.rounded()))", at: frame)
+            for case let item as DisplayItemLayer in Self.descendants(of: Self.layer(of: region)) {
+                snapshot.draw { canvas in
+                    canvas.clip(to: frame)
+                    canvas.translateBy(x: frame.minX - region.scrollX + item.frame.minX, y: frame.minY + item.frame.minY)
+                    item.render(in: canvas)
+                }
+            }
+        }
+        for label in overlays.visibleLabels {
+            snapshot.describe("overlay \(label.text)", at: label.view.frame.offsetBy(dx: -visible.minX, dy: -visible.minY))
+        }
+        return snapshot
+    }
+
+    /// What a reader should see, worked out from the items alone: each one is prepared again and drawn
+    /// in one pass, without layers, bands, pools, or the controller's caches.
+    func reference() -> HostSnapshot {
+        let visible = visibleRect
+        let constraint = controller.layout.constraint(forViewportWidth: visible.width)
+        let context = DisplayContext(appearance: controller.appearance)
+        var snapshot = HostSnapshot(size: visible.size, scale: view.scale)
+        let ends = [controller.selection?.anchor, controller.selection?.focus].compactMap { end in
+            end.flatMap { end in
+                controller.items.firstIndex { $0.id == end.itemID }.map { (index: $0, offset: end.offset) }
+            }
+        }.sorted { ($0.index, $0.offset) < ($1.index, $1.offset) }
+        for (index, item) in controller.items.enumerated() {
+            let place = controller.layout.frame(forItemAt: index).offsetBy(dx: -visible.minX, dy: -visible.minY)
+            guard place.intersects(CGRect(origin: .zero, size: visible.size)) else { continue }
+            let content = item.prepare(for: constraint, context: context, previous: nil)
+            var range = 0..<0
+            // On iOS, UIKit draws the highlight from other rects, which have their own tests.
+            if view.mounter.drawsSelection, let selectable = item as? any SelectableDisplayItem,
+                selectable.isSelectable, ends.count == 2,
+                (ends[0].index...ends[1].index).contains(index)
+            {
+                let length = selectable.selectableUTF16Length(context: context) ?? 0
+                let start = index == ends[0].index ? ends[0].offset : 0
+                range = start..<max(start, index == ends[1].index ? ends[1].offset : length)
+            }
+            let region = (content as? any ScrollableRegionPreparedItem)?.scrollableRegion
+            snapshot.describe("item \(item.id)", at: place)
+            snapshot.add(content, at: place, selected: region == nil ? range : 0..<0, context: context, clip: nil)
+            if let region {
+                let frame = region.frame.offsetBy(dx: place.minX, dy: place.minY)
+                let x = min(controller.scrollableRegionOffsets[item.id] ?? 0, region.contentWidth - frame.width)
+                snapshot.describe("region \(item.id) x \(Int(x.rounded()))", at: frame)
+                let body = CGRect(x: frame.minX - x, y: frame.minY, width: region.contentWidth, height: frame.height)
+                snapshot.add(region.content, at: body, selected: range, context: context, clip: frame)
+            }
+            for slot in (content as? any OverlayPreparedItem)?.overlaySlots() ?? [] {
+                snapshot.describe("overlay \(slot.payload)", at: slot.frame.offsetBy(dx: place.minX, dy: place.minY))
+            }
+        }
+        return snapshot
+    }
+
+    private static func layer(of view: DisplayPlatformView) -> CALayer? { view.layer }
+
+    private static func descendants(of layer: CALayer?) -> [CALayer] {
+        (layer?.sublayers ?? []).flatMap { [$0] + descendants(of: $0) }
+    }
+}
+
+#if os(macOS)
+    /// Hands mouse tracking the events a test queued. A real `nextEvent` loop stops the main run
+    /// loop, after which Swift's async `main` exits the test process with status 0.
+    final class ScriptedWindow: NSWindow {
+        var events: [NSEvent] = []
+        var scale: CGFloat = 2
+
+        override var backingScaleFactor: CGFloat { scale }
+
+        override func nextEvent(matching mask: NSEvent.EventTypeMask) -> NSEvent? {
+            events.isEmpty ? nil : events.removeFirst()
+        }
+    }
+#endif
+
+/// What a host shows: the picture its layers make, and where its items and views are.
+struct HostSnapshot {
+    let size: CGSize
+    let scale: CGFloat
+    private let width: Int
+    private var pixels: [UInt32]
+    private(set) var structure: Set<String> = []
+
+    init(size: CGSize, scale: CGFloat) {
+        self.size = size
+        self.scale = scale
+        width = Int((size.width * scale).rounded())
+        pixels = Array(repeating: 0, count: max(0, width * Int((size.height * scale).rounded())))
+    }
+
+    /// Notes something at `frame`, if a reader can see it.
+    mutating func describe(_ name: String, at frame: CGRect) {
+        guard frame.intersects(CGRect(origin: .zero, size: size)) else { return }
+        func tenth(_ value: CGFloat) -> CGFloat { (value * 10).rounded() / 10 }
+        structure.insert(
+            "\(name) (\(tenth(frame.minX)), \(tenth(frame.minY)), \(tenth(frame.width)), \(tenth(frame.height)))")
+    }
+
+    /// Paints over the picture in viewport points, y down.
+    mutating func draw(_ body: (CGContext) -> Void) {
+        let (width, height, scale) = (width, pixels.count / max(1, width), scale)
+        pixels.withUnsafeMutableBytes { buffer in
+            guard
+                let canvas = CGContext(
+                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: DisplayRasterizer.defaultColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return }
+            canvas.translateBy(x: 0, y: CGFloat(height))
+            canvas.scaleBy(x: scale, y: -scale)
+            body(canvas)
+        }
+    }
+
+    /// Draws an item as it should look: its background, the highlight, then its text.
+    @MainActor
+    mutating func add(
+        _ content: any DisplayPreparedItem, at frame: CGRect, selected: Range<Int>, context: DisplayContext, clip: CGRect?
+    ) {
+        let (scale, bounds) = (scale, CGRect(origin: .zero, size: size))
+        func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+        draw { canvas in
+            canvas.clip(to: clip ?? bounds)
+            canvas.translateBy(x: aligned(frame.minX), y: aligned(frame.minY))
+            if let shape = content.backgroundShape, let fill = context.colors.resolve(shape.fill) {
+                canvas.setFillColor(fill)
+                canvas.addPath(
+                    CGPath(
+                        roundedRect: shape.frame, cornerWidth: shape.cornerRadius, cornerHeight: shape.cornerRadius,
+                        transform: nil))
+                canvas.fillPath()
+            }
+            canvas.clip(to: CGRect(origin: .zero, size: frame.size))
+            if !selected.isEmpty, let selectable = content as? any SelectablePreparedItem {
+                canvas.setFillColor(context.appearance.selectionColor)
+                canvas.fill(selectable.selectionRects(for: selected))
+            }
+            canvas.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            canvas.beginTransparencyLayer(auxiliaryInfo: nil)
+            content.draw(in: canvas, clip: canvas.boundingBoxOfClipPath, displayContext: context)
+            canvas.endTransparencyLayer()
+        }
+    }
+
+    /// The first difference from `other`, or `nil` when a reader couldn't tell them apart. Channels
+    /// may differ by `tolerance`, for pictures blended in another order.
+    func difference(from other: HostSnapshot, tolerance: Int = 0) -> String? {
+        if structure != other.structure {
+            return "shows \(structure.subtracting(other.structure).sorted().prefix(4)) instead of "
+                + "\(other.structure.subtracting(structure).sorted().prefix(4))"
+        }
+        guard size == other.size, scale == other.scale else { return "size" }
+        let differing = rowsUnlike(other).flatMap { $0..<($0 + width) }.filter { i in
+            let (a, b) = (pixels[i], other.pixels[i])
+            return stride(from: 0, to: 32, by: 8).contains {
+                abs(Int(a >> $0 & 0xFF) - Int(b >> $0 & 0xFF)) > tolerance
+            }
+        }
+        guard let first = differing.first else { return nil }
+        let (xs, ys) = (differing.map { CGFloat($0 % width) / scale }, differing.map { CGFloat($0 / width) / scale })
+        let area = "x \(xs.min() ?? 0)...\(xs.max() ?? 0), y \(ys.min() ?? 0)...\(ys.max() ?? 0)"
+        let colors = "\(String(pixels[first], radix: 16)) not \(String(other.pixels[first], radix: 16))"
+        return "\(differing.count) pixels differ (\(colors)) in \(area) among \(structure.sorted())"
+    }
+
+    /// Where each row starts that isn't the same in `other`. Few aren't, and under a sanitizer a loop
+    /// over all pixels would take longer than everything it checks.
+    private func rowsUnlike(_ other: HostSnapshot) -> [Int] {
+        pixels.withUnsafeBufferPointer { a in
+            other.pixels.withUnsafeBufferPointer { b in
+                stride(from: 0, to: a.count, by: width).filter { row in
+                    let (left, right) = (a.baseAddress?.advanced(by: row), b.baseAddress?.advanced(by: row))
+                    return memcmp(left, right, width * MemoryLayout<UInt32>.stride) != 0
+                }
+            }
+        }
+    }
+}
+
+/// Overlay views that carry their slot's payload, so a snapshot can tell a stale one.
+@MainActor
+private final class LabelOverlayProvider: DisplayOverlayProvider {
+    private var texts: [ObjectIdentifier: (view: DisplayPlatformView, text: String)] = [:]
+
+    var visibleLabels: [(view: DisplayPlatformView, text: String)] {
+        texts.values.filter { !$0.view.isHidden && $0.view.superview != nil }
+    }
+
+    func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView { DisplayPlatformView() }
+
+    func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
+        texts[ObjectIdentifier(view)] = (view, slot.payload as? String ?? "")
+    }
+
+    func prepareOverlayViewForReuse(_ view: DisplayPlatformView, reuseIdentifier: String) {
+        texts[ObjectIdentifier(view)] = nil
+    }
+}

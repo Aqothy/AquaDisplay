@@ -273,6 +273,8 @@
                     with: .leftMouseDown, location: scroller.convert(pagingArea, to: nil),
                     modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            // The scroller would page until the real mouse, held down elsewhere, comes up over it.
+            while NSEvent.pressedMouseButtons != 0 { try await Task.sleep(for: .milliseconds(10)) }
             let top = document.viewportTop
             // The window is offscreen, so hand the press to the scroller as its window would.
             scroller.mouseDown(with: press)

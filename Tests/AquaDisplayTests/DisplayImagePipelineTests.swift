@@ -110,7 +110,10 @@ struct DisplayImagePipelineTests {
     @Test func flippedLayerOrientationAndContentsRectRenderRightSideUp() throws {
         let img = try TestImageHelpers.makeQuadrantImage(width: 40, height: 40)
         let parent = CALayer()
-        parent.isGeometryFlipped = true
+        #if os(macOS)
+            // AppKit's y axis points up, so the host flips its layer tree; UIKit's already points down.
+            parent.isGeometryFlipped = true
+        #endif
         parent.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
 
         let itemLayer = DisplayItemLayer()
