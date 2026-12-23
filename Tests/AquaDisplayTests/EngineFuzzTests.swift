@@ -20,7 +20,7 @@ struct EngineFuzzTests {
         let boldFont = TestFonts.body.with(bold: true, italic: false)
         let codeFont = TestFonts.code
         // Fonts with ASCII ligatures and kerning, which the width tables must not flatten.
-        let namedFonts = ["Didot", "Futura-Medium", "Georgia", "Zapfino"].map {
+        let namedFonts = ["ArialRoundedMTBold", "Didot", "Futura-Medium", "Georgia", "Zapfino"].map {
             TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil))
         }
         // The Core Text side of this test splits paragraphs only at newlines, and gives a tab that doesn't

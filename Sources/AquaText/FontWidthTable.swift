@@ -266,12 +266,13 @@ final class FontWidthTable: @unchecked Sendable {
             }
         }
 
-        // Prefer U+FFFC when mapped in this font; otherwise use CR (0x0D) when mapped and
-        // non-kerning so unmapped U+FFFC does not split the batch into 18,050 fallback CTRuns.
-        let separator = Self.pairSeparator(for: font, widths: widths)
+        // Keeps a pair apart from the next. Some fonts kern letters with it, so only what comes before the second
+        // letter of a pair is measured.
+        let separator: UInt16 = 0x0D
 
         var kern = [Float](repeating: 0, count: Self.asciiCount * Self.asciiCount)
         var anyKern = false
+        var swapsGlyphs = false
         // Keep each batched CTLine below Core Text's 10,240-unit long-mode threshold.
         let rowsPerBatch = 6
         var rowStart = 0
@@ -288,14 +289,14 @@ final class FontWidthTable: @unchecked Sendable {
                     units.append(separator)
                 }
             }
-            let unitAdv = Self.advances(of: units, font: font)
+            let (unitAdv, unitGlyphs) = Self.shape(units, font: font)
             var off = 0
             for ri in rowStart..<rowEnd {
                 let a = Int(ascii[ri])
                 for b in ascii {
                     let bi = Int(b)
-                    let k = Float(
-                        (unitAdv[off] + unitAdv[off + 1]) - Double(widths[a]) - Double(widths[bi]))
+                    if unitGlyphs[off] != glyphTable[a] || unitGlyphs[off + 1] != glyphTable[bi] { swapsGlyphs = true }
+                    let k = Float(unitAdv[off] - Double(widths[a]))
                     if abs(k) > 1e-5 {
                         kern[Self.kernIndex(a, bi)] = k
                         anyKern = true
@@ -307,16 +308,16 @@ final class FontWidthTable: @unchecked Sendable {
         }
         self.asciiKern = anyKern ? kern : []
         self.hasASCIIKerning = anyKern
-        self.hasASCIILigatures = Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
+        self.hasASCIILigatures = swapsGlyphs || Self.probesASCIILigatures(font: font, glyphTable: glyphTable)
 
         // "A:0" and "0:A" for every character that raises a colon, with "0" first.
         let raising = ascii.filter { Self.raisesColon(Int($0)) }
         let triples: [UInt16] = raising.flatMap { [$0, 0x3A, 0x30, separator, 0x30, 0x3A, $0, separator] }
-        let advances = Self.advances(of: triples, font: font)
+        let advances = Self.shape(triples, font: font).advances
         func shift(_ first: Int) -> Float {
             let (a, b) = (Int(triples[first]), Int(triples[first + 2]))
-            let pairs = widths[a] + kern[Self.kernIndex(a, 0x3A)] + widths[0x3A] + kern[Self.kernIndex(0x3A, b)] + widths[b]
-            return Float(advances[first] + advances[first + 1] + advances[first + 2]) - pairs
+            let pairs = widths[a] + kern[Self.kernIndex(a, 0x3A)] + widths[0x3A] + kern[Self.kernIndex(0x3A, b)]
+            return Float(advances[first] + advances[first + 1]) - pairs
         }
         var shifts = (before: [Float](repeating: 0, count: Self.asciiCount), after: [Float](repeating: 0, count: Self.asciiCount))
         for (index, unit) in raising.enumerated() {
@@ -326,11 +327,12 @@ final class FontWidthTable: @unchecked Sendable {
         self.raisedColonShifts = shifts
     }
 
-    /// The widths Core Text gives `units` in one line.
-    private static func advances(of units: [UInt16], font: CTFont) -> [Double] {
+    /// The widths and glyphs Core Text gives `units` in one line.
+    private static func shape(_ units: [UInt16], font: CTFont) -> (advances: [Double], glyphs: [CGGlyph]) {
         let line = CTLineCreateWithAttributedString(
             NSAttributedString(string: String(decoding: units, as: UTF16.self), attributes: [Self.fontKey: font]))
         var result = [Double](repeating: 0, count: units.count)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
         for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }
@@ -338,9 +340,14 @@ final class FontWidthTable: @unchecked Sendable {
             var indices = [CFIndex](repeating: 0, count: count)
             CTRunGetAdvances(run, CFRange(), &advances)
             CTRunGetStringIndices(run, CFRange(), &indices)
-            for i in 0..<count { result[indices[i]] += Double(advances[i].width) }
+            var runGlyphs = [CGGlyph](repeating: 0, count: count)
+            CTRunGetGlyphs(run, CFRange(), &runGlyphs)
+            for i in 0..<count {
+                result[indices[i]] += Double(advances[i].width)
+                glyphs[indices[i]] = runGlyphs[i]
+            }
         }
-        return result
+        return (result, glyphs)
     }
 
     /// The system font raises a colon that stands between two of these characters, as in "12:30".
@@ -364,24 +371,6 @@ final class FontWidthTable: @unchecked Sendable {
         return (
             max(0, ink.maxY - CGFloat(metrics.ascent)) + 1, max(0, -ink.minY - CGFloat(metrics.descent)) + 1
         )
-    }
-
-    private static func pairSeparator(for font: CTFont, widths: [Float]) -> UInt16 {
-        var chars: [UInt16] = [0xFFFC, 0x0D]
-        var glyphs: [CGGlyph] = [0, 0]
-        _ = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, 2)
-        if glyphs[0] != 0 { return 0xFFFC }
-        guard glyphs[1] != 0 else { return 0xFFFC }
-        // Verify CR (0x0D) contributes zero width and zero kerning in Core Text for this font.
-        let probe = "\rA\rV\rT\ro\rW\ra\r.\r,\r\"\r"
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: probe, attributes: [Self.fontKey: font]))
-        var expected = 0.0
-        for u in probe.utf16 where u != 0x0D {
-            expected += Double(widths[Int(u)])
-        }
-        let actual = CTLineGetTypographicBounds(line, nil, nil, nil)
-        return abs(actual - expected) < 1e-4 ? 0x0D : 0xFFFC
     }
 
     // Detects both N-to-1 typographic ligatures (fi, fl) and N-to-N monospace calt ligatures
