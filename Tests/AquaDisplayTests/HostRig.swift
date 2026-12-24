@@ -244,6 +244,9 @@ final class HostRig {
         return pending.joined(separator: ", ")
     }
 
+    /// Where the drawings of items are, in the document.
+    var bandFrames: [CGRect] { bands.map { $0.convert($0.bounds, to: view.mounter.container) } }
+
     private var bands: [DisplayBandLayer] {
         Self.descendants(of: view.mounter.container).compactMap { $0 as? DisplayBandLayer }
     }

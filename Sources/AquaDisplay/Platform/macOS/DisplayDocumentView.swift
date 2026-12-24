@@ -469,6 +469,7 @@
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
+            mounter.keepsPlaceForVoiceOver = overlayHost.isVoiceOverOn()
             mounter.place(
                 controller, visible: clip.documentVisibleRect, documentWidth: bounds.width,
                 appearance: controller.appearance,
@@ -587,12 +588,14 @@
         public override func accessibilityLabel() -> String? { displayAccessibilityLabel }
 
         /// The items near the visible rect and their overlays in reading order, as the UIKit host lists them. VoiceOver
-        /// scrolls each element into view as it reaches it, which moves this window along.
+        /// scrolls each element into view as it reaches it, which moves this window along. VoiceOver stays on an item that
+        /// scrolls away, as in a table view, and goes on from there, so for it those lately near the view are listed too.
         public override func accessibilityChildren() -> [Any]? {
             guard let clip = enclosingScrollView?.contentView else { return super.accessibilityChildren() }
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
-                around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height))
+                around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height),
+                and: mounter.keepsPlaceForVoiceOver ? Array(mounter.mountedIDs) : [])
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
             var ordered: [(origin: CGPoint, element: Any)] = items.map { item in

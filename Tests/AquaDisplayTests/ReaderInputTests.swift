@@ -59,6 +59,24 @@ private struct ChatRow: AccessibleDisplayItem, Equatable {
     }
 }
 
+/// A button that says its slot.
+private final class Buttons: DisplayOverlayProvider {
+    func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView {
+        #if os(macOS)
+            NSButton()
+        #else
+            UIButton()
+        #endif
+    }
+    func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
+        #if os(macOS)
+            (view as? NSButton)?.title = slot.id
+        #else
+            view.accessibilityLabel = slot.id
+        #endif
+    }
+}
+
 /// A row that is taller in a narrower view, and with each version of the theme.
 private struct GrowingRow: DisplayItem, Equatable {
     let id: String
@@ -487,6 +505,68 @@ struct ReaderInputTests {
             }
         }
 
+        /// VoiceOver keeps its place only while the element it is on exists. As in a table view it must, however the list
+        /// scrolls and grows, and so must those beside it, so that it goes on from there. Their drawings must not.
+        @Test(arguments: 0..<16)
+        func voiceOverKeepsItsPlace(seed: Int) async throws {
+            var rng = TestRNG(seed: UInt64(seed))
+            func row(_ index: Int) -> ChatRow {
+                ChatRow(id: "row \(index)", height: rng.pick([20, 45, 130, 300]), buttons: rng.pick([0, 0, 1, 2]))
+            }
+            var rows = (0..<30).map(row)
+            let rig = await Self.makeRig(rows)
+            defer { rig.detach() }
+            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.overlayProvider = Buttons()
+            rig.scroll(to: CGFloat(rng.int(in: 0..<3_000)))
+            _ = await rig.settle()
+            let shown = Self.elementsForVoiceOver(rig).filter {
+                let frame = (($0 as? any NSAccessibilityProtocol)?.accessibilityFrame() ?? .null)
+                return rig.window.contentRect(forFrameRect: rig.window.frame).intersects(frame)
+            }
+            let resting = rng.pick(shown)
+            let label = Self.label(of: resting)
+            for _ in 0..<12 {
+                switch rng.int(in: 0..<6) {
+                case 0:
+                    rows.append(row(rows.count))
+                    rig.controller.setItems(rows)
+                case 3:
+                    // Not its own, whose buttons may no longer be there.
+                    let index = rng.int(in: 0..<rows.count)
+                    guard !label.hasPrefix(rows[index].id) else { break }
+                    rows[index] = row(index)
+                    rig.controller.setItems(rows)
+                case 4: rig.resize(to: CGSize(width: CGFloat(rng.int(in: 200..<400)), height: 300))
+                case 1: rig.controller.jumpToEnd(animated: false)
+                case 2: rig.view.releaseOffscreenMemory()
+                default: rig.scroll(to: CGFloat(rng.int(in: 0..<8_000)))
+                }
+                #expect(await rig.settle() == nil)
+                let elements = Self.elementsForVoiceOver(rig)
+                let labels = elements.map(Self.label)
+                let place = try #require(elements.firstIndex { $0 === resting }, "it left \(label)")
+                #expect(labels[place] == label)
+                // Rows further away have their buttons once they are reached. None has those of an earlier version.
+                let row = try #require(rows.firstIndex { ([$0.id] + $0.buttonIDs).contains(label) })
+                let own = [rows[row].id] + rows[row].buttonIDs
+                let top = try #require(labels.firstIndex(of: own[0]))
+                #expect(labels[top...].prefix(own.count) == own[...])
+                let ids = Set(rows.map(\.id))
+                #expect(labels[..<top].last(where: ids.contains) == (row > 0 ? rows[row - 1].id : nil))
+                #expect(labels[(top + own.count)...].first == (row + 1 < rows.count ? rows[row + 1].id : nil))
+                #expect(Set(labels).isSubset(of: rows.flatMap { [$0.id] + $0.buttonIDs }))
+                let kept = rig.visibleRect.insetBy(dx: 0, dy: -4 * rig.visibleRect.height)
+                #expect(rig.bandFrames.allSatisfy(kept.intersects))
+            }
+            rig.view.overlayHost.isVoiceOverOn = { false }
+            rig.scroll(to: 0)
+            _ = await rig.settle()
+            rig.scroll(to: 8_000)
+            _ = await rig.settle()
+            #expect(!Self.elementsForVoiceOver(rig).contains { Self.label(of: $0) == "row 0" })
+        }
+
         private static func elements(_ rig: HostRig) -> [DisplayAccessibilityElement] {
             (rig.view.accessibilityChildren() ?? []).compactMap { $0 as? DisplayAccessibilityElement }
         }
@@ -797,28 +877,15 @@ struct ReaderInputTests {
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
     @Test(arguments: 0..<12)
     func voiceOverReadsEveryRowAndButton(seed: Int) async {
-        final class Buttons: DisplayOverlayProvider {
-            func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView {
-                #if os(macOS)
-                    NSButton()
-                #else
-                    UIButton()
-                #endif
-            }
-            func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
-                #if os(macOS)
-                    (view as? NSButton)?.title = slot.id
-                #else
-                    view.accessibilityLabel = slot.id
-                #endif
-            }
-        }
         var rng = TestRNG(seed: UInt64(seed))
         let rows = (0..<60).map {
             ChatRow(id: "row \($0)", height: rng.pick([20, 45, 130, 700]), buttons: rng.pick([0, 0, 1, 2]))
         }
         let rig = await Self.makeRig(rows)
         defer { rig.detach() }
+        #if os(macOS)
+            rig.view.overlayHost.isVoiceOverOn = { seed.isMultiple(of: 2) }
+        #endif
         rig.view.overlayProvider = Buttons()
         _ = await rig.settle()
 
