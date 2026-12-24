@@ -26,7 +26,7 @@ import AquaDisplay
         let (before, opened) = (footprint(), CACurrentMediaTime())
         await withCheckedContinuation { shown in
             controller.onDidShow = { shown.resume() }
-            controller.setItems(markdown.blocks.indices.map { MarkdownBlock(markdown: markdown, index: $0) })
+            controller.setItems(MarkdownSection.all(of: markdown))
             list.showUnseen()
             list.scrollView.layoutSubtreeIfNeeded()
         }

@@ -196,7 +196,7 @@ actor LayoutQueue {
             return .expanded(
                 Expansion(
                     source: source, sourceVersion: version, items: items,
-                    prepared: items.map { $0.prepare(for: constraint, context: context, previous: nil) },
+                    prepared: concurrentMap(items) { $0.prepare(for: constraint, context: context, previous: nil) },
                     constraint: constraint, themeVersion: context.themeVersion))
         }
     }

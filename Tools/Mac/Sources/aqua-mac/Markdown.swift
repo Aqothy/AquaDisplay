@@ -96,9 +96,52 @@ final class Markdown: Sendable {
     }
 }
 
+/// Many blocks as one item, which becomes those blocks when it comes near the view.
+struct MarkdownSection: ExpandableDisplayItem, SelectableDisplayItem {
+    let markdown: Markdown
+    let blocks: Range<Int>
+
+    var id: String { "section \(blocks.lowerBound)" }
+
+    static func all(of markdown: Markdown) -> [MarkdownSection] {
+        stride(from: 0, to: markdown.blocks.count, by: 32).map {
+            MarkdownSection(markdown: markdown, blocks: $0..<min($0 + 32, markdown.blocks.count))
+        }
+    }
+
+    func isContentEqual(to other: any DisplayItem) -> Bool {
+        guard let other = other as? MarkdownSection else { return false }
+        return other.markdown === markdown && other.blocks == blocks
+    }
+
+    func expand(context: DisplayContext) -> [any DisplayItem] {
+        blocks.map { MarkdownBlock(markdown: markdown, index: $0, groupID: id) }
+    }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        let height = blocks.reduce(0) {
+            $0 + MarkdownBlock(markdown: markdown, index: $1, groupID: "").estimatedSize(for: constraint, context: context).height
+        }
+        return CGSize(width: constraint.width, height: height)
+    }
+
+    /// Never shown, as its blocks take its place first.
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        TextItem(id: id, text: "").prepare(for: constraint, context: context, previous: nil)
+    }
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { selectableText(context: context)?.utf16.count }
+    func selectableText(context: DisplayContext) -> String? {
+        blocks.map { markdown.text($0).text }.joined(separator: "\n")
+    }
+}
+
 struct MarkdownBlock: SelectableDisplayItem, AccessibleDisplayItem {
     let markdown: Markdown
     let index: Int
+    let groupID: String
 
     var id: String { String(index) }
 
