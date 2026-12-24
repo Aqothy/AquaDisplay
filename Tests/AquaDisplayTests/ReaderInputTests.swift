@@ -342,6 +342,29 @@ struct ReaderInputTests {
             #expect(rig.controller.hasNonEmptySelection && rig.controller.selection == word)
         }
 
+        /// A double-click selects what it does in a text view: a word, a run of spaces, or a symbol.
+        @Test(arguments: 0..<40)
+        func doubleClicksSelectWhatATextViewDoes(seed: UInt64) async throws {
+            var rng = TestRNG(seed: seed)
+            let parts = [
+                "word", "  ", " ", "日本語を勉強する", "don't", "foo.bar", "a_b", "3.14", "👩🏽‍💻", "e\u{301}te", "…", "(", "--", "\t",
+                "مرحبا", "https://a.b/c?d=e", "ไทยภาษา", "\n", "x",
+            ]
+            let text = (0..<12).map { _ in rng.pick(parts) }.joined()
+            let rig = await Self.makeRig([TextItem(id: "a", text: text)])
+            defer { rig.detach() }
+            let native = NSTextView()
+            native.string = text
+            for offset in 0..<text.utf16.count where (text as NSString).character(at: offset) != 0x0A {
+                let expected = native.selectionRange(
+                    forProposedRange: NSRange(location: offset, length: 0), granularity: .selectByWord)
+                let word = try #require(rig.controller.wordRange(around: TextPosition(itemID: "a", offset: offset)))
+                #expect(
+                    NSRange(location: word.anchor.offset, length: word.focus.offset - word.anchor.offset) == expected,
+                    "\(offset) in \(text.debugDescription): \(word.anchor.offset)..<\(word.focus.offset), not \(expected)")
+            }
+        }
+
         /// The word a drag began on stays selected wherever the pointer goes.
         @Test(arguments: [("alpha beta gamma", "beta"), ("foo-bar", "bar"), ("日本語を勉強する", "勉強")])
         func wordDragsKeepTheirWord(text: String, word: String) async throws {

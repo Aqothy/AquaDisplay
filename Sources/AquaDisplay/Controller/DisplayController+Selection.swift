@@ -2,6 +2,10 @@ import AquaText
 public import CoreGraphics
 public import Foundation
 
+#if os(macOS)
+    import AppKit
+#endif
+
 extension DisplayController {
     /// Updates ``selection``, pauses offscreen backfill while a selection is active, and notifies
     /// the host to redraw selection highlights. An offset past either end of an item's text is
@@ -874,17 +878,24 @@ extension DisplayController {
     /// or `nil` if the item is not selectable.
     public func wordRange(around position: TextPosition) -> DisplaySelection? {
         rangeAround(position) { string, offset in
-            var found: NSRange?
             let para = string.paragraphRange(for: NSRange(location: offset, length: 0))
-            string.enumerateSubstrings(in: para, options: [.byWords, .substringNotRequired]) {
-                _, r, _, stop in
-                if NSLocationInRange(offset, r) {
-                    found = r
-                    stop.pointee = true
+            #if os(macOS)
+                let word = NSAttributedString(string: string.substring(with: para))
+                    .doubleClick(at: offset - para.location)
+                return TextLayoutEngine.clusterRange(
+                    in: string, for: NSRange(location: para.location + word.location, length: word.length))
+            #else
+                var found: NSRange?
+                string.enumerateSubstrings(in: para, options: [.byWords, .substringNotRequired]) {
+                    _, r, _, stop in
+                    if NSLocationInRange(offset, r) {
+                        found = r
+                        stop.pointee = true
+                    }
                 }
-            }
-            return found.map { TextLayoutEngine.clusterRange(in: string, for: $0) }
-                ?? TextLayoutEngine.clusterRange(in: string, at: offset)
+                return found.map { TextLayoutEngine.clusterRange(in: string, for: $0) }
+                    ?? TextLayoutEngine.clusterRange(in: string, at: offset)
+            #endif
         }
     }
 
