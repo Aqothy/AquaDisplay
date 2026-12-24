@@ -37,6 +37,11 @@
     private struct AccessibleOverlayItem: AccessibleDisplayItem, Equatable {
         let id: String
         let height: CGFloat
+        let buttonTops: [CGFloat]
+
+        init(id: String, height: CGFloat, buttonTops: [CGFloat]? = nil) {
+            (self.id, self.height, self.buttonTops) = (id, height, buttonTops ?? [height - 30])
+        }
 
         func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
             CGSize(width: constraint.width, height: height)
@@ -48,11 +53,11 @@
         ) -> any DisplayPreparedItem {
             OverlayTestItem.Prepared(
                 size: CGSize(width: constraint.width, height: height),
-                slots: [
+                slots: buttonTops.enumerated().map { index, top in
                     DisplayOverlaySlot(
-                        id: id, reuseIdentifier: "badge", frame: CGRect(x: 8, y: 6, width: 48, height: 24),
-                        payload: "Copy \(id)")
-                ])
+                        id: "\(id) \(index)", reuseIdentifier: "badge",
+                        frame: CGRect(x: 8 + CGFloat(index) * 56, y: top, width: 48, height: 24), payload: "Copy \(id)")
+                })
         }
 
         func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
@@ -568,7 +573,8 @@
             let elements = children.compactMap { $0 as? DisplayAccessibilityElement }
             #expect(elements.first?.accessibilityValue() as? String == "Message o0")
             #expect(!(children[1] is DisplayAccessibilityElement))
-            #expect(documentFrame(children[0]).contains(documentFrame(children[1])))
+            // AppKit gives a button a point more on each side.
+            #expect(documentFrame(children[0]).maxY <= documentFrame(children[1]).minY + 1)
             let tops = children.map(documentFrame).map(\.minY)
             #expect(tops == tops.sorted())
             #expect(elements.allSatisfy { $0.accessibilityParent() as? NSScrollView === scrollView })
@@ -616,6 +622,44 @@
                     "Message o0", "Copy o0", "Message o1", "Copy o1", "Message o2", "NSScroller",
                 ])
             withExtendedLifetime(window) {}
+        }
+
+        /// VoiceOver goes by where elements are, and reads what is inside one before it. So a row must not contain its
+        /// buttons, wherever they are, but still be as large as they allow.
+        @Test(arguments: 0..<20) func rowsDoNotContainTheirButtonsForVoiceOver(seed: UInt64) async throws {
+            var rng = TestRNG(seed: seed)
+            var items: [AccessibleOverlayItem] = []
+            for index in 0..<6 {
+                let height: CGFloat = rng.pick([50, 90, 700])
+                let tops: [CGFloat] = [0, 6, height / 2, height - 30, height - 24]
+                let buttonTops = (0..<rng.int(in: 0..<4)).map { _ in rng.pick(tops) }
+                items.append(AccessibleOverlayItem(id: "o\(index)", height: height, buttonTops: buttonTops))
+            }
+            let controller = DisplayController(configuration: DisplayConfiguration(layout: ListLayout(maxWidth: 400)))
+            controller.setItems(items)
+            let (window, _, document) = makeHostedView(controller: controller, size: NSSize(width: 500, height: 3_000))
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
+            document.overlayProvider = RecordingOverlayProvider()
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            let children = try #require(document.accessibilityChildren())
+            let rows = children.compactMap { $0 as? DisplayAccessibilityElement }
+            #expect(children.count == items.count + items.reduce(0) { $0 + $1.buttonTops.count })
+            for (index, item) in items.enumerated() {
+                let row = try #require(rows.first { $0.accessibilityValue() as? String == "Message \(item.id)" })
+                let frame = document.convert(window.convertFromScreen(row.accessibilityFrame()), from: nil)
+                    .offsetBy(dx: 0, dy: -controller.layout.frame(forItemAt: index).minY)
+                var (longest, free) = (0, 0)
+                for y in 0..<Int(item.height) {
+                    let hasButton = item.buttonTops.contains { Int($0) <= y && y < Int($0) + 24 }
+                    let isInRow = Int(frame.minY) <= y && y < Int(frame.maxY)
+                    #expect(!(hasButton && isInRow) || frame.height == item.height, "\(item) \(frame)")
+                    free = hasButton ? 0 : free + 1
+                    longest = max(longest, free)
+                }
+                // Buttons all the way down leave nothing to choose from.
+                #expect(Int(frame.height) == (longest == 0 ? Int(item.height) : longest), "\(item) \(frame)")
+            }
         }
 
         /// VoiceOver scrolls to an element that can't scroll itself, such as a host's button

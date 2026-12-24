@@ -602,9 +602,8 @@
 
         public override func accessibilityLabel() -> String? { displayAccessibilityLabel }
 
-        /// The items near the visible rect, each followed by its overlays and scrollable regions
-        /// in reading order, as the UIKit host lists them. VoiceOver scrolls each element into view
-        /// as it reaches it, which moves this window along.
+        /// The items near the visible rect and their overlays in reading order, as the UIKit host lists them. VoiceOver
+        /// scrolls each element into view as it reaches it, which moves this window along.
         public override func accessibilityChildren() -> [Any]? {
             guard let clip = enclosingScrollView?.contentView else { return super.accessibilityChildren() }
             let visible = clip.documentVisibleRect
@@ -639,13 +638,13 @@
                     element.onPress = nil
                 }
                 kept[item.id] = element
-                return (item.frame.origin, element)
+                return (frameBesideOverlays(ofItemAt: item.index).origin, element)
             }
             accessibilityElementsByID = kept
-            // Overlays and regions of the listed items only: views mounted for items further away
-            // would put controls from elsewhere in the document into the reading order.
+            // Overlays of the listed items only: views mounted for items further away would put controls from elsewhere
+            // in the document into the reading order. The text in a scrollable region is read with its item.
             let span = items.reduce(CGRect.null) { $0.union($1.frame) }
-            for child in super.accessibilityChildren() ?? [] {
+            for child in super.accessibilityChildren() ?? [] where !(child is DisplayScrollableRegionView) {
                 guard let element = child as? any NSAccessibilityProtocol, let window else { continue }
                 let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
                 if span.intersects(frame) { ordered.append((frame.origin, child)) }
@@ -655,7 +654,26 @@
 
         private func screenFrame(ofItem id: String) -> NSRect? {
             guard let window, let index = controller.itemIndex.index(for: id) else { return nil }
-            return window.convertToScreen(convert(controller.layout.frame(forItemAt: index), to: nil))
+            return window.convertToScreen(convert(frameBesideOverlays(ofItemAt: index), to: nil))
+        }
+
+        /// The tallest part of an item above, below, or between its overlays. VoiceOver goes by where elements are, and
+        /// reads what is inside one before it: buttons came before their row, and from a row taller than the view it
+        /// went back to them.
+        private func frameBesideOverlays(ofItemAt index: Int) -> CGRect {
+            let frame = controller.layout.frame(forItemAt: index)
+            let content = controller.preparedEntry(forItemAt: index)?.content as? any OverlayPreparedItem
+            let overlays = (content?.overlaySlots() ?? []).map(\.frame).sorted { $0.minY < $1.minY }
+            var part = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 0)
+            var top: CGFloat = 0
+            for (start, end) in overlays.map({ ($0.minY, $0.maxY) }) + [(frame.height, frame.height)] {
+                if start - top > part.height {
+                    part.origin.y = frame.minY + top
+                    part.size.height = start - top
+                }
+                top = max(top, end)
+            }
+            return part.height > 0 ? part : frame
         }
 
         private func scrollItemToVisible(_ id: String) {
