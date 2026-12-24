@@ -85,6 +85,42 @@ import XCTest
         XCTAssertLessThan(late, 6)
     }
 
+    /// Reads through photos that were never decoded before, then flings past more of them.
+    func testPhotosAreThereBeforeTheyAreSeen() {
+        show("photos")
+        wait(for: "photos-shown=true")
+        let opening = Int(state("blank")) ?? .max
+        for _ in 0..<8 { app.swipeUp(velocity: .default) }
+        wait(for: "moving=false")
+        let reading = (Int(state("blank")) ?? .max) - opening
+        for _ in 0..<8 { app.swipeUp(velocity: .fast) }
+        for _ in 0..<4 { app.swipeDown(velocity: .fast) }
+        wait(for: "moving=false")
+        let flinging = (Int(state("blank")) ?? .max) - opening - reading
+        let late = Int(state("late")) ?? .max
+        print("frames with a blank photo: \(opening) opening, \(reading) reading, \(flinging) flinging; late: \(late)")
+        XCTAssertEqual(reading, 0)
+        XCTAssertLessThan(late, 6)
+    }
+
+    /// Text and new photos at speeds and with turns that no finger makes, then the fastest that fingers can.
+    func testStormKeepsUp() {
+        show("storm")
+        // Reading the screen meanwhile would cost the app frames.
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 16))
+        wait(for: "settled", timeout: 30)
+        let report = state("storm").replacingOccurrences(of: "|", with: "\nstorm ")
+        print("storm \(report)")
+        XCTAssertEqual(report.components(separatedBy: "missing rows 0, overlaps 0").count, 6)
+        for index in 0..<16 {
+            // Every few swipes one turns the list around while it is still moving.
+            if index % 4 == 3 { app.swipeDown(velocity: 10_000) } else { app.swipeUp(velocity: 10_000) }
+        }
+        wait(for: "moving=false")
+        print("storm of fingers, late frames: \(state("late"))")
+        XCTAssertLessThan(Int(state("late")) ?? .max, 6)
+    }
+
     /// Turns VoiceOver on through Siri. It must read the rows in order, also those below the screen.
     func testVoiceOverReadsRowsInOrder() {
         show("voiceover")

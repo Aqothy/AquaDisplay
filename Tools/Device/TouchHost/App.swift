@@ -1,11 +1,12 @@
 import AquaDisplay
 import AquaText
+import ImageIO
 import UIKit
 
 /// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
 /// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover"]
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "photos", "storm"]
     private let mode: String
     private lazy var controller = DisplayController(
         configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
@@ -16,6 +17,8 @@ final class ListController: UIViewController {
     private var overlaps = 0
     private var focused: [String] = []
     private var lateFrames = 0
+    private var blankFrames = 0
+    private var storm: Storm?
     private var lastFrame: CFTimeInterval = 0
     private var link: CADisplayLink?
 
@@ -38,16 +41,28 @@ final class ListController: UIViewController {
         view.addSubview(state)
         // VoiceOver takes seconds per row, so few fill the screen.
         let words = mode == "voiceover" ? 60 : 3
-        controller.setItems(
-            (0..<(mode == "scroll" ? 2_000 : 80)).map {
-                row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
-            })
+        if mode == "photos" {
+            scrollView.imageProvider = URLDisplayImageProvider()
+            controller.setItems(photos(300))
+        } else if mode == "storm" {
+            scrollView.imageProvider = URLDisplayImageProvider()
+            controller.setItems(
+                photos(1000).enumerated().flatMap { index, photo -> [any DisplayItem] in
+                    [photo, Storm.row(index)]
+                })
+            storm = Storm(scrollView, controller)
+        } else {
+            controller.setItems(
+                (0..<(mode == "scroll" ? 2_000 : 80)).map {
+                    Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
+                })
+        }
         controller.onDidShow = { [weak self] in
             guard let self, ["rest", "drag"].contains(mode) else { return }
             controller.jumpToEnd(animated: false)
         }
         for (index, name) in Self.modes.enumerated() {
-            let button = UIButton(frame: CGRect(x: 40 + index * 50, y: 50, width: 44, height: 20))
+            let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))
             button.accessibilityIdentifier = name
             button.isAccessibilityElement = mode != "voiceover"
             button.addAction(
@@ -63,7 +78,33 @@ final class ListController: UIViewController {
             self, selector: #selector(focusMoved), name: UIAccessibility.elementFocusedNotification, object: nil)
     }
 
-    private func row(_ index: Int, _ text: String) -> TextItem {
+    /// Files as large as the camera's, so that none can be shown without decoding it first.
+    private func photos(_ count: Int) -> [ImageItem] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 4032, height: 3024), format: format).image { context in
+            for _ in 0..<4000 {
+                UIColor(hue: .random(in: 0...1), saturation: 0.6, brightness: 0.9, alpha: 0.5).setFill()
+                let size = CGFloat.random(in: 10...400)
+                context.cgContext.fillEllipse(
+                    in: CGRect(x: .random(in: -200...4032), y: .random(in: -200...3024), width: size, height: size))
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "photos")
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = folder.appending(path: "0.jpg")
+        try? photo.jpegData(compressionQuality: 0.85)?.write(to: first)
+        return (0..<count).map { index in
+            let file = folder.appending(path: "\(index).jpg")
+            if index > 0 { try? FileManager.default.copyItem(at: first, to: file) }
+            return ImageItem(
+                id: "p\(index)", key: DisplayImageKey(file), aspectRatio: 4 / 3,
+                insets: DisplayEdgeInsets(horizontal: 0, vertical: 4), placeholderColor: .secondary)
+        }
+    }
+
+    static func row(_ index: Int, _ text: String) -> TextItem {
         TextItem(id: "r\(index)", text: "Row \(index) \(text)", insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
 
@@ -77,6 +118,13 @@ final class ListController: UIViewController {
         if lastFrame > 0, scrollView.isDecelerating || scrollView.isDragging,
             link.timestamp - lastFrame > 1.5 * link.duration { lateFrames += 1 }
         lastFrame = link.timestamp
+        let shown = ["photos", "storm"].contains(mode) ? Shown(in: scrollView) : nil
+        if shown?.blankPhoto == true { blankFrames += 1 }
+        if let storm, let shown, storm.isRunning {
+            let hadBegun = storm.began > 0
+            storm.frame(link, shown, overlaps: overlapsOnScreen())
+            if hadBegun { return }
+        }
         let count = controller.items.count
         let shrinksNow = mode == "rest" && scrollView.isTracking || mode == "drag" && scrollView.isDragging
         if shrinksNow, !hasShrunk {
@@ -85,21 +133,23 @@ final class ListController: UIViewController {
         }
         if mode == "stream", streamed < 300 {
             streamed += 3
-            controller.replaceItems(79..<count, with: [row(79, String(repeating: "streamed words ", count: streamed))])
+            controller.replaceItems(79..<count, with: [Self.row(79, String(repeating: "streamed words ", count: streamed))])
         }
         if overlapsOnScreen() { overlaps += 1 }
         let inset = scrollView.adjustedContentInset
         let end = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
         let text = [
             "ready=\(controller.isAwaitingInitialAlignment ? "" : mode)", "shrunk=\(hasShrunk)", "streamed=\(streamed)",
-            "overlaps=\(overlaps)", "following=\(controller.isFollowing)", "late=\(lateFrames)",
+            "overlaps=\(overlaps)", "following=\(controller.isFollowing)", "late=\(lateFrames)", "blank=\(blankFrames)",
+            "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
             "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())",
             "focused=\(focused.joined(separator: ","))",
         ].joined(separator: ";")
         // Setting it during a scroll would itself cost frames.
-        if mode != "scroll" || !scrollView.isDecelerating, state.text != text { state.text = text }
+        let isMeasured = ["scroll", "photos", "storm"].contains(mode) && scrollView.isDecelerating
+        if !isMeasured, state.text != text { state.text = text }
     }
 
     /// Whether two items are drawn over each other in what Core Animation shows now.
@@ -112,6 +162,118 @@ final class ListController: UIViewController {
         let frames = items(in: scrollView.layer).filter { !$0.isHidden }.map { ($0.presentation() ?? $0).frame }
             .filter { $0.height > 0 }.sorted { $0.minY < $1.minY }
         return zip(frames, frames.dropFirst()).contains { $0.maxY - $1.minY > 0.5 }
+    }
+}
+
+/// What Core Animation shows now. The list itself may already have moved for the next frame.
+@MainActor struct Shown {
+    /// Whether a photo in view isn't there yet.
+    let blankPhoto: Bool
+    /// Whether part of the view has no row, or a row without its text.
+    let missesRows: Bool
+
+    init(in scrollView: UIScrollView) {
+        let screen = scrollView.layer.presentation() ?? scrollView.layer
+        func inView(_ kind: String, _ layer: CALayer) -> [(layer: CALayer, frame: CGRect)] {
+            (layer.sublayers ?? []).filter { !$0.isHidden }.flatMap { layer -> [(layer: CALayer, frame: CGRect)] in
+                guard NSStringFromClass(type(of: layer)).contains(kind) else { return inView(kind, layer) }
+                let frame = layer.convert(layer.bounds, to: screen)
+                return frame.height > 0 && frame.intersects(screen.bounds) ? [(layer, frame)] : []
+            }
+        }
+        let rows = inView("DisplayItemLayer", screen)
+        let photos = inView("DisplayImageLayer", screen)
+        blankPhoto = photos.contains { $0.layer.contents == nil }
+        let covered = rows.reduce(0) { $0 + $1.frame.intersection(screen.bounds).height }
+        missesRows =
+            covered < min(screen.bounds.height, scrollView.contentSize.height) - 1
+            || rows.contains { ($0.layer.sublayers ?? []).isEmpty }
+            || inView("DisplayBandLayer", screen).contains { $0.layer.contents == nil }
+    }
+}
+
+/// Scrolls as no finger can while rows change: ever faster and turning around twice a second, then to random places.
+/// Then it waits until everything in view is there.
+@MainActor final class Storm {
+    private static let speeds: [CGFloat] = [3_000, 8_000, 20_000, 60_000]
+    private static let phaseDuration = 3.0
+    private let scrollView: UIScrollView
+    private let controller: DisplayController
+    private(set) var began: CFTimeInterval = 0
+    private var last: CFTimeInterval = 0
+    private var phase = 0
+    private var (frames, late, blankPhotos, missingRows, overlapping) = (0, 0, 0, 0, 0)
+    private var worst = 0.0
+    private(set) var report = ""
+    private(set) var isRunning = true
+
+    init(_ scrollView: UIScrollView, _ controller: DisplayController) {
+        self.scrollView = scrollView
+        self.controller = controller
+    }
+
+    static func row(_ index: Int) -> TextItem {
+        ListController.row(
+            index, String(repeating: "scrolled past café 日本語 مرحبا 👩🏽‍💻 ", count: .random(in: 1...40)))
+    }
+
+    func frame(_ link: CADisplayLink, _ shown: Shown, overlaps: Bool) {
+        // The first rows come in before it starts.
+        if began == 0 {
+            guard !shown.blankPhoto, !shown.missesRows else { return }
+            (began, last) = (link.timestamp, link.timestamp)
+            return
+        }
+        let gap = link.timestamp - last
+        last = link.timestamp
+        let end = scrollView.contentSize.height - scrollView.bounds.height
+        let isSettling = phase > Self.speeds.count
+        if isSettling, shown.blankPhoto || shown.missesRows { return }
+        if isSettling {
+            report += "settled in \(Int((link.timestamp - began) * 1000)) ms, \(footprint()) MB"
+            isRunning = false
+            return
+        }
+        frames += 1
+        if gap > 1.5 * link.duration { late += 1 }
+        worst = max(worst, gap)
+        if shown.blankPhoto { blankPhotos += 1 }
+        if shown.missesRows { missingRows += 1 }
+        if overlaps { overlapping += 1 }
+        if frames.isMultiple(of: 3) {
+            // One in or around the view, whose height changes too.
+            let rows = controller.items.count / 2
+            let row = Int(scrollView.contentOffset.y / scrollView.contentSize.height * CGFloat(rows))
+            let changed = min(max(0, row + .random(in: -6...6)), rows - 1)
+            controller.updateItems([(2 * changed + 1, Self.row(changed))])
+        }
+        if phase < Self.speeds.count {
+            // Three turns down for each up, so that it also gets somewhere.
+            let isUp = Int((link.timestamp - began) * 2) % 4 == 3
+            let step = Self.speeds[phase] * gap * (isUp ? -1 : 1)
+            scrollView.contentOffset.y = min(max(0, scrollView.contentOffset.y + step), end)
+        } else if frames.isMultiple(of: 6) {
+            scrollView.contentOffset.y = .random(in: 0...end)
+        }
+        guard link.timestamp - began > Self.phaseDuration else { return }
+        let name = phase < Self.speeds.count ? "\(Int(Self.speeds[phase])) pt/s" : "jumps"
+        report +=
+            "\(name): \(late) late of \(frames), worst \(Int(worst * 1000)) ms, "
+            + "blank photo \(blankPhotos), missing rows \(missingRows), overlaps \(overlapping)|"
+        (frames, late, blankPhotos, missingRows, overlapping, worst) = (0, 0, 0, 0, 0, 0)
+        phase += 1
+        began = link.timestamp
+    }
+
+    private func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                _ = task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return Int(info.phys_footprint >> 20)
     }
 }
 
