@@ -693,6 +693,29 @@ struct ReaderInputTests {
         }
     }
 
+    /// A view that comes back narrower or wider shows the line the reader was on, as one resized in place does.
+    @Test(arguments: 0..<20)
+    func comingBackAtAnotherWidthKeepsTheLine(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
+        let rig = await Self.makeRig((0..<6).map { TextItem(id: "i\($0)", text: words) })
+        defer { rig.detach() }
+        rig.scroll(to: rig.controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
+        #expect(await rig.settle() == nil)
+        let line = CGPoint(x: 10, y: rig.controller.viewportTop + 1)
+        let before = try #require(rig.controller.textPosition(atDocumentPoint: line))
+        let width = rng.pick([CGFloat(130), 180, 300, 500])
+        rig.detach()
+        rig.resize(to: CGSize(width: width, height: 300))
+        rig.attach()
+        for _ in 0..<2 {
+            let top = rig.controller.viewportTop
+            let caret = try #require(rig.controller.caretRect(for: before))
+            #expect(caret.minY <= top + 1 && top < caret.maxY, "\(before) is at \(caret), the view at \(top)")
+            #expect(await rig.settle() == nil)
+        }
+    }
+
     /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
     @Test(arguments: 0..<12)

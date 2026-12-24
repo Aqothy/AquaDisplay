@@ -540,12 +540,17 @@ public final class DisplayController {
             lastViewport = viewport
             let wasAwaiting = isAwaitingInitialAlignment
             let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop, includeFallbacks: false))
-            if viewportWidth != viewport.size.width {
-                setViewportWidth(viewport.size.width)
-            }
+            let widthChanged = viewportWidth != viewport.size.width
+            let resizeAnchor =
+                widthChanged && !wasAwaiting
+                ? ResizeAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
+            if widthChanged { setViewportWidth(viewport.size.width) }
             if !isAwaitingInitialAlignment {
                 if !wasAwaiting {
-                    move(to: isFollowingEnd ? endTop(viewport) : place.flatMap { offset(for: $0) } ?? top)
+                    move(
+                        to: isFollowingEnd
+                            ? endTop(viewport)
+                            : resizeAnchor?.viewportTop(in: self) ?? place.flatMap { offset(for: $0) } ?? top)
                 }
             } else if !items.isEmpty {
                 move(to: initialTargetTop(viewport).top)
