@@ -365,22 +365,30 @@ struct ReaderInputTests {
             }
         }
 
-        /// A selection dragged past the side of a block that scrolls sideways scrolls it, and reaches its end.
+        /// A selection dragged past the side of a block that scrolls sideways, of code or a table, scrolls it, and
+        /// reaches its end.
         @Test
         func draggingPastTheSideOfAWideBlockScrollsIt() async throws {
             let code = "start " + String(repeating: "x", count: 200) + " end"
-            let rig = await Self.makeRig([WideCodeTestItem(id: "a", code: code), TextItem(id: "b", text: "below")])
-            defer { rig.detach() }
-            let anchor = DisplaySelection(caret: TextPosition(itemID: "a", offset: 0))
-            let line = try #require(rig.controller.caretRect(for: anchor.anchor)).midY
-            let region = try #require(rig.view.scrollableRegions["a"])
-            for (x, end) in [(CGFloat(260), code.utf16.count), (-40, 0)] {
-                let pointer = try Self.event(.leftMouseDragged, at: CGPoint(x: x, y: line), in: rig)
-                for _ in 0..<500 where rig.controller.selection?.focus.offset != end || x < 0 && region.scrollX > 0 {
-                    rig.view.dragTick(anchor, granularity: .character, pointer: pointer)
+            let cells = (0..<8).map { "cell \($0)" }
+            let blocks: [(item: any DisplayItem, end: Int)] = [
+                (WideCodeTestItem(id: "a", code: code), code.utf16.count),
+                (GridTestItem(id: "a", title: "table", rows: [cells, cells]), cells.joined().utf16.count),
+            ]
+            for block in blocks {
+                let rig = await Self.makeRig([block.item, TextItem(id: "b", text: "below")])
+                defer { rig.detach() }
+                let anchor = DisplaySelection(caret: TextPosition(itemID: "a", offset: 0))
+                let line = try #require(rig.controller.caretRect(for: anchor.anchor)).midY
+                let region = try #require(rig.view.scrollableRegions["a"])
+                for (x, end) in [(CGFloat(260), block.end), (-40, 0)] {
+                    let pointer = try Self.event(.leftMouseDragged, at: CGPoint(x: x, y: line), in: rig)
+                    for _ in 0..<500 where rig.controller.selection?.focus.offset != end || x < 0 && region.scrollX > 0 {
+                        rig.view.dragTick(anchor, granularity: .character, pointer: pointer)
+                    }
+                    #expect((rig.controller.selection?.focus.offset ?? 0) == end)
+                    #expect(x > 0 ? region.scrollX > 500 : region.scrollX == 0)
                 }
-                #expect((rig.controller.selection?.focus.offset ?? 0) == end)
-                #expect(x > 0 ? region.scrollX > 500 : region.scrollX == 0)
             }
         }
 
