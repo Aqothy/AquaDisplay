@@ -74,15 +74,55 @@ enum TextTestRender {
                 count: context.bytesPerRow * context.height))
     }
 
-    static func drawTopDown(
-        _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int,
-        colors: any TextColorResolving
+    /// As ``drawTopDown(_:origin:width:height:scale:colors:)``, but every line is drawn by Core Text.
+    static func drawByCoreText(
+        _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int, colors: any TextColorResolving
     ) throws -> CGContext {
-        let ctx = try #require(bitmapContext(width: width, height: height))
+        let ctx = try #require(topDownContext(width: width, height: height, scale: scale))
+        ctx.translateBy(x: origin.x, y: origin.y)
+        for (index, line) in layout.lines.enumerated() {
+            let ctLine = TextLayoutEngine.shapedCTLine(
+                for: layout.prepared, line: line, layoutWidth: layout.availableWidth, colors: colors, includeStyleIndex: true)
+            let decorations = layout.decorations(forLineAt: index)
+            func paint(behindText: Bool) {
+                for decoration in decorations where decoration.isBehindText == behindText {
+                    guard let color = decoration.color.flatMap(colors.resolve) else { continue }
+                    ctx.setFillColor(color)
+                    if case .background(let radius) = decoration.kind, radius > 0 {
+                        ctx.addPath(
+                            CGPath(roundedRect: decoration.rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                        ctx.fillPath()
+                    } else {
+                        ctx.fill(decoration.rect)
+                    }
+                }
+            }
+            paint(behindText: true)
+            ctx.saveGState()
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: line.x, y: -line.baseline)
+            CTLineDraw(ctLine, ctx)
+            ctx.restoreGState()
+            paint(behindText: false)
+        }
+        return ctx
+    }
+
+    private static func topDownContext(width: Int, height: Int, scale: Int) -> CGContext? {
+        guard let ctx = bitmapContext(width: width, height: height) else { return nil }
         ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         ctx.translateBy(x: 0, y: CGFloat(height) / CGFloat(scale))
         ctx.scaleBy(x: 1, y: -1)
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        return ctx
+    }
+
+    static func drawTopDown(
+        _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int,
+        colors: any TextColorResolving
+    ) throws -> CGContext {
+        let ctx = try #require(topDownContext(width: width, height: height, scale: scale))
         let clip = CGRect(
             x: 0, y: 0, width: CGFloat(width) / CGFloat(scale),
             height: CGFloat(height) / CGFloat(scale))

@@ -78,7 +78,7 @@ public enum TextRenderer {
                     if sliceRange.count <= 2_048,
                         drawFastASCIIProseLine(
                             ns: ns, range: sliceRange, originX: line.x + slice.firstX,
-                            tabOriginX: line.x, baseline: line.baseline, runs: runs, colors: colors,
+                            tabOriginX: line.x, baseline: line.baseline, runs: runs, clip: local, colors: colors,
                             tableFor: tableFor, in: context)
                     {
                         continue
@@ -99,7 +99,7 @@ public enum TextRenderer {
                 !line.range.isEmpty, line.range.count <= 1_024,
                 drawFastASCIIProseLine(
                     ns: ns, range: line.range, originX: line.x, tabOriginX: line.x,
-                    baseline: line.baseline, runs: runs, colors: colors, tableFor: tableFor,
+                    baseline: line.baseline, runs: runs, clip: local, colors: colors, tableFor: tableFor,
                     in: context)
             {
                 continue
@@ -109,24 +109,19 @@ public enum TextRenderer {
                 for: prepared, line: line, layoutWidth: layout.availableWidth,
                 colors: colors, includeStyleIndex: line.hasInlineDecorations)
 
-            var inlineDecorations: [TextDecoration] = []
+            var decorations: [TextDecoration] = []
             if line.hasInlineDecorations {
                 appendInlineDecorations(
                     of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline,
-                    isRTL: line.bidiIsRTL, into: &inlineDecorations)
-                for dec in inlineDecorations where dec.isBehindText && dec.rect.intersects(local) {
-                    drawDecoration(dec, colors: colors, in: context)
-                }
+                    isRTL: line.bidiIsRTL, into: &decorations)
             }
-
-            // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically to Core Text.
-            drawCTLine(ctLine, x: line.x, baseline: line.baseline, in: context)
-
-            if !inlineDecorations.isEmpty {
-                for dec in inlineDecorations where !dec.isBehindText && dec.rect.intersects(local) {
-                    drawDecoration(dec, colors: colors, in: context)
-                }
-            }
+            draw(
+                decorations,
+                around: {
+                    // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically
+                    // to Core Text.
+                    drawCTLine(ctLine, x: line.x, baseline: line.baseline, in: context)
+                }, clip: local, colors: colors, in: context)
         }
 
         context.restoreGState()
@@ -237,7 +232,7 @@ public enum TextRenderer {
     // positions as CTLineDraw without shaping the line (1.6-2.3x faster bands on E-cores).
     private static func drawFastASCIIProseLine(
         ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
-        runs: [StyledRun], colors: any TextColorResolving,
+        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving,
         tableFor: (CTFont) -> FontWidthTable, in context: CGContext
     ) -> Bool {
         var lineEnd = range.upperBound
@@ -259,7 +254,8 @@ public enum TextRenderer {
             let end: Int
             let kerningEnd: Int
             let table: FontWidthTable
-            let color: CGColor?
+            let style: TextRunStyle
+            let hasDecorations: Bool
         }
         let lineTabInterval = runs[lo].tabInterval
         var drawRuns: [DrawRun] = []
@@ -267,20 +263,21 @@ public enum TextRenderer {
         while rIdx < runs.count, runs[rIdx].range.lowerBound < range.upperBound {
             let run = runs[rIdx]
             defer { rIdx += 1 }
+            let hasDecorations = run.style.backgroundColor != nil || run.style.isUnderlined || run.style.isStruck
             // The line break counts too: a background shows beside it.
             guard run.style.tracking == 0, run.style.baselineOffset == 0,
-                run.style.backgroundColor == nil, !run.style.isUnderlined, !run.style.isStruck
+                !hasDecorations || min(run.range.upperBound, range.upperBound) <= lineEnd
             else { return false }
             let s = max(lineStart, run.range.lowerBound) - lineStart
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
             let tbl = tableFor(run.font.font)
             guard !tbl.hasASCIILigatures else { return false }
-            let color = colors.resolve(run.style.color)
             for i in s..<e {
                 let u = units[i]
                 if u == 0x09 {
-                    guard lineTabInterval > 0, run.tabInterval == lineTabInterval else {
+                    // Core Text sets a tab apart, with a background of its own.
+                    guard lineTabInterval > 0, run.tabInterval == lineTabInterval, !hasDecorations else {
                         return false
                     }
                     continue
@@ -296,23 +293,24 @@ public enum TextRenderer {
             let kerningEnd =
                 tbl.hasASCIIKerning
                 ? min(len, StyledRun.kerningRange(ofRunAt: rIdx, in: runs).upperBound - lineStart) : 0
-            drawRuns.append(DrawRun(start: s, end: e, kerningEnd: kerningEnd, table: tbl, color: color))
+            drawRuns.append(
+                DrawRun(
+                    start: s, end: e, kerningEnd: kerningEnd, table: tbl, style: run.style, hasDecorations: hasDecorations))
         }
         guard !drawRuns.isEmpty else { return true }
 
-        context.saveGState()
-        context.scaleBy(x: 1, y: -1)
-        context.textMatrix = .identity
         var x = originX
         let negBaseline = -baseline
         var glyphs: [CGGlyph] = []
         var positions: [CGPoint] = []
         glyphs.reserveCapacity(len)
         positions.reserveCapacity(len)
+        var glyphEnds: [Int] = []
+        var decorations: [TextDecoration] = []
         for dr in drawRuns {
-            glyphs.removeAll(keepingCapacity: true)
-            positions.removeAll(keepingCapacity: true)
             let tbl = dr.table
+            let startX = x
+            let isVisible = dr.style.color != .clear
             for i in dr.start..<dr.end {
                 let b = Int(units[i])
                 if b == 0x09 {
@@ -322,7 +320,7 @@ public enum TextRenderer {
                             after: x - tabOriginX, tabInterval: lineTabInterval)
                     continue
                 }
-                if dr.color != nil, b > 0x20, tbl.asciiGlyphs[b] != 0 {
+                if isVisible, b > 0x20 {
                     glyphs.append(tbl.asciiGlyphs[b])
                     positions.append(CGPoint(x: x, y: negBaseline))
                 }
@@ -335,12 +333,34 @@ public enum TextRenderer {
                 }
                 x += adv
             }
-            if let color = dr.color, !glyphs.isEmpty {
-                context.setFillColor(color)
-                CTFontDrawGlyphs(tbl.font, glyphs, positions, glyphs.count, context)
+            glyphEnds.append(glyphs.count)
+            if dr.hasDecorations {
+                appendDecorations(
+                    of: dr.style, font: tbl.font, ascent: CGFloat(tbl.baseMetrics.ascent),
+                    descent: CGFloat(tbl.baseMetrics.descent), x: startX, width: x - startX, baseline: baseline,
+                    into: &decorations)
             }
         }
-        context.restoreGState()
+        func drawGlyphs() {
+            context.saveGState()
+            context.scaleBy(x: 1, y: -1)
+            context.textMatrix = .identity
+            glyphs.withUnsafeBufferPointer { glyphs in
+                positions.withUnsafeBufferPointer { positions in
+                    var start = 0
+                    for (dr, end) in zip(drawRuns, glyphEnds) {
+                        defer { start = end }
+                        guard start < end, let color = colors.resolve(dr.style.color),
+                            let glyph = glyphs.baseAddress, let position = positions.baseAddress
+                        else { continue }
+                        context.setFillColor(color)
+                        CTFontDrawGlyphs(dr.table.font, glyph + start, position + start, end - start, context)
+                    }
+                }
+            }
+            context.restoreGState()
+        }
+        draw(decorations, around: drawGlyphs, clip: clip, colors: colors, in: context)
         return true
     }
 
@@ -375,39 +395,51 @@ public enum TextRenderer {
             }
             let ctFont = unsafeDowncast(fontValue, to: CTFont.self)
             let runBaseline = baseline - style.baselineOffset
-            let thickness = max(1, CTFontGetUnderlineThickness(ctFont))
-            if let bgColor = style.backgroundColor {
-                let h = style.backgroundInsets.horizontal
-                let v = style.backgroundInsets.vertical
-                out.append(
-                    TextDecoration(
-                        kind: .background(cornerRadius: style.backgroundCornerRadius),
-                        rect: CGRect(
-                            x: start - h, y: runBaseline - ascent - v, width: runWidth + h * 2,
-                            height: ascent + descent + v * 2),
-                        color: bgColor))
-            }
-            if style.isUnderlined {
-                out.append(
-                    TextDecoration(
-                        kind: .underline,
-                        rect: CGRect(
-                            x: start, y: runBaseline - CTFontGetUnderlinePosition(ctFont),
-                            width: runWidth,
-                            height: thickness),
-                        color: style.color))
-            }
-            if style.isStruck {
-                out.append(
-                    TextDecoration(
-                        kind: .strikethrough,
-                        rect: CGRect(
-                            x: start, y: runBaseline - CTFontGetXHeight(ctFont) / 2 - thickness / 2,
-                            width: runWidth,
-                            height: thickness),
-                        color: style.color))
-            }
+            appendDecorations(
+                of: style, font: ctFont, ascent: ascent, descent: descent, x: start, width: runWidth, baseline: runBaseline,
+                into: &out)
         }
+    }
+
+    /// The background, underline, and strikethrough of `width` points of text.
+    private static func appendDecorations(
+        of style: TextRunStyle, font: CTFont, ascent: CGFloat, descent: CGFloat, x: CGFloat, width: CGFloat,
+        baseline: CGFloat, into out: inout [TextDecoration]
+    ) {
+        if let bgColor = style.backgroundColor {
+            let insets = style.backgroundInsets
+            out.append(
+                TextDecoration(
+                    kind: .background(cornerRadius: style.backgroundCornerRadius),
+                    rect: CGRect(
+                        x: x - insets.horizontal, y: baseline - ascent - insets.vertical,
+                        width: width + insets.horizontal * 2, height: ascent + descent + insets.vertical * 2),
+                    color: bgColor))
+        }
+        let thickness = max(1, CTFontGetUnderlineThickness(font))
+        if style.isUnderlined {
+            let y = baseline - CTFontGetUnderlinePosition(font)
+            out.append(
+                TextDecoration(
+                    kind: .underline, rect: CGRect(x: x, y: y, width: width, height: thickness), color: style.color))
+        }
+        if style.isStruck {
+            let y = baseline - CTFontGetXHeight(font) / 2 - thickness / 2
+            out.append(
+                TextDecoration(
+                    kind: .strikethrough, rect: CGRect(x: x, y: y, width: width, height: thickness), color: style.color))
+        }
+    }
+
+    /// Draws a line's text by `draw`, with its backgrounds behind and its other decorations over it.
+    private static func draw(
+        _ decorations: [TextDecoration], around draw: () -> Void, clip: CGRect, colors: any TextColorResolving,
+        in context: CGContext
+    ) {
+        let visible = decorations.filter { $0.rect.intersects(clip) }
+        for decoration in visible where decoration.isBehindText { drawDecoration(decoration, colors: colors, in: context) }
+        draw()
+        for decoration in visible where !decoration.isBehindText { drawDecoration(decoration, colors: colors, in: context) }
     }
 
     private static func drawDecoration(

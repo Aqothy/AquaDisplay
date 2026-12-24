@@ -739,35 +739,8 @@ struct TextEngineAndRendererTests {
             layout, origin: CGPoint(x: 8, y: 8), width: width, height: height, scale: scale,
             colors: colors)
 
-        let ref = try #require(TextTestRender.bitmapContext(width: width, height: height))
-        ref.translateBy(x: 0, y: CGFloat(height))
-        ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
-        ref.translateBy(x: 8, y: 8)
-        let ctLine = TextLayoutEngine.shapedCTLine(
-            for: layout.prepared, line: line, layoutWidth: layout.availableWidth, colors: colors,
-            includeStyleIndex: true)
-        var decs: [TextDecoration] = []
-        TextRenderer.appendInlineDecorations(
-            of: ctLine, runs: layout.prepared.runs, lineX: line.x, baseline: line.baseline,
-            isRTL: line.bidiIsRTL, into: &decs)
-        func drawRef(_ dec: TextDecoration) {
-            guard let cg = dec.color.flatMap(colors.resolve) else { return }
-            ref.setFillColor(cg)
-            if case .background(let r) = dec.kind, r > 0 {
-                ref.addPath(CGPath(roundedRect: dec.rect, cornerWidth: r, cornerHeight: r, transform: nil))
-                ref.fillPath()
-            } else {
-                ref.fill(dec.rect)
-            }
-        }
-        for dec in decs where dec.isBehindText { drawRef(dec) }
-        ref.saveGState()
-        ref.scaleBy(x: 1, y: -1)
-        ref.textMatrix = .identity
-        ref.textPosition = CGPoint(x: line.x, y: -line.baseline)
-        CTLineDraw(ctLine, ref)
-        ref.restoreGState()
-        for dec in decs where !dec.isBehindText { drawRef(dec) }
+        let ref = try TextTestRender.drawByCoreText(
+            layout, origin: CGPoint(x: 8, y: 8), width: width, height: height, scale: scale, colors: colors)
         TextTestRender.assertPixelParity(ours, ref)
     }
 

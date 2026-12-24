@@ -224,6 +224,38 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
+    private static func expectDrawnLikeCoreText(_ layout: TextLayout, width: Int, height: Int) throws {
+        let colors = TextColorMap(
+            primary: CGColor(gray: 0, alpha: 1), secondary: CGColor(srgbRed: 0.9, green: 0.7, blue: 0.2, alpha: 1),
+            tertiary: CGColor(srgbRed: 0.1, green: 0.3, blue: 0.8, alpha: 1))
+        TextTestRender.assertPixelParity(
+            try TextTestRender.drawTopDown(layout, origin: .zero, width: width, height: height, scale: 2, colors: colors),
+            try TextTestRender.drawByCoreText(layout, origin: .zero, width: width, height: height, scale: 2, colors: colors))
+    }
+
+    /// Backgrounds, underlines, and strikethroughs around words of any font, on lines we draw ourselves and on others.
+    @Test(arguments: 0..<4)
+    func randomDecoratedTextIsDrawnLikeCoreText(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xDEC0_1000 ^ seed)
+        let pieces = ["word ", "AVA", "fi", " ", "  ", "f(x)", "10:45", "T.", "\tcol", "a,b;c ", "\n", "\r\n", "é ", "— "]
+        for _ in 0..<(12 * Self.scale) {
+            var styled = StyledText("start ", font: TextTestFonts.body)
+            for _ in 0..<rng.int(in: 2..<12) {
+                // Seldom more than one odd piece, so that most lines are plain letters.
+                let piece = rng.int(in: 0..<3) == 0 ? rng.pick(pieces) : rng.pick(Array(pieces.prefix(8)))
+                styled.append(
+                    piece, font: rng.pick(Self.oracleFonts),
+                    style: TextRunStyle(
+                        color: rng.pick([.primary, .primary, .tertiary, .clear]),
+                        backgroundColor: rng.int(in: 0..<3) == 0 ? .secondary : nil,
+                        backgroundCornerRadius: rng.pick([0, 4]), isUnderlined: rng.int(in: 0..<4) == 0,
+                        isStruck: rng.int(in: 0..<5) == 0))
+            }
+            let layout = TextLayoutEngine.layout(styled, width: rng.pick([60, 140, 400]))
+            try Self.expectDrawnLikeCoreText(layout, width: 820, height: (Int(layout.size.height) + 8) * 2)
+        }
+    }
+
     /// Core Text doesn't kern where the font, its size, or the tracking changes, in any paragraph and on any
     /// of its lines.
     @Test(arguments: ["Arial", "Times New Roman", ""], [" ", "\t", " é "])
@@ -242,17 +274,13 @@ struct CoreTextDifferentialOracleTests {
             [":4A", "VAV", separator, "A", "V4:", "5A"],
         ]
         for count in [2, shapes.count] {
-            var (styled, decorated) = (StyledText(), StyledText())
+            var styled = StyledText()
             for (i, piece) in (0..<9).flatMap({ lines[$0 % 3] + ["\n"] }).enumerated() {
                 let (font, style) = shapes[i % count]
                 styled.append(piece, font: font, style: style)
-                // Decorated text is drawn by Core Text.
-                decorated.append(piece, font: font, style: TextRunStyle(
-                    color: style.color, backgroundColor: .clear, tracking: style.tracking, baselineOffset: style.baselineOffset))
             }
             let starts = [0] + styled.text.utf16.enumerated().filter { $1 == 0x0A }.map { $0.offset + 1 }.dropLast()
             styled.paragraphs = starts.map { StyledParagraph(start: $0) }
-            decorated.paragraphs = styled.paragraphs
             for width in [40, 130, 100_000] as [CGFloat] {
                 let layout = TextLayoutEngine.layout(styled, width: width)
                 let typesetters = starts.map { start in
@@ -271,12 +299,7 @@ struct CoreTextDifferentialOracleTests {
                     }
                     #expect(shown.contains { abs($0 - line.width) < 0.05 }, "\(count) \(width) \(line.range) \(shown) \(line.width)")
                 }
-                let drawn = try [styled, decorated].map {
-                    try TextTestRender.drawTopDown(
-                        TextLayoutEngine.layout($0, width: width), origin: .zero, width: 1_200, height: 300, scale: 2,
-                        colors: TextTestFonts.blackColors)
-                }
-                TextTestRender.assertPixelParity(drawn[0], drawn[1])
+                try Self.expectDrawnLikeCoreText(layout, width: 1_200, height: 300)
             }
         }
     }
@@ -288,9 +311,7 @@ struct CoreTextDifferentialOracleTests {
         let words = ["7:47", "ID:42", "RE:CAP", "T:A", "3:A", "a:b", "A:b", "1:", ":5", "11:11:11", "A:B:C", "a\tA:47:B"]
         let texts = words + [" ", "\t", ""].map { words.joined(separator: $0) } + [words.joined(separator: " ") + " 1:é"]
         for text in texts {
-            let (styled, underlined) = (
-                StyledText(text, font: font), StyledText(text, font: font, style: TextRunStyle(backgroundColor: .clear))
-            )
+            let styled = StyledText(text, font: font)
             for width in [30, 90, 100_000] as [CGFloat] {
                 let layout = TextLayoutEngine.layout(styled, width: width)
                 let typesetter = CTTypesetterCreateWithAttributedString(
@@ -306,12 +327,8 @@ struct CoreTextDifferentialOracleTests {
                     let cutsWord = start < styled.length && !" \t".utf16.contains((text as NSString).character(at: start - 1))
                     #expect(abs(shown - line.width) < (cutsWord ? 0.08 * size : 0.05), "\(text) \(line.range) \(shown) \(line.width)")
                 }
-                let drawn = try [styled, underlined].map {
-                    try TextTestRender.drawTopDown(
-                        TextLayoutEngine.layout($0, width: width), origin: .zero, width: Int(min(800, layout.size.width + 4)) * 2,
-                        height: Int(layout.size.height) * 2, scale: 2, colors: TextTestFonts.blackColors)
-                }
-                TextTestRender.assertPixelParity(drawn[0], drawn[1])
+                try Self.expectDrawnLikeCoreText(
+                    layout, width: Int(min(800, layout.size.width + 4)) * 2, height: Int(layout.size.height) * 2)
             }
         }
     }
