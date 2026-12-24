@@ -3,6 +3,7 @@ import CoreVideo
 public import Foundation
 import IOSurface
 import ImageIO
+import UniformTypeIdentifiers
 import VideoToolbox
 
 /// Errors thrown by ``DisplayImageDecoder`` when input bytes cannot be safely decoded.
@@ -50,9 +51,9 @@ public enum DisplayImageDecoder {
             dynamicRange: DisplayImageDynamicRange = .standard
         ) {
             self.maxDataBytes = maxDataBytes
-            self.maxSourceDimension = max(1, maxSourceDimension)
-            self.maxSourcePixelCount = max(1, maxSourcePixelCount)
-            self.maxAspectFillMultiplier = max(1, maxAspectFillMultiplier)
+            self.maxSourceDimension = maxSourceDimension
+            self.maxSourcePixelCount = maxSourcePixelCount
+            self.maxAspectFillMultiplier = maxAspectFillMultiplier
             self.dynamicRange = dynamicRange
         }
     }
@@ -75,19 +76,13 @@ public enum DisplayImageDecoder {
     /// Reads the EXIF-oriented pixel dimensions of `data` from its container header without decoding
     /// pixel data.
     public static func imagePixelSize(from data: Data) -> CGSize? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, uncachedSourceOptions) else {
-            return nil
-        }
-        return orientedPixelSize(of: source)
+        (try? makeSource(data: data, maxDataBytes: nil)).flatMap(header)?.size
     }
 
     /// Reads the EXIF-oriented pixel dimensions of the image file at `url` from its header without
     /// decoding pixel data.
     public static func imagePixelSize(from url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, uncachedSourceOptions) else {
-            return nil
-        }
-        return orientedPixelSize(of: source)
+        (try? makeSource(url: url, maxDataBytes: nil)).flatMap(header)?.size
     }
 
     /// Decodes and optionally downsamples `data` to a display-ready, EXIF-oriented `CGImage`.
@@ -96,9 +91,7 @@ public enum DisplayImageDecoder {
     public static func decode(
         data: Data, maxPixelSize: Int? = nil, options: Options = Options()
     ) throws -> CGImage {
-        let source = try makeSource(data: data, maxDataBytes: options.maxDataBytes)
-        let sourceSize = try validatedPixelSize(of: source, options: options)
-        return try decode(source: source, sourceSize: sourceSize, maxPixelSize: maxPixelSize, options: options)
+        try decode(makeSource(data: data, maxDataBytes: options.maxDataBytes), options: options) { _ in maxPixelSize }
     }
 
     /// Decodes and optionally downsamples the image file at `url` to a display-ready, EXIF-oriented
@@ -108,9 +101,7 @@ public enum DisplayImageDecoder {
     public static func decode(
         url: URL, maxPixelSize: Int? = nil, options: Options = Options()
     ) throws -> CGImage {
-        let source = try makeSource(url: url, maxDataBytes: options.maxDataBytes)
-        let sourceSize = try validatedPixelSize(of: source, options: options)
-        return try decode(source: source, sourceSize: sourceSize, maxPixelSize: maxPixelSize, options: options)
+        try decode(makeSource(url: url, maxDataBytes: options.maxDataBytes), options: options) { _ in maxPixelSize }
     }
 
     /// Decodes and downsamples `data` sized accurately for `request`'s pixel size, content mode,
@@ -118,18 +109,14 @@ public enum DisplayImageDecoder {
     public static func decode(
         data: Data, for request: DisplayImageRequest, options: Options = Options()
     ) throws -> CGImage {
-        let resolved = resolvedOptions(options, for: request)
-        let source = try makeSource(data: data, maxDataBytes: resolved.maxDataBytes)
-        return try decode(source: source, for: request, options: resolved)
+        try decode(makeSource(data: data, maxDataBytes: options.maxDataBytes), for: request, options: options)
     }
 
     /// Decodes and downsamples the image file at `url` sized accurately for `request`.
     public static func decode(
         url: URL, for request: DisplayImageRequest, options: Options = Options()
     ) throws -> CGImage {
-        let resolved = resolvedOptions(options, for: request)
-        let source = try makeSource(url: url, maxDataBytes: resolved.maxDataBytes)
-        return try decode(source: source, for: request, options: resolved)
+        try decode(makeSource(url: url, maxDataBytes: options.maxDataBytes), for: request, options: options)
     }
 
     /// Promotes an 8-bit SDR `CGImage` into an `IOSurface`-backed `CGImage` so Core Animation
@@ -139,20 +126,19 @@ public enum DisplayImageDecoder {
     /// Kingfisher, or SDWebImage) into your memory cache so both initial display and cache-hit
     /// scroll-back stay zero-copy at 1× memory. HDR and oversized images are returned unmodified.
     public static func prepareForDisplay(_ image: CGImage) -> CGImage {
-        guard !isHDRImage(image) else { return image }
-        let width = image.width
-        let height = image.height
-        let maxW = Int(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth))
-        let maxH = Int(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight))
-        guard width >= 1, height >= 1, width <= maxW, height <= maxH else { return image }
+        drawnForDisplay(image, width: image.width, height: image.height) ?? image
+    }
 
-        var pixelBuffer: CVPixelBuffer?
-        guard
+    /// `image` scaled to `width` x `height` pixels in an `IOSurface`, or `nil` if it can't be shown from one.
+    private static func drawnForDisplay(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        var buffer: CVPixelBuffer?
+        guard !isHDRImage(image), width <= IOSurfaceGetPropertyMaximum(kIOSurfaceWidth),
+            height <= IOSurfaceGetPropertyMaximum(kIOSurfaceHeight),
             CVPixelBufferCreate(
-                kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
-                displayPixelBufferAttributes, &pixelBuffer) == kCVReturnSuccess,
-            let buffer = pixelBuffer
-        else { return image }
+                nil, width, height, kCVPixelFormatType_32BGRA, displayPixelBufferAttributes, &buffer)
+                == kCVReturnSuccess,
+            let buffer
+        else { return nil }
 
         // Deeper SDR sources land in gamma-encoded Display P3 so 8-bit storage neither clips their
         // gamut nor bands linear-light data.
@@ -164,50 +150,29 @@ public enum DisplayImageDecoder {
             } else {
                 DisplayRasterizer.defaultColorSpace
             }
-        if let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(),
-            let plist = colorSpace.copyPropertyList()
-        {
-            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, plist)
-        }
-
-        let opaque = isOpaqueImage(image)
-        if opaque {
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, colorSpace, .shouldPropagate)
+        if isOpaqueImage(image) {
             CVBufferSetAttachment(
                 buffer, kCVImageBufferAlphaChannelIsOpaque, kCFBooleanTrue, .shouldPropagate)
         }
 
         CVPixelBufferLockBaseAddress(buffer, [])
-        let drew: Bool = {
-            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-            // Always draw into 32BGRA with premultiplied alpha so opaque sources whose skip byte
-            // is zero (common from vImage/libjpeg-turbo) still receive alpha = 0xFF when composited
-            // under rounded corners (`isOpaque == false`).
-            guard
-                let context = CGContext(
-                    data: CVPixelBufferGetBaseAddress(buffer),
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                        | CGBitmapInfo.byteOrder32Little.rawValue)
-            else { return false }
-            let rect = CGRect(x: 0, y: 0, width: width, height: height)
-            if !opaque { context.clear(rect) }
-            context.draw(image, in: rect)
-            context.flush()
-            return true
-        }()
-        guard drew else { return image }
+        // Always draw into 32BGRA with premultiplied alpha so opaque sources whose skip byte
+        // is zero (common from vImage/libjpeg-turbo) still receive alpha = 0xFF when composited
+        // under rounded corners (`isOpaque == false`).
+        let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        context?.interpolationQuality = .high
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context?.flush()
+        CVPixelBufferUnlockBaseAddress(buffer, [])
 
-        var surfaceBacked: CGImage?
-        guard
-            VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &surfaceBacked)
-                == noErr,
-            let surfaceBacked
-        else { return image }
-        return surfaceBacked
+        var drawn: CGImage?
+        guard context != nil, VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &drawn) == noErr
+        else { return nil }
+        return drawn
     }
 
     static func isOpaqueImage(_ image: CGImage) -> Bool {
@@ -228,33 +193,20 @@ public enum DisplayImageDecoder {
         maxAspectFillMultiplier: CGFloat
     ) -> Int {
         let srcLong = max(sourceSize.width, sourceSize.height)
-        guard srcLong > 0 else { return 1 }
+        let (scaleX, scaleY) = (targetSize.width / sourceSize.width, targetSize.height / sourceSize.height)
         let desiredLong: CGFloat
         switch contentMode {
         case .aspectFit:
-            let scale = min(targetSize.width / sourceSize.width, targetSize.height / sourceSize.height)
-            desiredLong = srcLong * min(1, scale)
+            desiredLong = srcLong * min(1, scaleX, scaleY)
         case .aspectFill, .fill:
             // Preserve crispness along the filling axis so wide/tall images in square slots are not
             // over-downsampled before GPU cropping, bounded against extreme aspect ratios.
-            let scale = max(targetSize.width / sourceSize.width, targetSize.height / sourceSize.height)
             let cap = max(targetSize.width, targetSize.height) * maxAspectFillMultiplier
-            desiredLong = min(srcLong * min(1, scale), cap)
+            desiredLong = min(srcLong * min(1, max(scaleX, scaleY)), cap)
         case .center:
             desiredLong = srcLong
         }
-        return max(1, min(Int(ceil(srcLong)), Int(ceil(desiredLong))))
-    }
-
-    private static func resolvedOptions(
-        _ options: Options, for request: DisplayImageRequest
-    ) -> Options {
-        guard options.dynamicRange == .standard, request.dynamicRange != .standard else {
-            return options
-        }
-        var copy = options
-        copy.dynamicRange = request.dynamicRange
-        return copy
+        return max(1, Int(ceil(desiredLong)))
     }
 
     private static func makeSource(data: Data, maxDataBytes: Int?) throws -> CGImageSource {
@@ -285,66 +237,77 @@ public enum DisplayImageDecoder {
     }
 
     private static func decode(
-        source: CGImageSource, for request: DisplayImageRequest, options: Options
+        _ source: CGImageSource, for request: DisplayImageRequest, options: Options
     ) throws -> CGImage {
-        let pixelSize = try validatedPixelSize(of: source, options: options)
-        let maxPx = targetMaxPixelSize(
-            sourceSize: pixelSize, targetSize: request.targetPixelSize,
-            contentMode: request.contentMode,
-            maxAspectFillMultiplier: options.maxAspectFillMultiplier)
-        return try decode(source: source, sourceSize: pixelSize, maxPixelSize: maxPx, options: options)
+        var options = options
+        if options.dynamicRange == .standard { options.dynamicRange = request.dynamicRange }
+        return try decode(source, options: options) { sourceSize in
+            targetMaxPixelSize(
+                sourceSize: sourceSize, targetSize: request.targetPixelSize, contentMode: request.contentMode,
+                maxAspectFillMultiplier: options.maxAspectFillMultiplier)
+        }
     }
 
     private static func decode(
-        source: CGImageSource, sourceSize: CGSize, maxPixelSize: Int?, options: Options
+        _ source: CGImageSource, options: Options, maxPixelSize: (CGSize) -> Int?
     ) throws -> CGImage {
-        let srcLong = max(1, Int(ceil(max(sourceSize.width, sourceSize.height))))
-        let clampedMaxPx = maxPixelSize.map { max(1, min($0, srcLong)) } ?? srcLong
-        var decodeOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: clampedMaxPx,
-        ]
-        if options.dynamicRange != .standard {
-            decodeOptions[kCGImageSourceDecodeRequest] = kCGImageSourceDecodeToHDR
-        }
-        let decoded: CGImage? = autoreleasepool {
-            guard let raw = CGImageSourceCreateThumbnailAtIndex(source, 0, decodeOptions as CFDictionary)
-            else { return nil }
-            return prepareForDisplay(raw)
+        guard let (size, isUpright) = header(of: source) else { throw DisplayImageDecodingError.invalidImage }
+        let sourceLong = Int(max(size.width, size.height))
+        guard sourceLong <= options.maxSourceDimension,
+            size.width * size.height <= CGFloat(options.maxSourcePixelCount)
+        else { throw DisplayImageDecodingError.dimensionsTooLarge }
+        let long = max(1, min(maxPixelSize(size) ?? sourceLong, sourceLong))
+        let isHDR = options.dynamicRange != .standard
+        let isPlainJPEG = !isHDR && isUpright && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+        let decoded = autoreleasepool {
+            (isPlainJPEG ? decodeJPEG(source, size: size, long: long) : nil)
+                ?? decodeThumbnail(source, long: long, isHDR: isHDR)
         }
         guard let decoded else { throw DisplayImageDecodingError.invalidImage }
         return decoded
     }
 
-    private static func validatedPixelSize(
-        of source: CGImageSource, options: Options
-    ) throws -> CGSize {
-        guard let size = orientedPixelSize(of: source) else {
-            throw DisplayImageDecodingError.invalidImage
-        }
-        let width = Int(size.width)
-        let height = Int(size.height)
-        guard width <= options.maxSourceDimension,
-            height <= options.maxSourceDimension,
-            width <= options.maxSourcePixelCount / height
-        else { throw DisplayImageDecodingError.dimensionsTooLarge }
-        return size
+    private static func decodeThumbnail(_ source: CGImageSource, long: Int, isHDR: Bool) -> CGImage? {
+        var options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: long,
+        ]
+        if isHDR { options[kCGImageSourceDecodeRequest] = kCGImageSourceDecodeToHDR }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map(prepareForDisplay)
     }
 
-    private static func orientedPixelSize(of source: CGImageSource) -> CGSize? {
+    /// What ``decodeThumbnail(_:long:isHDR:)`` gives, up to a third sooner: decoded and scaled straight into the
+    /// surface. Other formats gain nothing from it, and gray images are scaled in another color space.
+    private static func decodeJPEG(_ source: CGImageSource, size: CGSize, long: Int) -> CGImage? {
+        let sourceLong = max(size.width, size.height)
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceSubsampleFactor: [8, 4, 2].first { Int(sourceLong) / $0 >= long } ?? 1,
+        ]
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
+            image.colorSpace?.model == .rgb
+        else { return nil }
+        let scale = CGFloat(long) / sourceLong
+        return drawnForDisplay(
+            image, width: max(1, Int((size.width * scale).rounded())),
+            height: max(1, Int((size.height * scale).rounded())))
+    }
+
+    /// The size of the image once turned upright, and whether it is stored that way.
+    private static func header(of source: CGImageSource) -> (size: CGSize, isUpright: Bool)? {
         guard
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-            let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+            let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+            let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
             width > 0, height > 0
         else { return nil }
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         // EXIF orientations 5..8 rotate by 90 or 270 degrees, swapping width and height.
-        if (5...8).contains(orientation) {
-            return CGSize(width: height, height: width)
-        }
-        return CGSize(width: width, height: height)
+        let isTurned = (5...8).contains(orientation)
+        return (
+            isTurned ? CGSize(width: height, height: width) : CGSize(width: width, height: height), orientation == 1
+        )
     }
 }

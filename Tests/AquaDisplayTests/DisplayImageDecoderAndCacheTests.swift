@@ -10,13 +10,14 @@ import UniformTypeIdentifiers
 
 struct DisplayImageDecoderAndCacheTests {
     private static func encode(
-        _ image: CGImage, type: UTType, orientation: Int? = nil
+        _ image: CGImage, type: UTType, orientation: Int? = nil, isProgressive: Bool = false
     ) throws -> Data {
         let data = NSMutableData()
         let dest = try #require(
             CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
         var props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
         if let orientation { props[kCGImagePropertyOrientation] = orientation }
+        if isProgressive { props[kCGImagePropertyJFIFDictionary] = [kCGImagePropertyJFIFIsProgressive: true] }
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         #expect(CGImageDestinationFinalize(dest))
         return data as Data
@@ -70,6 +71,71 @@ struct DisplayImageDecoderAndCacheTests {
         let fromURL = try DisplayImageDecoder.decode(url: tmp, maxPixelSize: 32)
         #expect(fromURL.width == 32)
         #expect(fromURL.height == 24)
+    }
+
+    /// Every way through the decoder gives what ImageIO's own thumbnail shows, also of damaged files.
+    @Test(
+        arguments:
+            0..<UInt64(40 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
+    func randomImagesDecodeAsImageIOScalesThem(seed: UInt64) throws {
+        var rng = TestRNG(seed: 0xDEC0_DE00 ^ seed)
+        let (width, height) = (rng.int(in: 1..<260), rng.int(in: 1..<260))
+        let type = rng.pick([UTType.jpeg, .jpeg, .jpeg, .png, .heic])
+        let name = rng.pick([CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.genericGrayGamma2_2])
+        let isCMYK = type == .jpeg && rng.chance(20)
+        let space = isCMYK ? CGColorSpaceCreateDeviceCMYK() : try #require(CGColorSpace(name: name))
+        let alpha: CGImageAlphaInfo =
+            space.model != .rgb ? .none : type == .png ? .premultipliedFirst : .noneSkipFirst
+        let canvas = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: alpha.rawValue))
+        for _ in 0..<20 {
+            let channels = (0..<space.numberOfComponents).map { _ in CGFloat(rng.int(in: 0..<256)) / 255 }
+            canvas.setFillColor(
+                try #require(CGColor(colorSpace: space, components: channels + [type == .png ? 0.7 : 1])))
+            canvas.fill(
+                CGRect(
+                    x: rng.int(in: 0..<width), y: rng.int(in: 0..<height), width: rng.int(in: 1..<200),
+                    height: rng.int(in: 1..<200)))
+        }
+        var data = try Self.encode(
+            try #require(canvas.makeImage()), type: type, orientation: rng.pick([1, 1, 1, rng.int(in: 1..<9)]),
+            isProgressive: rng.chance(30))
+        // As an interrupted download or a bad disk leaves it, behind the header.
+        if type == .jpeg, rng.chance(15) { data = data.prefix(rng.int(in: data.count / 2..<data.count)) }
+        if type == .jpeg, rng.chance(15) { data[rng.int(in: data.count / 2..<data.count)] ^= 0x55 }
+        guard let size = DisplayImageDecoder.imagePixelSize(from: data) else {
+            #expect(throws: DisplayImageDecodingError.invalidImage) { try DisplayImageDecoder.decode(data: data) }
+            return
+        }
+        let long = rng.int(in: 1..<Int(max(size.width, size.height)) + 1)
+
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: long,
+        ]
+        // ImageIO doesn't scale HEIC down to a few pixels.
+        guard let expected = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
+        let decoded = try DisplayImageDecoder.decode(data: data, maxPixelSize: long)
+        #expect(abs(decoded.width - expected.width) <= 1 && abs(decoded.height - expected.height) <= 1)
+        // ImageIO itself is sometimes a pixel short.
+        #expect((long - 1...long).contains(max(decoded.width, decoded.height)))
+        guard decoded.width == expected.width, decoded.height == expected.height else { return }
+        func pixels(_ image: CGImage) throws -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try #require(
+                CGContext(
+                    data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4,
+                    space: DisplayRasterizer.defaultColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            )
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return bytes
+        }
+        let furthest = zip(try pixels(decoded), try pixels(expected)).map { abs(Int($0) - Int($1)) }.max()
+        #expect(furthest ?? 0 <= 4)
     }
 
     @Test func aspectFillDownsamplingAvoidsBlurryPanoramicOverDownsampling() throws {
@@ -206,7 +272,7 @@ struct DisplayImageDecoderAndCacheTests {
         let mid = (size / 2 * size + size / 2) * 4
         #expect(rendered[mid] > 240 && rendered[mid + 1] < 10 && rendered[mid + 2] < 10)
 
-        // Extreme finite dimensions clamp without trapping and canonicalize equal scales.
+        // Sizes and scales that make no sense become ones that do, and nearly equal scales make equal requests.
         let huge = DisplayImageRequest(
             key: "huge",
             targetPixelSize: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .nan),
