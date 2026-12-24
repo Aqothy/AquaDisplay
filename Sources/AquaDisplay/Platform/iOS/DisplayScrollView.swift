@@ -357,7 +357,7 @@
             contentView.selectionGeometryDidChange()
         }
 
-        public var animatesJumps: Bool { window != nil }
+        public var animatesJumps: Bool { window != nil && !UIAccessibility.isReduceMotionEnabled }
 
         public func stopDeceleration() {
             guard !isTracking else { return }

@@ -1608,7 +1608,7 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(5))
         }
 
-        // Start an animated endJump, collapse hostA's viewport to nil, and detach.
+        // Start an animated jump, collapse hostA's viewport to nil, and detach.
         controller.jumpToEnd(animated: true)
         hostA.viewport = nil
         controller.detach(hostA)
@@ -1617,7 +1617,7 @@ struct DisplayControllerTests {
         let hostB = FakeDisplayHost(viewport: nil)
         hostB.deliversFrameTicks = true
         controller.attach(hostB)
-        #expect(!hostB.needsFrameUpdates)  // endJump was cleared on detach, not leaked onto hostB.
+        #expect(!hostB.needsFrameUpdates)  // jump was cleared on detach, not leaked onto hostB.
         hostB.viewport = DisplayViewport(size: CGSize(width: 400, height: 300))
         controller.viewportDidChange()
         let settleDeadline = ContinuousClock.now + .seconds(60)

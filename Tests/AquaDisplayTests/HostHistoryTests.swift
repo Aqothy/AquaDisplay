@@ -298,7 +298,7 @@ struct HostHistoryTests {
             case .jump(nil): controller.jumpToEnd(animated: true)
             case .jump(let percent?):
                 guard !items.isEmpty else { break }
-                controller.scrollToItem(items[min(items.count - 1, position(percent))].id)
+                controller.scrollToItem(items[min(items.count - 1, position(percent))].id, animated: percent.isMultiple(of: 2))
             case .check:
                 if let error = await compare(rig, size: size, insets: insets, program) {
                     return "step \(number): \(error)"

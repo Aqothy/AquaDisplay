@@ -155,6 +155,9 @@
             DisplayRasterizer.colorSpace(isWideGamut: window?.colorSpace?.cgColorSpace?.isWideGamutRGB == true)
         }
         public var deliversFrameTicks: Bool { displayLink != nil }
+        public var animatesJumps: Bool {
+            displayLink != nil && !isWindowOccluded && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
 
         public override func viewDidEndLiveResize() {
             super.viewDidEndLiveResize()

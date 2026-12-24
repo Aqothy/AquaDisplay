@@ -557,7 +557,7 @@ final class RegressionTests {
         host.deliversFrameTicks = true
         host.simulateReaderScroll(to: 0, controller: controller)
         controller.jumpToEnd(animated: true)
-        #expect(controller.endJump != nil)
+        #expect(controller.jump != nil)
         #expect(host.needsFrameUpdates)
         let placementsBeforeTick = host.placementRequests
         controller.frameDidTick()
@@ -565,7 +565,7 @@ final class RegressionTests {
 
         host.viewport = nil
         controller.frameDidTick()
-        #expect(controller.endJump == nil)
+        #expect(controller.jump == nil)
         // Drain quiet frames so activity returns to idle and frame updates turn off.
         for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
         #expect(!host.needsFrameUpdates)
@@ -595,6 +595,42 @@ final class RegressionTests {
         #expect(host.viewportTop == 1_340)
     }
 
+    /// It goes one way, and arrives. A reader's scroll ends it, and so does
+    /// its item going.
+    @Test func anAnimatedJumpGoesToItsItem() async {
+        let controller = makeController()
+        host.animatesJumps = true
+        controller.setItems((0..<400).map { GatedItem(id: "\($0)", height: 60) })
+        await settle(controller)
+        func jump(to id: String) -> [CGFloat] {
+            var tops = [host.viewportTop]
+            controller.scrollToItem(id, animated: true)
+            #expect(controller.jump != nil && host.viewportTop == tops[0])
+            while controller.jump != nil, tops.count < 100_000 {
+                controller.frameDidTick()
+                tops.append(host.viewportTop)
+            }
+            return tops
+        }
+        let down = jump(to: "300")
+        #expect(down.count > 3 && down == down.sorted())
+        #expect(host.viewportTop == controller.layout.frame(forItemAt: 300).minY)
+        let up = jump(to: "20")
+        #expect(up.count > 3 && up == up.sorted(by: >))
+        #expect(host.viewportTop == controller.layout.frame(forItemAt: 20).minY)
+
+        controller.scrollToItem("200", animated: true)
+        host.simulateReaderScroll(to: 1_000, controller: controller)
+        controller.frameDidTick()
+        #expect(controller.jump == nil && host.viewportTop == 1_000)
+
+        controller.scrollToItem("399", animated: true)
+        controller.replaceItems(390..<400, with: [])
+        let top = host.viewportTop
+        controller.frameDidTick()
+        #expect(controller.jump == nil && host.viewportTop == top)
+    }
+
     /// A jump that a fold cuts short, or that comes while the view is folded, arrives when it opens again.
     @Test(arguments: [false, true])
     func aJumpArrivesWhenTheViewUnfolds(jumpsFirst: Bool) async {
@@ -610,7 +646,7 @@ final class RegressionTests {
         host.viewport = nil
         controller.viewportDidChange()
         if !jumpsFirst { controller.jumpToEnd(animated: true) }
-        #expect(controller.endJump == nil)
+        #expect(controller.jump == nil)
         host.viewport = viewport
         controller.viewportDidChange()
         #expect(host.viewportTop == 1_300)
@@ -722,12 +758,12 @@ final class RegressionTests {
         await settle(controller)
 
         controller.jumpToEnd(animated: true)
-        #expect(controller.endJump != nil)
+        #expect(controller.jump != nil)
         #expect(host.needsFrameUpdates)
 
-        // Non-live-scroll reader scroll cancels endJump and must immediately turn off frame updates.
+        // Non-live-scroll reader scroll cancels jump and must immediately turn off frame updates.
         host.simulateReaderScroll(to: 120, controller: controller)
-        #expect(controller.endJump == nil)
+        #expect(controller.jump == nil)
         #expect(!host.needsFrameUpdates)
     }
 

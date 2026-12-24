@@ -174,7 +174,7 @@ import UniformTypeIdentifiers
             if controller.desiredFrameUpdates {
                 pending.append(
                     "frames (\(controller.activity), scrolling \(controller.isLiveScrolling), resizing \(controller.isLiveWidthResizing), "
-                        + "jumping \(controller.endJump != nil), results \(controller.hasPendingInboxDrain))")
+                        + "jumping \(controller.jump != nil), results \(controller.hasPendingInboxDrain))")
             }
             if controller.isAwaitingInitialAlignment { pending.append("first alignment") }
             if controller.selection == nil, controller.queue.isBackfillPaused || controller.backfill != .idle {

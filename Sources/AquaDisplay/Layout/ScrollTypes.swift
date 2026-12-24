@@ -52,7 +52,7 @@ public protocol DisplayViewportHost: AnyObject {
     func selectedTextWillChange()
     /// Called after the selected text changed, once the selection and prepared items are current.
     func selectedTextDidChange()
-    /// Whether ``DisplayController/jumpToEnd(animated:)`` may animate smoothly via frame ticks.
+    /// Whether jumps such as ``DisplayController/jumpToEnd(animated:)`` may animate via frame ticks.
     var animatesJumps: Bool { get }
     /// Cancels any active scroll deceleration before starting a programmatic jump.
     func stopDeceleration()

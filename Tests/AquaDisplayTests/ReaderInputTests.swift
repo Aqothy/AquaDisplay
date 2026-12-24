@@ -740,8 +740,8 @@ struct ReaderInputTests {
         if when == 1 { controller.scrollToItem("\(first)") }
         #expect(await rig.settle() == nil)
         if when == 2 { controller.scrollToItem("\(first)") }
-        for target in [first, rng.int(in: 0..<400), rng.int(in: 390..<400), 0] {
-            if target != first { controller.scrollToItem("\(target)", offset: 7) }
+        for target in [first, rng.int(in: 0..<400), rng.int(in: 390..<400), 0, 399] {
+            if target != first { controller.scrollToItem("\(target)", offset: 7, animated: target == 399 || rng.chance(50)) }
             #expect(await rig.settle() == nil)
             let end = controller.endTop(try #require(rig.view.viewport))
             let top = controller.layout.frame(forItemAt: target).minY + (target == first ? 0 : 7)
