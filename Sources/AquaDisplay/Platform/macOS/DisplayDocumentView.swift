@@ -361,7 +361,8 @@
 
         public override func prepareContent(in rect: NSRect) {
             mounter.prepare(rect)
-            placeItemsIfNeeded()
+            // AppKit asks for content before it says that the view scrolled.
+            clipDidChange()
             super.prepareContent(in: rect)
         }
 

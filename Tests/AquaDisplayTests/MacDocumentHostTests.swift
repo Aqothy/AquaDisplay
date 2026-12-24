@@ -95,6 +95,32 @@
             }
         }
 
+        /// AppKit asks for content before it says that the view scrolled. The rows there then move the view a bit, as
+        /// they turn out taller than estimated, and the reader's scroll must not get lost in that.
+        @Test func scrollingToRowsOfOtherHeightsIsStillAScroll() async throws {
+            let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .bottomPinned))
+            controller.setItems(
+                (0..<400).map { TextItem(id: "m\($0)", text: String(repeating: "\($0) words\n", count: 1 + $0 % 9)) },
+                measuredSizes: Dictionary(
+                    uniqueKeysWithValues: (0..<380).map { ("m\($0)", CGSize(width: 720, height: 11)) }))
+            var scrolls: [ScrollFollowPolicy.ReaderScroll] = []
+            controller.onReaderScroll = { scrolls.append($0) }
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            for _ in 0..<200 where document.alphaValue < 1 { try await Task.sleep(for: .milliseconds(10)) }
+            withExtendedLifetime(window) {
+                #expect(controller.follow.isFollowing)
+                // As AppKit does in a window on screen.
+                let clip = scrollView.contentView
+                clip.postsBoundsChangedNotifications = false
+                clip.scroll(to: NSPoint(x: 0, y: 1_500))
+                document.prepareContent(in: clip.documentVisibleRect)
+                clip.postsBoundsChangedNotifications = true
+                #expect(scrolls.count == 1)
+                #expect(!controller.follow.isFollowing)
+                #expect(controller.activity != .idle)
+            }
+        }
+
         /// A size change from outside a layout pass (a background result, a stream) moves the scroll
         /// position and document at once; Core Animation commits those at the end of the run loop
         /// pass, before AppKit's next layout, so the item layers must move in the same pass.
