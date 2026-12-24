@@ -2,8 +2,9 @@ import AppKit
 import AquaDisplay
 import SwiftUI
 
-/// VoiceOver must read every row and its buttons in order with VO-Right, also those below the window. Needs "Allow
-/// VoiceOver to be controlled with AppleScript", in VoiceOver Utility. Turns VoiceOver off again.
+/// VoiceOver must read every row and its buttons in order with VO-Right, also those below the window, and must never be
+/// on another button than the one it said. Needs "Allow VoiceOver to be controlled with AppleScript", in VoiceOver
+/// Utility. Turns VoiceOver off again.
 @MainActor final class VoiceOver {
     private let buttons = Buttons()
     private let window = NSWindow(
@@ -11,9 +12,10 @@ import SwiftUI
         defer: false)
 
     func run() async -> [String] {
-        let rows = (0..<60).map(Message.init)
-        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
+        let rows = (0..<60).map { Message($0) }
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .bottomPinned))
         controller.setItems(rows)
+        controller.scrollToItem("r0")
         window.title = "AquaDisplay check"
         window.contentView = NSHostingView(rootView: DisplayView(controller: controller, overlayProvider: buttons))
         NSApp.setActivationPolicy(.regular)
@@ -30,6 +32,12 @@ import SwiftUI
         }
         await move("into item")
         await move("out of item")
+        let failures = await readsInOrder(rows) + staysOnItsButton(controller)
+        if !wasOn { await turn(on: false) }
+        return failures
+    }
+
+    private func readsInOrder(_ rows: [Message]) async -> [String] {
         var (read, hidden): ([String], [String]) = ([], [])
         for _ in 0..<25 {
             let text = await textUnderCursor()
@@ -37,11 +45,30 @@ import SwiftUI
             if !text.hasPrefix("Row"), !isInWindow(await tell("return bounds of vo cursor")) { hidden.append(text) }
             await move("right")
         }
-        if !wasOn { await turn(on: false) }
         let all = rows.flatMap(\.reading)
         let first = all.firstIndex(of: read[0]) ?? 0
         return (read == Array(all[first...].prefix(read.count)) ? [] : ["VoiceOver read \(read)"])
             + (hidden.isEmpty ? [] : ["VoiceOver was on buttons outside the window: \(hidden)"])
+    }
+
+    /// Rests on a button while the list goes to its end and follows replies that stream in there.
+    private func staysOnItsButton(_ controller: DisplayController) async -> [String] {
+        for _ in 0..<4 where await !textUnderCursor().hasPrefix("Copy") { await move("right") }
+        guard await textUnderCursor().hasPrefix("Copy") else { return ["VoiceOver got to no button"] }
+        controller.jumpToEnd(animated: false)
+        var wrong: [String] = []
+        for index in 60..<76 {
+            for words in 1...30 {
+                let row = Message(index, words: words * 3)
+                controller.replaceItems(min(index, controller.items.count)..<controller.items.count, with: [row])
+                await pause(16)
+            }
+            let text = await textUnderCursor()
+            let said = await tell("return content of last phrase")
+            if text.hasPrefix("Copy") || text.hasPrefix("Fork"), !said.contains(text) { wrong.append(text) }
+        }
+        // It says where it is a moment after it moves there.
+        return wrong.count < 2 ? [] : ["VoiceOver was on buttons it hadn't said: \(wrong)"]
     }
 
     private func move(_ direction: String) async {
@@ -104,9 +131,11 @@ private struct Message: AccessibleDisplayItem, Equatable {
 
     let index: Int
     let kind: Kind
+    private let words: Int
 
-    init(_ index: Int) {
+    init(_ index: Int, words: Int? = nil) {
         self.index = index
+        self.words = words ?? ([3, 5].contains(index % 6) ? 90 : 2)
         kind = [.line, .beside, .below, .code, .line, .below][index % 6]
     }
 
@@ -121,18 +150,17 @@ private struct Message: AccessibleDisplayItem, Equatable {
         }
     }
     private var text: TextItem {
-        let isTall = [3, 5].contains(index % 6)
-        return TextItem(
-            id: id, text: "Row \(index) " + String(repeating: "with a few words ", count: isTall ? 90 : 2))
+        TextItem(id: id, text: "Row \(index) " + String(repeating: "with a few words ", count: words))
     }
 
     struct Prepared: OverlayPreparedItem, ScrollableRegionPreparedItem {
         let text: any DisplayPreparedItem
+        let width: CGFloat
         let index: Int
         let kind: Kind
 
         var size: CGSize {
-            CGSize(width: text.size.width, height: text.size.height + (kind == .below ? 32 : kind == .code ? 28 : 0))
+            CGSize(width: width, height: text.size.height + (kind == .below ? 32 : kind == .code ? 28 : 0))
         }
         var scrollableRegion: DisplayScrollableRegion? {
             guard kind == .code else { return nil }
@@ -166,7 +194,11 @@ private struct Message: AccessibleDisplayItem, Equatable {
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        Prepared(text: text.prepare(for: constraint, context: context, previous: nil), index: index, kind: kind)
+        var room = constraint
+        if kind == .beside { room.width = min(room.width, 312) }
+        return Prepared(
+            text: text.prepare(for: room, context: context, previous: nil), width: constraint.width, index: index,
+            kind: kind)
     }
 }
 

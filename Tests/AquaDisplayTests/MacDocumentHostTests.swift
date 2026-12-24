@@ -810,6 +810,31 @@
             #expect(container.subviews.count == 1)
         }
 
+        /// VoiceOver stays on a view that is hidden, and would be on another message's button once that uses the view.
+        @Test func underVoiceOverNoItemGetsAViewThatAnotherHad() {
+            final class Provider: DisplayOverlayProvider {
+                var shown: [NSView: Set<String>] = [:]
+                func makeOverlayView(reuseIdentifier: String) -> NSView { NSView() }
+                func configureOverlayView(_ view: NSView, for slot: DisplayOverlaySlot) {
+                    shown[view, default: []].insert(slot.id)
+                }
+            }
+            for isVoiceOverOn in [false, true] {
+                let container = NSView()
+                let host = DisplayOverlayHost(container: container)
+                host.isVoiceOverOn = { isVoiceOverOn }
+                let provider = Provider()
+                _ = host.setProvider(provider)
+                for index in 0..<10 {
+                    let slot = DisplayOverlaySlot(id: "\(index)", reuseIdentifier: "button", frame: .zero, payload: "")
+                    host.show(itemID: "\(index)", slots: [slot], origin: .zero)
+                    host.remove(itemID: "\(index)")
+                }
+                #expect(provider.shown.count == (isVoiceOverOn ? 10 : 1))
+                #expect(container.subviews.count == (isVoiceOverOn ? 0 : 1))
+            }
+        }
+
         @Test func windowOcclusionReleasesOffscreenBandsWhileKeepingVisibleBands() async throws {
             let controller = DisplayController(
                 configuration: DisplayConfiguration(

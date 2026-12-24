@@ -19,6 +19,10 @@ final class DisplayOverlayHost {
     private var mounted: [String: [MountedOverlay]] = [:]
     private var pool: [String: [DisplayPlatformView]] = [:]
     private(set) var provider: (any DisplayOverlayProvider)?
+    #if os(macOS)
+        // Overridable by tests, which can't turn it on.
+        var isVoiceOverOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
+    #endif
 
     init(container: DisplayPlatformView) {
         self.container = container
@@ -120,7 +124,14 @@ final class DisplayOverlayHost {
     private func recycle(_ view: DisplayPlatformView, reuseIdentifier: String) {
         provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
         view.isHidden = true
-        if pool[reuseIdentifier, default: []].count < Self.maxPooledViewsPerIdentifier {
+        #if os(macOS)
+            // VoiceOver stays on a view that is hidden, and would press another item's button once that has the view.
+            // UIKit's moves on by itself.
+            let canReuse = !isVoiceOverOn()
+        #else
+            let canReuse = true
+        #endif
+        if canReuse, pool[reuseIdentifier, default: []].count < Self.maxPooledViewsPerIdentifier {
             pool[reuseIdentifier, default: []].append(view)
         } else {
             view.removeFromSuperview()
