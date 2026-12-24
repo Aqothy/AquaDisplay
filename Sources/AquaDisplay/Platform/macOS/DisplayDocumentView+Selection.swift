@@ -358,7 +358,7 @@
             }
             if selectable.link(at: local) != nil {
                 NSCursor.pointingHand.set()
-            } else if controller.itemIndex.isSelectable(at: index), selectable.containsSelectablePoint(local) {
+            } else if controller.isSelectable(at: index), selectable.containsSelectablePoint(local) {
                 NSCursor.iBeam.set()
             } else {
                 NSCursor.arrow.set()

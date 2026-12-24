@@ -64,18 +64,18 @@ extension DisplayController {
         to point: CGPoint, scrollX: (String) -> CGFloat, offset: (any SelectablePreparedItem, CGPoint) -> Int?
     ) -> TextPosition? {
         guard let index = layout.indexClosest(to: point) else { return nil }
-        if itemIndex.isSelectable(at: index),
+        if isSelectable(at: index),
             let pos = position(inItemAt: index, point: point, scrollX: scrollX, offset: offset)
         {
             return pos
         }
         for above in stride(from: index - 1, through: 0, by: -1)
-        where itemIndex.isSelectable(at: above) {
+        where isSelectable(at: above) {
             if let len = selectableLength(ofItemAt: above) {
                 return TextPosition(itemID: items[above].id, offset: len)
             }
         }
-        for below in (index + 1)..<items.count where itemIndex.isSelectable(at: below) {
+        for below in (index + 1)..<items.count where isSelectable(at: below) {
             return TextPosition(itemID: items[below].id, offset: 0)
         }
         return nil
@@ -115,7 +115,7 @@ extension DisplayController {
         atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> TextPosition? {
         guard let i = layout.index(at: point),
-            itemIndex.isSelectable(at: i), let entry = preparedCache[items[i].id],
+            isSelectable(at: i), let entry = preparedCache[items[i].id],
             let s = entry.content as? any SelectablePreparedItem,
             let local = localPoint(
                 for: point, inItemAt: i, entry: entry, scrollX: scrollX, strict: true),
@@ -164,7 +164,7 @@ extension DisplayController {
     /// Returns the selected UTF-16 range within the item at `index`, or `nil` if that item is not
     /// part of the current selection.
     public func selectedRange(inItemAt index: Int) -> Range<Int>? {
-        guard selection != nil, itemIndex.isSelectable(at: index), let ends = orderedSelection(),
+        guard selection != nil, isSelectable(at: index), let ends = orderedSelection(),
             (ends.start.index...ends.end.index).contains(index)
         else { return nil }
         let from = index == ends.start.index ? ends.start.offset : 0
@@ -188,13 +188,13 @@ extension DisplayController {
         var seenSelGroups: Set<String> = []
         let first = ends.start.index
         let last = ends.end.index
-        for i in first...last where itemIndex.isSelectable(at: i) {
+        for i in first...last where isSelectable(at: i) {
             if i == first || i == last {
                 let from = i == first ? ends.start.offset : 0
                 guard let to = i == last ? ends.end.offset : selectableLength(ofItemAt: i),
                     from < to
                 else { continue }
-            } else if !itemIndex.hasSelectableText(at: i), (selectableLength(ofItemAt: i) ?? 0) <= 0 {
+            } else if (selectableLength(ofItemAt: i) ?? 0) <= 0 {
                 continue
             }
             let item = items[i]
@@ -223,8 +223,8 @@ extension DisplayController {
                 of: placeholder, from: i == first ? startOffset : nil, to: i == last ? endOffset : nil,
                 context: ctx)
         }
-        var copied = CopiedText(capacity: itemIndex.selectableSpan(in: first..<(last + 1)))
-        for i in first...last where itemIndex.isSelectable(at: i) {
+        var copied = CopiedText()
+        for i in first...last {
             if !expandedCopies.isEmpty, let fragment = expandedCopies[i] {
                 copied.append(fragment)
                 continue
@@ -246,10 +246,9 @@ extension DisplayController {
     private func mapPlaceholders<R: Sendable>(
         in range: ClosedRange<Int>, _ transform: @Sendable (Int, any ExpandableDisplayItem) -> R?
     ) -> [Int: R] {
-        guard expandableCount > 0 else { return [:] }
         var placeholders: [(index: Int, item: any ExpandableDisplayItem)] = []
-        for i in range where itemIndex.isSelectable(at: i) {
-            if let placeholder = items[i] as? any ExpandableDisplayItem { placeholders.append((i, placeholder)) }
+        for i in range {
+            if let item = items[i] as? any ExpandableDisplayItem, isSelectable(item) { placeholders.append((i, item)) }
         }
         var byIndex: [Int: R] = [:]
         if placeholders.count >= Self.parallelPlaceholderThreshold {
@@ -319,9 +318,8 @@ extension DisplayController {
         let ctx = context
         let preRendered = mapPlaceholders(in: first...last) { $1.renderedSelectableText(context: ctx) }
         var result = ""
-        result.reserveCapacity(itemIndex.selectableSpan(in: first..<(last + 1)))
         var hasPart = false
-        for i in first...last where itemIndex.isSelectable(at: i) {
+        for i in first...last {
             let source: SelectionSource
             if let rendered = preRendered[i] {
                 source = SelectionSource(rendered: rendered, of: items[i], context: ctx)
@@ -399,13 +397,13 @@ extension DisplayController {
 
     /// Position at offset `0` of the first selectable item in the layout, or `nil` if none exist.
     public var firstTextPosition: TextPosition? {
-        (0..<items.count).first { itemIndex.isSelectable(at: $0) }.map {
+        (0..<items.count).first { isSelectable(at: $0) }.map {
             TextPosition(itemID: itemIndex.ids[$0], offset: 0)
         }
     }
 
     var lastTextPosition: TextPosition? {
-        for i in stride(from: items.count - 1, through: 0, by: -1) where itemIndex.isSelectable(at: i) {
+        for i in stride(from: items.count - 1, through: 0, by: -1) where isSelectable(at: i) {
             if let len = selectableLength(ofItemAt: i) {
                 return TextPosition(itemID: itemIndex.ids[i], offset: len)
             }
@@ -428,7 +426,7 @@ extension DisplayController {
             if off < 0 {
                 guard
                     let prev = stride(from: index - 1, through: 0, by: -1).first(where: {
-                        itemIndex.isSelectable(at: $0)
+                        isSelectable(at: $0)
                     }),
                     let prevLen = selectableLength(ofItemAt: prev)
                 else { return nil }
@@ -437,7 +435,7 @@ extension DisplayController {
             } else if off > len {
                 guard
                     let next = ((index + 1)..<items.count).first(where: {
-                        itemIndex.isSelectable(at: $0)
+                        isSelectable(at: $0)
                     })
                 else { return nil }
                 off -= len + 1
@@ -528,7 +526,7 @@ extension DisplayController {
             }
             remaining -= avail + 1
             var next = current + step
-            while items.indices.contains(next), !itemIndex.isSelectable(at: next) { next += step }
+            while items.indices.contains(next), !isSelectable(at: next) { next += step }
             guard items.indices.contains(next) else {
                 let b = step < 0 ? firstTextPosition : lastTextPosition
                 return b == position ? nil : b
@@ -559,7 +557,7 @@ extension DisplayController {
     /// Returns the UTF-16 range of the segment (or item) bounding `position`, used to keep word
     /// and sentence tokenization from bleeding across adjacent cells or items.
     func tokenBoundaryRange(for position: TextPosition) -> Range<Int>? {
-        guard let i = itemIndex.index(for: position.itemID), itemIndex.isSelectable(at: i) else {
+        guard let i = itemIndex.index(for: position.itemID), isSelectable(at: i) else {
             return nil
         }
         if let segs = (preparedCache[position.itemID]?.content as? any SelectablePreparedItem)?
@@ -580,7 +578,7 @@ extension DisplayController {
         if first == second { return b.offset - a.offset }
         if second < first { return -offset(from: b, to: a) }
         return max(0, (selectableLength(ofItemAt: first) ?? 0) - a.offset)
-            + itemIndex.selectableSpan(in: (first + 1)..<second) + 1 + b.offset
+            + selectableSpan(in: (first + 1)..<second) + 1 + b.offset
     }
 
     /// Returns per-line selection highlight rectangles in document coordinates between ordered
@@ -594,7 +592,7 @@ extension DisplayController {
         let startBound = (index: first, offset: start.offset)
         let endBound = (index: last, offset: end.offset)
         var result: [CGRect] = []
-        for i in first...last where itemIndex.isSelectable(at: i) {
+        for i in first...last where isSelectable(at: i) {
             result.append(
                 contentsOf: selectionRects(
                     inItemAt: i, start: startBound, end: endBound, scrollX: scrollX))
@@ -635,7 +633,7 @@ extension DisplayController {
             x: point.x - tolerance, y: point.y - tolerance,
             width: tolerance * 2, height: tolerance * 2)
         for i in layout.indices(overlapping: probe)
-        where i >= ends.start.index && i <= ends.end.index && itemIndex.isSelectable(at: i) {
+        where i >= ends.start.index && i <= ends.end.index && isSelectable(at: i) {
             if selectionRects(inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX)
                 .contains(where: { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) })
             {
@@ -647,7 +645,7 @@ extension DisplayController {
 
     func firstSelectionRect(scrollX: (String) -> CGFloat = { _ in 0 }) -> CGRect? {
         guard let ends = orderedSelection(), ends.start != ends.end else { return nil }
-        for i in ends.start.index...ends.end.index where itemIndex.isSelectable(at: i) {
+        for i in ends.start.index...ends.end.index where isSelectable(at: i) {
             if let rect = selectionRects(
                 inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX
             ).first {
@@ -679,7 +677,7 @@ extension DisplayController {
             if firstOnly {
                 let startBound = (index: first, offset: start.offset)
                 let endBound = (index: last, offset: end.offset)
-                for i in first...last where itemIndex.isSelectable(at: i) {
+                for i in first...last where isSelectable(at: i) {
                     if let rect = selectionRects(
                         inItemAt: i, start: startBound, end: endBound, scrollX: scrollX
                     ).first {
@@ -770,7 +768,7 @@ extension DisplayController {
                     ))
             }
         }
-        for i in first...last where !itemIndex.isSelectable(at: i) {
+        for i in first...last where !isSelectable(at: i) {
             let itemFrame = layout.frame(forItemAt: i)
             band(to: min(itemFrame.minY, bandsBottom))
             if firstOnly, !result.isEmpty { return result }
@@ -829,7 +827,7 @@ extension DisplayController {
     private func selectableContent(
         ofItemAt index: Int, scrollX: (String) -> CGFloat
     ) -> (content: any SelectablePreparedItem, dx: CGFloat, region: CGRect?)? {
-        guard itemIndex.isSelectable(at: index), let entry = preparedCache[items[index].id],
+        guard isSelectable(at: index), let entry = preparedCache[items[index].id],
             let content = entry.content as? any SelectablePreparedItem
         else { return nil }
         let frame = layout.frame(forItemAt: index)
@@ -854,7 +852,7 @@ extension DisplayController {
             let groupID = items[idx].selectionGroupID
         else { return selectAll() }
         let isSelectableInGroup = {
-            self.items[$0].selectionGroupID == groupID && self.itemIndex.isSelectable(at: $0)
+            self.items[$0].selectionGroupID == groupID && self.isSelectable(at: $0)
         }
         guard let first = items.indices.first(where: isSelectableInGroup),
             let last = items.indices.last(where: isSelectableInGroup),
@@ -999,10 +997,6 @@ private struct CopiedText: Sendable {
     private(set) var text = ""
     private var hasPart = false
     private var owesBlankLine = false
-
-    init(capacity: Int = 0) {
-        if capacity > 0 { text.reserveCapacity(capacity) }
-    }
 
     mutating func append(_ part: String, breakAfter: CopyBreak) {
         append(part, nextOwesBlankLine: !part.isEmpty && breakAfter == .paragraph)

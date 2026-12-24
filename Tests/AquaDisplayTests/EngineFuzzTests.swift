@@ -171,7 +171,7 @@ struct EngineFuzzTests {
         controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 480, height: 5_000))
 
         let selectableIndices = controller.items.indices.filter {
-            controller.isItemSelectable(controller.items[$0])
+            controller.isSelectable(controller.items[$0])
         }
         func randomPosition() -> TextPosition {
             let idx = rng.pick(selectableIndices)

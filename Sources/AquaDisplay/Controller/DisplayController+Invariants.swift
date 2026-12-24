@@ -50,7 +50,7 @@ import Foundation
                         violations.append("selection endpoint \(endpoint.itemID) absent from items")
                         continue
                     }
-                    if itemIndex.isSelectable(at: idx), let len = selectableLength(ofItemAt: idx),
+                    if isSelectable(at: idx), let len = selectableLength(ofItemAt: idx),
                         // An unexpanded placeholder can have more text than it says.
                         endpoint.offset < 0 || endpoint.offset > len
                             && endpoint.offset > selectionSource(ofItemAt: idx)?.text.utf16.count ?? 0
@@ -78,10 +78,6 @@ import Foundation
             }
 
             if checkFullIndex || count <= 512 {
-                let actualExpandables = items.count { $0 is any ExpandableDisplayItem }
-                if expandableCount != actualExpandables {
-                    violations.append("expandableCount \(expandableCount) != \(actualExpandables)")
-                }
                 var firstID: [String: Int] = [:]
                 var firstGroup: [String: Int] = [:]
                 firstID.reserveCapacity(count)

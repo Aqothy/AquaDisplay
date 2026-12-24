@@ -18,6 +18,7 @@ import Testing
         var index = ItemIndex()
         var modelIDs: [String] = []
         var modelGroups: [String] = []
+        var spans = SelectableSpans()
         var modelSpans: [Int] = []
         let idPool = (0..<(seed.isMultiple(of: 2) ? 200 : 20)).map { "id\($0)" }
         let groupPool = (0..<(seed.isMultiple(of: 3) ? 6 : 40)).map { "g\($0)" }
@@ -42,24 +43,26 @@ import Testing
             switch rng.int(in: 0..<10) {
             case 0:
                 let custom = rng.chance(50)
-                let (ids, groups, spans) = randomRun(rng.int(in: 0..<30), customGroups: custom)
-                index.replaceAll(ids: ids, groups: custom ? groups : nil, spans: spans)
+                let (ids, groups, newSpans) = randomRun(rng.int(in: 0..<30), customGroups: custom)
+                index.replaceAll(ids: ids, groups: custom ? groups : nil)
+                spans.forget(after: 0)
                 modelIDs = ids
                 modelGroups = groups
-                modelSpans = spans
+                modelSpans = newSpans
             case 1 where n > 0:
                 let k = rng.int(in: 0..<n)
                 let span = rng.chance(20) ? 0 : 1 + rng.int(in: 0..<40)
-                index.setSelectableSpan(span, at: k)
+                spans.forget(after: k)
                 modelSpans[k] = span
             default:
                 let lo = rng.int(in: 0..<(n + 1))
                 let hi = min(n, lo + rng.int(in: 0..<6))
-                let (ids, groups, spans) = randomRun(rng.int(in: 0..<6), customGroups: rng.chance(60))
-                index.replace(lo..<hi, ids: ids, groups: groups, spans: spans)
+                let (ids, groups, newSpans) = randomRun(rng.int(in: 0..<6), customGroups: rng.chance(60))
+                index.replace(lo..<hi, ids: ids, groups: groups)
+                spans.forget(after: lo)
                 modelIDs.replaceSubrange(lo..<hi, with: ids)
                 modelGroups.replaceSubrange(lo..<hi, with: groups)
-                modelSpans.replaceSubrange(lo..<hi, with: spans)
+                modelSpans.replaceSubrange(lo..<hi, with: newSpans)
             }
 
             #expect(index.ids == modelIDs, "seed \(seed) step \(step)")
@@ -67,12 +70,11 @@ import Testing
             #expect(wrongIDs.isEmpty, "seed \(seed) step \(step)")
             let wrongGroups = groupPool.filter { index.groupStart(for: $0) != modelGroups.firstIndex(of: $0) }
             #expect(wrongGroups.isEmpty, "seed \(seed) step \(step)")
-            #expect(modelSpans.indices.allSatisfy { index.isSelectable(at: $0) == (modelSpans[$0] > 0) })
             let m = modelIDs.count
-            for _ in 0..<3 {
+            for _ in 0..<rng.pick([0, 3]) {
                 let a = rng.int(in: 0..<(m + 1))
                 let b = rng.int(in: a..<(m + 1))
-                #expect(index.selectableSpan(in: a..<b) == modelSpans[a..<b].reduce(0, +))
+                #expect(spans.sum(in: a..<b) { modelSpans[$0] } == modelSpans[a..<b].reduce(0, +))
             }
         }
     }
@@ -407,7 +409,7 @@ struct StateMachineFuzzTests {
                 }
 
             case .selectRange(let aFrac, let bFrac):
-                let selectable = controller.items.indices.filter { controller.itemIndex.isSelectable(at: $0) }
+                let selectable = controller.items.indices.filter { controller.isSelectable(at: $0) }
                 guard !selectable.isEmpty else { break }
                 let ia = selectable[(aFrac * selectable.count) / 100]
                 let ib = selectable[(bFrac * selectable.count) / 100]
@@ -419,7 +421,7 @@ struct StateMachineFuzzTests {
                         focus: TextPosition(itemID: controller.items[ib].id, offset: max(0, lenB - 1))))
 
             case .selectCollapsedCaret(let itemFrac):
-                let selectable = controller.items.indices.filter { controller.itemIndex.isSelectable(at: $0) }
+                let selectable = controller.items.indices.filter { controller.isSelectable(at: $0) }
                 guard !selectable.isEmpty else { break }
                 let idx = selectable[(itemFrac * selectable.count) / 100]
                 let len = controller.selectableLength(ofItemAt: idx) ?? 0

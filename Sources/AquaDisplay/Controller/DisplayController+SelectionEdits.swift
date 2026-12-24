@@ -428,8 +428,8 @@ extension DisplayController {
             let touched = oldParts.isEmpty ? newParts : oldParts
             let before = start.index..<max(start.index, min(end.index + 1, range.lowerBound))
             let after = min(end.index + 1, max(start.index, range.upperBound))..<(end.index + 1)
-            return before.contains { itemIndex.isSelectable(at: $0) }
-                || after.contains { itemIndex.isSelectable(at: $0) }
+            return before.contains { isSelectable(at: $0) }
+                || after.contains { isSelectable(at: $0) }
                 || touched.count > 1 || !touched[0].isEmpty
         }
         // Joined lengths differ whenever the text grows or shrinks, as when streaming, so most
@@ -450,7 +450,7 @@ extension DisplayController {
 
     private func hasSelectedText(from start: SelectionBound, to end: SelectionBound) -> Bool {
         var count = 0
-        for i in start.index...end.index where itemIndex.isSelectable(at: i) {
+        for i in start.index...end.index where isSelectable(at: i) {
             guard
                 let part = selectionSource(ofItemAt: i)?.part(
                     from: i == start.index ? start.offset : nil, to: i == end.index ? end.offset : nil)
@@ -501,7 +501,7 @@ extension DisplayController {
     }
 
     fileprivate func source(ofItemAt index: Int) -> SelectionSource? {
-        itemIndex.isSelectable(at: index) ? selectionSource(ofItemAt: index) : nil
+        isSelectable(at: index) ? selectionSource(ofItemAt: index) : nil
     }
 
     fileprivate func source(
@@ -558,10 +558,9 @@ extension DisplayController {
     func isSelectable(new index: Int) -> Bool {
         let k = index - splice.range.lowerBound
         guard splice.items.indices.contains(k) else {
-            return controller.itemIndex.isSelectable(
-                at: k < 0 ? index : index - splice.items.count + splice.range.count)
+            return controller.isSelectable(at: k < 0 ? index : index - splice.items.count + splice.range.count)
         }
-        return controller.isItemSelectable(splice.items[k])
+        return controller.isSelectable(splice.items[k])
     }
 
     private lazy var newPositions: [String: Int] = {

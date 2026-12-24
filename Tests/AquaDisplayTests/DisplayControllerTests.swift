@@ -1142,7 +1142,6 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
-        #expect(controller.expandableCount == 0)
     }
 
     @Test func frameTickingHostDrainsBatchesPerFrameWithoutPrematureBackfillRefill() async throws {
@@ -1181,7 +1180,6 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
-        #expect(controller.expandableCount == 0)
         #expect(!controller.hasPendingInboxDrain)
         #expect(!host.needsFrameUpdates)
         #expect(controller.backfill == .idle)
@@ -1210,6 +1208,36 @@ struct DisplayControllerTests {
         #expect(evictedIDs == ["item-6", "item-5", "item-4", "item-3", "item-2"])
         #expect(Set(cache.entries.keys) == ["item-0", "item-1", "item-7"])
         #expect(cache.bytes == 300)
+    }
+
+    /// UIKit asks how far a selection is from the start, which may not take the text of the rows after it.
+    @Test func distancesAskOnlyTheRowsUpToThem() {
+        final class Asked: Sendable { let rows = Mutex<Set<String>>([]) }
+        struct Row: SelectableDisplayItem {
+            let id: String
+            let asked: Asked
+            func isContentEqual(to other: any DisplayItem) -> Bool { id == other.id }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 20)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                TextItem(id: id, text: id).prepare(for: constraint, context: context, previous: previous)
+            }
+            func selectableUTF16Length(context: DisplayContext) -> Int? {
+                asked.rows.withLock { _ = $0.insert(id) }
+                return id.utf16.count
+            }
+            func selectableText(context: DisplayContext) -> String? { id }
+        }
+        let asked = Asked()
+        let controller = DisplayController()
+        controller.setItems((0..<1_000).map { Row(id: "\($0)", asked: asked) })
+        #expect(asked.rows.withLock { $0 }.isEmpty)
+        let distance = controller.offset(from: TextPosition(itemID: "0", offset: 0), to: TextPosition(itemID: "20", offset: 1))
+        #expect(distance == (0..<20).reduce(1) { $0 + "\($1)".utf16.count + 1 })
+        #expect(asked.rows.withLock { $0 } == Set((0..<20).map { "\($0)" }))
     }
 
     @Test func updateAndReplacePreparedStampsPostUpdateKeyAndAvoidsTextFallback() async throws {
@@ -1241,7 +1269,10 @@ struct DisplayControllerTests {
             ) -> any DisplayPreparedItem {
                 Prepared(text: text, width: constraint.width, probe: nil)
             }
-            func selectableUTF16Length(context: DisplayContext) -> Int? { text.utf16.count }
+            func selectableUTF16Length(context: DisplayContext) -> Int? {
+                fallbackCalls.calls.withLock { $0 += 1 }
+                return text.utf16.count
+            }
             func selectableText(context: DisplayContext) -> String? {
                 fallbackCalls.calls.withLock { $0 += 1 }
                 return text

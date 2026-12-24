@@ -51,11 +51,11 @@ public final class DisplayController {
     @ObservationIgnored public let configuration: DisplayConfiguration
     @ObservationIgnored public private(set) weak var host: (any DisplayViewportHost)?
     @ObservationIgnored public private(set) var items: [any DisplayItem] = []
-    @ObservationIgnored var expandableCount = 0
     @ObservationIgnored private(set) var itemVersions: [Int] = []
     /// Monotonic counter so a ``LayoutKey`` never matches a previously removed item with the same ID.
     @ObservationIgnored private var lastContentVersion = 0
     @ObservationIgnored var itemIndex = ItemIndex()
+    @ObservationIgnored private var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
     @ObservationIgnored private var isAdjusting = false
@@ -623,12 +623,10 @@ public final class DisplayController {
                 }
                 oldItems = items
                 items = newItems
-                expandableCount = newItems.count { $0 is any ExpandableDisplayItem }
                 itemVersions = versions
-                let hasCustomGroups = newItems.contains { $0.groupID != $0.id }
-                itemIndex.replaceAll(
-                    ids: ids, groups: hasCustomGroups ? newItems.map(\.groupID) : nil,
-                    spans: newItems.map { Self.selectableSpan(for: $0, context: ctx) })
+                let hasCustomGroups = zip(newItems, ids).contains { $0.groupID != $1 }
+                itemIndex.replaceAll(ids: ids, groups: hasCustomGroups ? newItems.map(\.groupID) : nil)
+                selectableSpans.forget(after: 0)
                 layout.replaceSizes(in: 0..<layout.count, with: sizes)
             }
             finishSelectionEdit()
@@ -782,18 +780,11 @@ public final class DisplayController {
                 scrollableRegionOffsets.removeValue(forKey: id)
             }
         }
-        var removedExpandables = 0
-        for i in range where items[i] is any ExpandableDisplayItem { removedExpandables += 1 }
-        var addedExpandables = 0
-        for item in replacement where item is any ExpandableDisplayItem { addedExpandables += 1 }
-        let ctx = context
         changeGeometry(replacingRange: range) {
             items.replaceSubrange(range, with: replacement)
-            expandableCount += addedExpandables - removedExpandables
             itemVersions.replaceSubrange(range, with: newVersions)
-            itemIndex.replace(
-                range, ids: replacement.map(\.id), groups: replacement.map(\.groupID),
-                spans: replacement.map { Self.selectableSpan(for: $0, context: ctx) })
+            itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
+            selectableSpans.forget(after: range.lowerBound)
             layout.replaceSizes(in: range, with: newSizes)
         }
         finishSelectionEdit()
@@ -858,8 +849,6 @@ public final class DisplayController {
                             }
                             discardedItems.append(items[index])
                         }
-                        if items[index] is any ExpandableDisplayItem { expandableCount -= 1 }
-                        if item is any ExpandableDisplayItem { expandableCount += 1 }
                         items[index] = item
                         if let preparedContent {
                             if let currentConstraint {
@@ -878,10 +867,7 @@ public final class DisplayController {
                             resolvedSizes[item.id] = preparedContent.size
                         }
                         groups[index] = itemIndex.groupID(at: index) == item.groupID ? nil : item.groupID
-                        if changed {
-                            itemIndex.setSelectableSpan(
-                                Self.selectableSpan(for: item, context: context), at: index)
-                        }
+                        if changed { selectableSpans.forget(after: index) }
                     }
                     itemIndex.setGroups(groups)
                     if tracksSelection { finishSelectionEdit() }
@@ -933,13 +919,20 @@ public final class DisplayController {
         if old.count > 256 { releaseOffMain(consume old) }
     }
 
-    func isItemSelectable(_ item: any DisplayItem) -> Bool {
+    func isSelectable(_ item: any DisplayItem) -> Bool {
         (item as? any SelectableDisplayItem)?.isSelectable ?? false
     }
 
-    private static func selectableSpan(for item: any DisplayItem, context: DisplayContext) -> Int {
-        guard let s = item as? any SelectableDisplayItem, s.isSelectable else { return 0 }
-        return 1 + (s.selectableUTF16Length(context: context) ?? 0)
+    func isSelectable(at index: Int) -> Bool { isSelectable(items[index]) }
+
+    func selectableSpan(in range: Range<Int>) -> Int {
+        selectableSpans.sum(in: range) { selectableSpan(of: items[$0]) }
+    }
+
+    /// Its length, and 1 for the break to the next item.
+    private func selectableSpan(of item: any DisplayItem) -> Int {
+        guard let item = item as? any SelectableDisplayItem, item.isSelectable else { return 0 }
+        return 1 + (item.selectableUTF16Length(context: context) ?? 0)
     }
 
     func changeGeometry(
@@ -1132,7 +1125,7 @@ public final class DisplayController {
         guard !items.isEmpty, let remembered = rememberedSizes(matching: itemWidth) else { return }
         let hasPrepared = !preparedCache.isEmpty
         let hasMeasured = !measuredItemSizes.isEmpty
-        let hasGroups = expandableCount > 0 && !remembered.groupSizes.isEmpty
+        let hasGroups = !remembered.groupSizes.isEmpty
         var updates: [(index: Int, size: CGSize)] = []
         updates.reserveCapacity(min(items.count, remembered.itemSizes.count + remembered.groupSizes.count))
         for i in items.indices {

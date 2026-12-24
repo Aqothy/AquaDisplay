@@ -250,7 +250,7 @@ struct HostHistoryTests {
                 controller.setAppearance(
                     HostRig.appearance(isDark: !old.isDark, theme: old.theme, themeVersion: old.themeVersion))
             case .select(let from, let to):
-                let selectable = items.indices.filter { controller.itemIndex.isSelectable(at: $0) }
+                let selectable = items.indices.filter { controller.isSelectable(at: $0) }
                 guard !selectable.isEmpty else { break }
                 func end(_ percent: Int) -> TextPosition {
                     let index = selectable[min(selectable.count - 1, selectable.count * percent / 100)]
