@@ -149,8 +149,11 @@
 
         private var clip: NSClipView? { enclosingScrollView?.contentView }
         public var scale: CGFloat { max(1, window?.backingScaleFactor ?? 2) }
+        /// Display P3 or sRGB, whichever is as wide as the display's own space. Core Animation reads the space of every
+        /// band it is given on the main thread, which takes 50 times longer for a display's profile than for a name.
         public var colorSpace: CGColorSpace {
-            window?.colorSpace?.cgColorSpace ?? DisplayRasterizer.defaultColorSpace
+            let isWide = window?.colorSpace?.cgColorSpace?.isWideGamutRGB == true
+            return (isWide ? CGColorSpace(name: CGColorSpace.displayP3) : nil) ?? DisplayRasterizer.defaultColorSpace
         }
         public var deliversFrameTicks: Bool { displayLink != nil }
 
