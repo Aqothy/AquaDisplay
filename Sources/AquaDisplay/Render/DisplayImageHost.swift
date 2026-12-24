@@ -23,6 +23,26 @@ final class DisplayImageLoad {
     }
 }
 
+/// Runs the app's image loads. Decoding keeps a thread busy, and text is laid out and drawn on the few threads that
+/// Swift's tasks share, so it would wait for images decoded there.
+private final class DisplayImageExecutor: TaskExecutor {
+    static let shared = DisplayImageExecutor()
+    private let queue = OperationQueue()
+
+    private init() {
+        queue.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount - 1)
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let isInView = job.priority.rawValue >= TaskPriority.userInitiated.rawValue
+        let job = UnownedJob(job)
+        let operation = BlockOperation { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+        operation.qualityOfService = isInView ? .userInitiated : .utility
+        operation.queuePriority = isInView ? .high : .normal
+        queue.addOperation(operation)
+    }
+}
+
 /// Finds the images for the slots near the view: shown ones, those in the provider's cache, or loaded ones.
 @MainActor
 final class DisplayImageHost {
@@ -162,7 +182,9 @@ final class DisplayImageHost {
 
     private func start(_ load: DisplayImageLoad, provider: any DisplayImageProvider) {
         let (request, priority) = (load.request, load.priority)
-        load.task = Task.detached(priority: priority.taskPriority) { [weak self, weak load] in
+        load.task = Task.detached(
+            executorPreference: DisplayImageExecutor.shared, priority: priority.taskPriority
+        ) { [weak self, weak load] in
             // A fling can pass an image before a thread is free for it.
             guard !Task.isCancelled else { return }
             let image = await provider.loadImage(for: request, priority: priority) { [weak self, weak load] partial in

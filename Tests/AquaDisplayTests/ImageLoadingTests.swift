@@ -147,6 +147,31 @@ struct ImageLoadingTests {
         #expect(provider.loads.withLock { $0.count } < 40)
     }
 
+    /// Decoding keeps its thread busy. Text is laid out and drawn on the threads all of Swift's tasks share.
+    @Test func busyLoadsLeaveTheSharedThreadsFree() async throws {
+        final class BusyProvider: DisplayImageProvider {
+            let running = Atomic(0)
+            let mayEnd = Atomic(false)
+            let deadline = ContinuousClock.now + .seconds(10)
+            func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
+                running.add(1, ordering: .relaxed)
+                while !mayEnd.load(ordering: .relaxed), ContinuousClock.now < deadline { usleep(1000) }
+                return nil
+            }
+        }
+        let provider = BusyProvider()
+        defer { provider.mayEnd.store(true, ordering: .relaxed) }
+        let keys = (0..<100).map { DisplayImageKey("k\($0)") }
+        let list = try await List([Album(id: "a", keys: keys, rowHeight: 3)], provider)
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { provider.running.load(ordering: .relaxed) >= 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        let others = Atomic(0)
+        for _ in 0..<4 { Task.detached(priority: .userInitiated) { others.add(1, ordering: .relaxed) } }
+        for _ in 0..<400 where others.load(ordering: .relaxed) < 4 { usleep(5000) }
+        #expect(others.load(ordering: .relaxed) == 4)
+    }
+
     /// A picture far longer than its slot is decoded smaller than the slot, so its size alone never says it is enough.
     @Test func aThumbnailOfALongScreenshotStaysCachedBesideItsLargeView() throws {
         let cache = DisplayImageCache()
