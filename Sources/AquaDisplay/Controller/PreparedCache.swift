@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 struct PreparedCache: Sendable {
-    static let byteBudget = 32 * 1024 * 1024
-    private static let trimStepBytes = 8 * 1024 * 1024
+    // Some 1,500 rows. Those far from the view are laid out again long before they come back into it.
+    static let byteBudget = 8 * 1024 * 1024
 
     private(set) var entries: [String: PreparedEntry] = [:]
     private(set) var bytes = 0
@@ -74,7 +74,7 @@ struct PreparedCache: Sendable {
         for candidate in candidates where bytes > target {
             if let old = remove(candidate.id) { evicted.append(old) }
         }
-        nextTrimBytes = max(byteBudget, bytes + Self.trimStepBytes)
+        nextTrimBytes = max(byteBudget, bytes + byteBudget / 4)
         return evicted
     }
 
