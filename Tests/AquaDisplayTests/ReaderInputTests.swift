@@ -745,6 +745,46 @@ struct ReaderInputTests {
         #expect(controller.viewportTop == place)
     }
 
+    /// The image a reader sees at a point is the last one drawn there.
+    @Test(arguments: 0..<20)
+    func findsTheImageUnderAPoint(seed: UInt64) async throws {
+        struct Pictures: DisplayItem, Equatable {
+            let id: String
+            let frames: [CGRect]
+            struct Prepared: ImagePreparedItem {
+                let size: CGSize
+                let slots: [DisplayImageSlot]
+                func imageSlots() -> [DisplayImageSlot] { slots }
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+            }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 200)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                Prepared(
+                    size: estimatedSize(for: constraint, context: context),
+                    slots: frames.enumerated().map {
+                        DisplayImageSlot(id: "\($0)", frame: $1, source: .key(PictureProvider.key($0)))
+                    })
+            }
+        }
+        var rng = TestRNG(seed: seed)
+        let frames = (0..<5).map { _ in
+            CGRect(x: rng.int(in: 0..<150), y: rng.int(in: 0..<150), width: rng.int(in: 1..<80), height: rng.int(in: 1..<80))
+        }
+        let rig = await Self.makeRig([TextItem(id: "text", text: "no images"), Pictures(id: "a", frames: frames)])
+        defer { rig.detach() }
+        for _ in 0..<200 {
+            let point = CGPoint(x: rng.int(in: 0..<200), y: rng.int(in: 0..<200))
+            let expected = frames.lastIndex { $0.contains(point) }.map(String.init)
+            #expect(rig.controller.imageSlot(inItem: "a", at: point)?.id == expected)
+        }
+        #expect(rig.controller.imageSlot(inItem: "text", at: .zero) == nil)
+        #expect(rig.controller.imageSlot(inItem: "gone", at: .zero) == nil)
+    }
+
     /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
     @Test(arguments: 0..<12)

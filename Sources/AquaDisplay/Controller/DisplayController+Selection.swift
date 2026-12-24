@@ -149,6 +149,12 @@ extension DisplayController {
         return (items[i].id, CGPoint(x: point.x - frame.minX, y: point.y - frame.minY))
     }
 
+    /// The image of the item with `itemID` at `point`, in the item's coordinates as ``DisplayView/onTapItem`` gets them.
+    public func imageSlot(inItem itemID: String, at point: CGPoint) -> DisplayImageSlot? {
+        (preparedEntry(forItemID: itemID)?.content as? any ImagePreparedItem)?.imageSlots()
+            .last { $0.frame.contains(point) }
+    }
+
     /// Returns the active selection's endpoints sorted in document order as `(index, utf16Offset)`
     /// pairs, or `nil` if there is no selection or either endpoint no longer exists in ``layout``.
     public func orderedSelection() -> (
