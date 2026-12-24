@@ -53,7 +53,7 @@ public struct DisplayView {
 #if os(macOS)
     extension DisplayView: NSViewRepresentable {
         public func makeNSView(context: Context) -> NSScrollView {
-            let scrollView = DisplayDocumentScrollView()
+            let scrollView = NSScrollView()
             scrollView.hasVerticalScroller = true
             scrollView.hasHorizontalScroller = false
             scrollView.drawsBackground = false

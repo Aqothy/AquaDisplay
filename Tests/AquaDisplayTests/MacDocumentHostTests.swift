@@ -68,12 +68,12 @@
     @MainActor
     struct MacDocumentHostTests {
         private func makeHostedView(
-            controller: DisplayController, size: NSSize = NSSize(width: 720, height: 480),
-            scrollView: NSScrollView = NSScrollView()
+            controller: DisplayController, size: NSSize = NSSize(width: 720, height: 480)
         ) -> (window: NSWindow, scrollView: NSScrollView, document: DisplayDocumentView) {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            let scrollView = NSScrollView()
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.hasVerticalScroller = true
             let document = DisplayDocumentView(controller: controller)
@@ -549,7 +549,7 @@
 
         /// VoiceOver reads the items in order, each followed by its overlay as in a table row,
         /// scrolls each element into view as it reaches it, and finds the elements' frames where
-        /// the view has moved them. The scroll view lists the elements, so it is their parent.
+        /// the view has moved them.
         @Test func voiceOverElementsReadInOrderAndScrollIntoView() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
@@ -577,7 +577,7 @@
             #expect(documentFrame(children[0]).maxY <= documentFrame(children[1]).minY + 1)
             let tops = children.map(documentFrame).map(\.minY)
             #expect(tops == tops.sorted())
-            #expect(elements.allSatisfy { $0.accessibilityParent() as? NSScrollView === scrollView })
+            #expect(elements.allSatisfy { $0.accessibilityParent() as? DisplayDocumentView === document })
 
             let last = try #require(elements.last)
             let lastFrame = documentFrame(last)
@@ -589,9 +589,8 @@
             withExtendedLifetime(window) {}
         }
 
-        /// VoiceOver moves through the scroll view's elements in navigation order. With an item
-        /// taller than the view, the order AppKit works out from frames puts the scroller and the
-        /// next item's controls among the items; ``DisplayView``'s scroll view reads them in order.
+        /// VoiceOver moves through elements in navigation order. With an item taller than the view, the order AppKit
+        /// works out from frames puts the next item's controls before it.
         @Test func voiceOverMovesInReadingOrderPastATallItem() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
@@ -599,17 +598,16 @@
             let controller = DisplayController(configuration: config)
             controller.setItems(
                 [60, 900, 60, 60].enumerated().map { AccessibleOverlayItem(id: "o\($0)", height: $1) })
-            let (window, scrollView, document) = makeHostedView(
-                controller: controller, size: NSSize(width: 500, height: 300),
-                scrollView: DisplayDocumentScrollView())
+            let (window, _, document) = makeHostedView(
+                controller: controller, size: NSSize(width: 500, height: 300))
             for _ in 0..<80 where controller.isAwaitingInitialAlignment {
                 try await Task.sleep(for: .milliseconds(10))
             }
             document.overlayProvider = RecordingOverlayProvider()
             document.needsLayout = true
             document.layoutSubtreeIfNeeded()
-            let reading = try #require(scrollView.accessibilityChildren()).map { $0 as AnyObject }
-            let order = try #require(scrollView.accessibilityChildrenInNavigationOrder()).map { $0 as AnyObject }
+            let reading = try #require(document.accessibilityChildren()).map { $0 as AnyObject }
+            let order = try #require(document.accessibilityChildrenInNavigationOrder()).map { $0 as AnyObject }
             #expect(order.elementsEqual(reading, by: ===))
             let labels = order.map { child -> String in
                 if let element = child as? DisplayAccessibilityElement {
@@ -619,7 +617,7 @@
             }
             #expect(
                 labels == [
-                    "Message o0", "Copy o0", "Message o1", "Copy o1", "Message o2", "NSScroller",
+                    "Message o0", "Copy o0", "Message o1", "Copy o1", "Message o2",
                 ])
             withExtendedLifetime(window) {}
         }
@@ -664,7 +662,7 @@
 
         /// VoiceOver scrolls to an element that can't scroll itself, such as a host's button
         /// overlay, from where it sits in the scroll view's contents. Those must be the whole
-        /// document, not the elements listed near the view.
+        /// document, not the elements listed near the view, in any scroll view an app uses.
         @Test func voiceOverSeesTheWholeDocumentAsTheScrollViewsContents() async throws {
             let config = DisplayConfiguration(
                 layout: ListLayout(maxWidth: 400, horizontalPadding: 16), laysOutItems: true,
@@ -672,8 +670,7 @@
             let controller = DisplayController(configuration: config)
             controller.setItems((0..<200).map { AccessibleOverlayItem(id: "o\($0)", height: 60) })
             let (window, scrollView, document) = makeHostedView(
-                controller: controller, size: NSSize(width: 500, height: 300),
-                scrollView: DisplayDocumentScrollView())
+                controller: controller, size: NSSize(width: 500, height: 300))
             for _ in 0..<80 where controller.isAwaitingInitialAlignment {
                 try await Task.sleep(for: .milliseconds(10))
             }

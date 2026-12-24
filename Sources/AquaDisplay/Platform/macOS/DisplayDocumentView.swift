@@ -538,27 +538,6 @@
         }
     }
 
-    /// The scroll view ``DisplayView`` hosts its document in.
-    ///
-    /// VoiceOver moves through a scroll view's elements in its navigation order, which AppKit works
-    /// out from their frames: an item taller than the view comes after the items below its middle,
-    /// and controls on an item come before or after its text depending on their sizes. This one
-    /// gives VoiceOver the document's reading order, followed by the scrollers.
-    ///
-    /// To show an element that can't scroll itself into view, such as a host's button overlay,
-    /// VoiceOver sets the scroller from where the element sits in the scroll view's contents.
-    /// AppKit reports the elements listed near the view as the contents, so in a long document
-    /// VoiceOver scrolled millions of points away; this one reports the whole document.
-    final class DisplayDocumentScrollView: NSScrollView {
-        override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
-            accessibilityChildren()?.compactMap { $0 as? any NSAccessibilityElementProtocol }
-        }
-
-        override func accessibilityContents() -> [Any]? {
-            documentView.map { [$0] } ?? super.accessibilityContents()
-        }
-    }
-
     final class DisplayAccessibilityElement: NSAccessibilityElement, NSAccessibilityElementProtocol {
         var onPress: (@MainActor () -> Void)?
         var screenFrame: (@MainActor () -> NSRect?)?
@@ -596,7 +575,10 @@
     }
 
     extension DisplayDocumentView {
-        public override func isAccessibilityElement() -> Bool { false }
+        /// An element of its own, as a table view is, so that any scroll view it is in reports the whole document as its
+        /// contents. VoiceOver scrolls by those to show an element that can't scroll itself into view, such as a host's
+        /// button overlay; an ignored view's contents are the elements it lists, which are only those near the view.
+        public override func isAccessibilityElement() -> Bool { true }
 
         public override func accessibilityRole() -> NSAccessibility.Role? { .group }
 
@@ -609,13 +591,11 @@
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
                 around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height))
-            // This view is ignored, so the scroll view lists the elements and is their parent.
-            let parent = NSAccessibility.unignoredAncestor(of: self) ?? self
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
             var ordered: [(origin: CGPoint, element: Any)] = items.map { item in
                 let element = accessibilityElementsByID[item.id] ?? DisplayAccessibilityElement()
-                element.setAccessibilityParent(parent)
+                element.setAccessibilityParent(self)
                 element.screenFrame = { [weak self, id = item.id] in self?.screenFrame(ofItem: id) }
                 element.onScrollToVisible = { [weak self, id = item.id] in
                     self?.scrollItemToVisible(id)
@@ -683,9 +663,7 @@
             var frame = controller.layout.frame(forItemAt: index)
             frame.size.height = min(frame.height, visible.height)
             guard !visible.contains(frame), scrollToVisible(frame) else { return }
-            if let parent = NSAccessibility.unignoredAncestor(of: self) {
-                NSAccessibility.post(element: parent, notification: .layoutChanged)
-            }
+            NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }
 #endif

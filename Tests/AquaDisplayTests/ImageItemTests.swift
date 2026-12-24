@@ -86,7 +86,7 @@ struct ImageItemTests {
                 ImageItem(id: "photo", image: img, cornerRadius: 8, accessibilityLabel: "Sunset")
             ])
 
-            let scrollView = DisplayDocumentScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+            let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
             let documentView = DisplayDocumentView(controller: controller)
             scrollView.documentView = documentView
             let window = NSWindow(
