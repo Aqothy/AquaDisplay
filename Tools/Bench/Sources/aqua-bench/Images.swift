@@ -118,7 +118,7 @@ private func footprintMB() -> Double {
 
 @MainActor func runImages() async {
     let picture = DisplayImageDecoder.prepareForDisplay(photo(width: 800, height: 600))
-    let rounds = 7
+    let rounds = 4
     var samples: [String: [Double]] = [:]
     var order: [String] = []
     func note(_ name: String, _ value: Double) {
@@ -209,7 +209,7 @@ private func footprintMB() -> Double {
         note("images: photos shown after a fling", (ContinuousClock.now - start) / .milliseconds(1))
         c.detach(host)
         host.mounter.imageHost.tearDown()
-        try? await Task.sleep(for: .milliseconds(1500))
+        try? await Task.sleep(for: .milliseconds(500))
     }
     func fromDisk() -> URLDisplayImageProvider {
         URLDisplayImageProvider(session: .shared, cache: DisplayImageCache(maxBytes: 0)) { request in

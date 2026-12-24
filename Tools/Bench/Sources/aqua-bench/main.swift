@@ -41,18 +41,13 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
     func renderedSelectableText(context: DisplayContext) -> String? { parts.joined(separator: "\n") }
 }
 
-/// Median of `rounds` timings of `iterations` calls, in microseconds per call.
+/// Median of `rounds` timings, in microseconds per call. A round is `iterations` calls, or as many as 20 ms have room
+/// for, which is long enough to be exact.
 @MainActor func measure(_ name: String, iterations: Int, rounds: Int = 15, _ body: () -> Void) {
-    for _ in 0..<max(1, iterations / 10) { body() }
-    var samples: [Double] = []
-    for _ in 0..<rounds {
-        let start = ContinuousClock.now
-        for _ in 0..<iterations { body() }
-        let elapsed = ContinuousClock.now - start
-        samples.append(Double(elapsed.components.attoseconds) / 1e12 / Double(iterations)
-            + Double(elapsed.components.seconds) * 1e6 / Double(iterations))
-    }
-    samples.sort()
+    func perCall(_ calls: Int) -> Double { time { for _ in 0..<calls { body() } } * 1e3 / Double(calls) }
+    let warm = perCall(max(1, iterations / 10))
+    let calls = min(iterations, max(1, Int(20_000 / warm)))
+    let samples = (0..<rounds).map { _ in perCall(calls) }.sorted()
     print(String(format: "%-44@ %10.3f us  (min %.3f)", name as NSString, samples[samples.count / 2], samples[0]))
 }
 
@@ -189,6 +184,7 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
 }
 
 // Anything else filters the benchmarks above by name.
+setlinebuf(stdout)
 Task { @MainActor in
     switch CommandLine.arguments.dropFirst().first {
     case "fastpaths": runFastPaths()

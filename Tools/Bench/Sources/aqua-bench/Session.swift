@@ -93,7 +93,7 @@ func prose(_ n: Int) -> String {
 }
 
 @MainActor func runSession() async {
-    let rounds = 7
+    let rounds = 4
     var reveal: [Double] = [], settleAll: [Double] = [], scroll: [Double] = [], stream: [Double] = []
     var relayout: [Double] = [], selectCopy: [Double] = []
     for _ in 0..<rounds {
