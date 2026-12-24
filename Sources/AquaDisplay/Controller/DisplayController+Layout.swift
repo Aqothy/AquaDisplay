@@ -256,14 +256,14 @@ extension DisplayController {
     static let trimDistanceScreens: CGFloat = 2
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
-    func viewportDidMove() {
+    func viewportDidMove(jumped: Bool? = nil) {
         notifyEdgeProximityIfNeeded()
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         // A taller view reaches past the prepared screens just as one that scrolled does.
         let moved = max(abs(viewportTop - lastScheduledTop), viewport.visibleHeight - lastScheduledHeight)
         let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
         if shouldReschedule { backfill = .needsRebuild }
-        noteActivity()
+        noteActivity(jumped: jumped)
         if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
         if shouldReschedule { scheduleWork() }
     }
@@ -317,8 +317,9 @@ extension DisplayController {
     var isLiveWidthResizing: Bool { isLiveResizing && liveResizeChangedWidth }
     var isLiveScrolling: Bool { host?.isLiveScrolling ?? false }
     var isResizing: Bool { isLiveWidthResizing || activity.widthChanged }
+    var drawsOnlyVisible: Bool { isLiveWidthResizing || activity.drawsOnlyVisible }
 
-    func noteActivity(widthChanged: Bool = false) {
+    func noteActivity(widthChanged: Bool = false, jumped: Bool? = nil) {
         guard configuration.laysOutItems, !isAwaitingInitialAlignment else { return }
         if widthChanged { backfill = .needsRebuild }
         guard host?.deliversFrameTicks == true else {
@@ -328,7 +329,7 @@ extension DisplayController {
         }
         activity = .active(
             quietFramesRemaining: Self.quietFramesToResume,
-            widthChanged: widthChanged || activity.widthChanged)
+            widthChanged: widthChanged || activity.widthChanged, jumped: jumped ?? activity.jumped)
         setBackfillPaused(true)
     }
 
@@ -340,38 +341,46 @@ extension DisplayController {
             // Resumes work held by a gesture whose end the host didn't report.
             if isBackfillHeldForNothing { syncBackfillPause() }
             updateFrameUpdates()
-        case .active(let remaining, let widthChanged) where remaining > 1:
-            activity = .active(quietFramesRemaining: remaining - 1, widthChanged: widthChanged)
-        case .active(_, let widthChanged):
-            activity = .idle
-            syncBackfillPause()
-            updateFrameUpdates()
-            if widthChanged { requestPlacement() }
+        case .active(let remaining, let widthChanged, let jumped) where remaining > 1:
+            activity = .active(quietFramesRemaining: remaining - 1, widthChanged: widthChanged, jumped: jumped)
+        case .active:
+            endActivity()
         }
+    }
+
+    private func endActivity() {
+        let waited = activity.drawsOnlyVisible
+        activity = .idle
+        resumeOffscreenWork(waited: waited)
+    }
+
+    /// `waited` if nothing beyond the view was laid out or drawn so far.
+    private func resumeOffscreenWork(waited: Bool) {
+        syncBackfillPause()
+        updateFrameUpdates()
+        guard waited else { return }
+        scheduleWork()
+        requestPlacement()
     }
 
     /// Runs the offscreen work a live resize held back, at the final width. Hosts call this when
     /// ``DisplayViewportHost/inLiveResize`` turns false.
     public func liveResizeDidEnd() {
         guard !isLiveResizing else { return }
-        let wasWidthResizing = liveResizeChangedWidth || activity.widthChanged
+        let waited = liveResizeChangedWidth || activity.drawsOnlyVisible
         liveResizeChangedWidth = false
         activity =
             isLiveScrolling
-            ? .active(quietFramesRemaining: Self.quietFramesToResume, widthChanged: false)
+            ? .active(quietFramesRemaining: Self.quietFramesToResume, widthChanged: false, jumped: activity.jumped)
             : .idle
-        syncBackfillPause()
-        updateFrameUpdates()
-        if wasWidthResizing { requestPlacement() }
+        resumeOffscreenWork(waited: waited)
     }
 
     /// Runs the offscreen work a live scroll held back. Hosts without frame ticks call this when
     /// ``DisplayViewportHost/isLiveScrolling`` turns false.
     public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
-        if !isLiveWidthResizing, !activity.widthChanged { activity = .idle }
-        syncBackfillPause()
-        updateFrameUpdates()
+        if isLiveWidthResizing || activity.widthChanged { resumeOffscreenWork(waited: false) } else { endActivity() }
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
@@ -442,7 +451,9 @@ extension DisplayController {
         let maxY = top + screen + below * screen
         let workRect = CGRect(
             x: 0, y: minY, width: max(1, viewport.size.width), height: max(1, maxY - minY))
-        let urgentJobs = layout.indices(overlapping: workRect).compactMap {
+        // The frame itself lays out the rows in view, so there is nothing to do for one that wants no others.
+        let indices = drawsOnlyVisible ? [] : layout.indices(overlapping: workRect)
+        let urgentJobs = indices.compactMap {
             job(for: $0, priority: viewportDistance(ofItemAt: $0, top: top, screen: screen))
         }
         urgentGeneration &+= 1

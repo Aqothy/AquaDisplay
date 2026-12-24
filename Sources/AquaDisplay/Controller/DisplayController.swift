@@ -136,12 +136,21 @@ public final class DisplayController {
     static let revealTimeout: Duration = .seconds(1)
     enum Activity: Equatable {
         case idle
-        case active(quietFramesRemaining: Int, widthChanged: Bool)
+        case active(quietFramesRemaining: Int, widthChanged: Bool, jumped: Bool)
 
         var widthChanged: Bool {
-            if case .active(_, let changed) = self { return changed }
+            if case .active(_, let changed, _) = self { return changed }
             return false
         }
+
+        /// The reader last moved by more than a screen, as when dragging the scroller.
+        var jumped: Bool {
+            if case .active(_, _, let jumped) = self { return jumped }
+            return false
+        }
+
+        /// The next width or jump would leave behind whatever is drawn beyond the view. It is drawn once the view rests.
+        var drawsOnlyVisible: Bool { widthChanged || jumped }
     }
 
     enum BackfillState: Equatable {
@@ -523,7 +532,7 @@ public final class DisplayController {
             onReaderScroll?(scroll)
         }
         updateEndVisibility()
-        viewportDidMove()
+        viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
     }
 
     private func viewportBecameAvailable(_ viewport: DisplayViewport) {

@@ -1,5 +1,6 @@
 #if os(macOS)
     import AppKit
+    import AquaText
     import CoreGraphics
     import Foundation
     import Synchronization
@@ -118,6 +119,78 @@
                 #expect(scrolls.count == 1)
                 #expect(!controller.follow.isFollowing)
                 #expect(controller.activity != .idle)
+            }
+        }
+
+        /// The frame after a jump lays out the rows in view itself.
+        @Test func jumpsLayOutEachRowOnce() async throws {
+            let laidOut = Mutex<[String: Int]>([:])
+            struct Counted: DisplayItem {
+                let id: String
+                let count: @Sendable (String) -> Void
+                func isContentEqual(to other: any DisplayItem) -> Bool { id == other.id }
+                func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                    CGSize(width: constraint.width, height: 20)
+                }
+                func prepare(
+                    for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+                ) -> any DisplayPreparedItem {
+                    count(id)
+                    return TextItem(id: id, text: id, options: TextLayoutOptions(fixedLineHeight: 20))
+                        .prepare(for: constraint, context: context, previous: previous)
+                }
+            }
+            let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
+            controller.setItems(
+                (0..<5_000).map { Counted(id: "m\($0)") { id in laidOut.withLock { $0[id, default: 0] += 1 } } })
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<200 where controller.backfill != .idle { try await Task.sleep(for: .milliseconds(10)) }
+            laidOut.withLock { $0 = [:] }
+            for step in 1...30 {
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: step * 2_000))
+                document.layoutSubtreeIfNeeded()
+                await controller.queue.drainMailbox()
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(laidOut.withLock { $0.filter { $0.value > 1 } }.isEmpty)
+            withExtendedLifetime(window) {}
+        }
+
+        /// Rows beyond the view are drawn ahead of a scroll, but not while the reader jumps around, as the next jump
+        /// would leave them behind.
+        @Test func jumpsDrawOnlyWhatShows() async throws {
+            let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
+            controller.setItems((0..<400).map { TextItem(id: "m\($0)", text: "Message \($0)") })
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
+            func hidden() -> Int {
+                let layers = document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? []
+                return layers.count { !$0.isHidden && !$0.frame.intersects(scrollView.documentVisibleRect) }
+            }
+            func scroll(to top: CGFloat) {
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: top))
+                document.layoutSubtreeIfNeeded()
+            }
+            withExtendedLifetime(window) {
+                for (index, item) in controller.items.enumerated() {
+                    let key = controller.currentKey(forItemAt: index)
+                    let content = item.prepare(for: key.constraint, context: controller.context, previous: nil)
+                    controller.storePreparedItem(PreparedEntry(itemID: item.id, key: key, content: content))
+                }
+                for top in [5_500, 4_000, 2_500, 1_000] as [CGFloat] {
+                    scroll(to: top)
+                    #expect(hidden() == 0)
+                }
+                // Reading on from there.
+                scroll(to: controller.viewportTop + 100)
+                #expect(hidden() > 0)
+                // Resting there.
+                scroll(to: 5_500)
+                #expect(hidden() == 0)
+                for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
+                document.layoutSubtreeIfNeeded()
+                #expect(hidden() > 0)
             }
         }
 

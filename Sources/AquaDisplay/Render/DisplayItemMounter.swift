@@ -43,7 +43,7 @@ final class DisplayItemMounter {
     private var placedWidth: CGFloat = 0
     private var readySpan: ClosedRange<CGFloat>?
     private var preparedRect: CGRect = .null
-    private var placedDuringResize = false
+    private var placedOnlyVisible = false
     var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
     var drawsSelection = true
     var tracksPlacementMetrics = false
@@ -109,7 +109,7 @@ final class DisplayItemMounter {
         let screen = max(1, visible.height)
         let step = Self.placementStepScreens * screen
         if abs(visible.minY - placedTop) > step { return true }
-        if !placedDuringResize, !preparedRect.isNull {
+        if !placedOnlyVisible, !preparedRect.isNull {
             let nearVisible = visible.insetBy(dx: 0, dy: -Self.preparedPlacementScreens * screen)
             if preparedRect.intersects(nearVisible) {
                 let coveredMinY = placedDrawn.minY - step
@@ -145,8 +145,8 @@ final class DisplayItemMounter {
         var drawn = CGRect(
             x: 0, y: visible.minY - (downward ? Self.drawnScreensBehind : Self.drawnScreensAhead) * screen,
             width: documentWidth, height: visible.height + (Self.drawnScreensAhead + Self.drawnScreensBehind) * screen)
-        placedDuringResize = controller.isResizing
-        if controller.isResizing {
+        placedOnlyVisible = controller.drawsOnlyVisible
+        if placedOnlyVisible {
             drawn = CGRect(x: 0, y: visible.minY, width: documentWidth, height: visible.height)
         } else if !preparedRect.isNull, preparedRect.height > 0 {
             let limit = visible.insetBy(dx: 0, dy: -Self.preparedDrawScreens * screen)
