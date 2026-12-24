@@ -726,6 +726,7 @@
                 // Mount items once while overlayProvider is still nil, then attach provider late.
                 document.needsLayout = true
                 document.layoutSubtreeIfNeeded()
+                document.overlayHost.isVoiceOverOn = { false }
                 document.overlayProvider = provider
                 document.layoutSubtreeIfNeeded()
                 let initialCreated = provider.createdCount
@@ -770,6 +771,8 @@
                     recycled.append(view)
                 }
             }
+
+            host.isVoiceOverOn = { false }
 
             // 1. Late provider assignment mounts overlays cleanly.
             let slotA = DisplayOverlaySlot(

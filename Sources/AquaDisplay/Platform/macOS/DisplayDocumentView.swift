@@ -88,7 +88,7 @@
 
         private let itemsView = DisplayItemsView()
         private let overlaysView = OverlaysContainerView()
-        private let overlayHost: DisplayOverlayHost
+        let overlayHost: DisplayOverlayHost
         let mounter: DisplayItemMounter
         var scrollableRegions: [String: DisplayScrollableRegionView] = [:]
         private var scrollableRegionPool: [DisplayScrollableRegionView] = []
