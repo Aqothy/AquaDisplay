@@ -365,6 +365,52 @@ struct ReaderInputTests {
             }
         }
 
+        /// A selection dragged past the side of a block that scrolls sideways scrolls it, and reaches its end.
+        @Test
+        func draggingPastTheSideOfAWideBlockScrollsIt() async throws {
+            let code = "start " + String(repeating: "x", count: 200) + " end"
+            let rig = await Self.makeRig([WideCodeTestItem(id: "a", code: code), TextItem(id: "b", text: "below")])
+            defer { rig.detach() }
+            let anchor = DisplaySelection(caret: TextPosition(itemID: "a", offset: 0))
+            let line = try #require(rig.controller.caretRect(for: anchor.anchor)).midY
+            let region = try #require(rig.view.scrollableRegions["a"])
+            for (x, end) in [(CGFloat(260), code.utf16.count), (-40, 0)] {
+                let pointer = try Self.event(.leftMouseDragged, at: CGPoint(x: x, y: line), in: rig)
+                for _ in 0..<500 where rig.controller.selection?.focus.offset != end || x < 0 && region.scrollX > 0 {
+                    rig.view.dragTick(anchor, granularity: .character, pointer: pointer)
+                }
+                #expect((rig.controller.selection?.focus.offset ?? 0) == end)
+                #expect(x > 0 ? region.scrollX > 500 : region.scrollX == 0)
+            }
+        }
+
+        /// A selection dragged down from such a block scrolls the document as from any row, and never the block, not
+        /// even once it is out of view.
+        @Test
+        func draggingDownFromAWideBlockScrollsOnlyTheDocument() async throws {
+            let block = WideCodeTestItem(id: "a", code: String(repeating: "x", count: 200))
+            let rows = [block] + (0..<40).map { TextItem(id: "\($0)", text: "row") } as [any DisplayItem]
+            var tops: [[CGFloat]] = []
+            for id in ["a", "0"] {
+                let rig = await Self.makeRig(rows)
+                defer { rig.detach() }
+                let region = try #require(rig.view.scrollableRegions["a"])
+                let anchor = DisplaySelection(caret: TextPosition(itemID: id, offset: 0))
+                var seen: [CGFloat] = []
+                for (x, y) in [(CGFloat(50), CGFloat(330)), (260, 330), (50, 150)] {
+                    let pointer = try Self.event(
+                        .leftMouseDragged, at: CGPoint(x: x, y: rig.view.visibleRect.minY + y), in: rig)
+                    for _ in 0..<4 {
+                        rig.view.dragTick(anchor, granularity: .character, pointer: pointer)
+                        seen.append(rig.controller.viewportTop)
+                        #expect(region.scrollX == 0)
+                    }
+                }
+                tops.append(seen)
+            }
+            #expect(tops[0] == tops[1] && tops[0].last ?? 0 > 200)
+        }
+
         /// The word a drag began on stays selected wherever the pointer goes.
         @Test(arguments: [("alpha beta gamma", "beta"), ("foo-bar", "bar"), ("日本語を勉強する", "勉強")])
         func wordDragsKeepTheirWord(text: String, word: String) async throws {

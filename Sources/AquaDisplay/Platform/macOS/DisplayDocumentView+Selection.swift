@@ -116,10 +116,7 @@
                         event.locationInWindow.y - down.locationInWindow.y)
                     if !dragged, moved < Self.dragThreshold { continue }
                     dragged = true
-                    _ = autoscroll(with: event)
-                    extend(
-                        currentAnchor, granularity: granularity,
-                        to: convert(event.locationInWindow, from: nil))
+                    dragTick(currentAnchor, granularity: granularity, pointer: event)
                 case .periodic:
                     guard dragged else { continue }
                     dragTick(currentAnchor, granularity: granularity, pointer: last)
@@ -138,12 +135,19 @@
             }
         }
 
-        /// One periodic tick of a selection drag, with the pointer where `pointer` left it:
-        /// autoscrolls toward it, then extends the selection to what lies under it whether or not
-        /// that scrolled, as browsers and text views do. Text streamed in under a resting pointer,
-        /// or the view following the end, changes what is there without any autoscroll.
+        /// One step of a selection drag, with the pointer where `pointer` left it: autoscrolls toward it,
+        /// then extends the selection to what lies under it whether or not that scrolled, as browsers and
+        /// text views do. Text streamed in under a resting pointer, or the view following the end, changes
+        /// what is there without any autoscroll.
+        ///
+        /// If the document doesn't scroll, the sideways-scrolling block the drag began in can. AppKit
+        /// scrolls a block that is out of view to a wrong place.
         func dragTick(_ anchor: DisplaySelection, granularity: Granularity, pointer: NSEvent) {
-            _ = autoscroll(with: pointer)
+            if !autoscroll(with: pointer), let block = scrollableRegions[anchor.anchor.itemID]?.documentView,
+                !block.visibleRect.isEmpty
+            {
+                _ = block.autoscroll(with: pointer)
+            }
             extend(anchor, granularity: granularity, to: convert(pointer.locationInWindow, from: nil))
         }
 
