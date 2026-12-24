@@ -22,18 +22,34 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
 
     public let cache: DisplayImageCache
 
+    /// A download, as urgent as the most urgent request that waits for it.
+    private struct Download {
+        let tracker: TaskTracker
+        let task: Task<Data?, Never>
+        var waiting: [UUID: (request: DisplayImageRequest, priority: DisplayImagePriority)] = [:] {
+            didSet { if let priority = waiting.values.map(\.priority).max() { tracker.setPriority(priority) } }
+        }
+    }
+
     // Holds a load's `URLSessionTask` so ``updatePriority(_:for:)`` can re-prioritize it, and
     // cancels responses over `maxBytes` as they arrive instead of buffering them whole.
     private final class TaskTracker: NSObject, URLSessionTaskDelegate, Sendable {
         private let maxBytes: Int?
-        private let state: Mutex<(priority: Float, task: URLSessionTask?, sizeObservation: NSKeyValueObservation?)>
+        private let state = Mutex<
+            (priority: Float, task: URLSessionTask?, sizeObservation: NSKeyValueObservation?)
+        >((URLSessionTask.lowPriority, nil, nil))
 
-        init(priority: Float, maxBytes: Int?) {
+        init(maxBytes: Int?) {
             self.maxBytes = maxBytes
-            state = Mutex((priority, nil, nil))
         }
 
-        func setPriority(_ priority: Float) {
+        func setPriority(_ priority: DisplayImagePriority) {
+            let priority =
+                switch priority {
+                case .visible: URLSessionTask.highPriority
+                case .nearby: URLSessionTask.defaultPriority
+                case .prefetch: URLSessionTask.lowPriority
+                }
             state.withLock { st in
                 st.priority = priority
                 st.task?.priority = priority
@@ -61,7 +77,7 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
     private let ownsSession: Bool
     private let decoderOptions: DisplayImageDecoder.Options
     private let requestBuilder: @Sendable (DisplayImageRequest) -> URLRequest?
-    private let trackers = Mutex<[DisplayImageRequest: [TaskTracker]]>([:])
+    private let downloads = Mutex<[URLRequest: Download]>([:])
 
     /// Creates a provider with a dedicated `URLSession`, disk-only `URLCache`, and decoded
     /// ``DisplayImageCache``.
@@ -75,8 +91,9 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
         let config = URLSessionConfiguration.default
         // Memory caching is owned by `DisplayImageCache` (decoded `IOSurface`-backed bitmaps),
         // so `URLCache` keeps 0 bytes in RAM and uses disk storage only for encoded HTTP responses.
-        config.urlCache = Self.makeDiskCache(diskCapacity: max(0, diskCacheBytes))
-        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = URLCache(
+            memoryCapacity: 0, diskCapacity: diskCacheBytes,
+            directory: .cachesDirectory.appending(path: "AquaDisplayImageCache", directoryHint: .isDirectory))
         let session = URLSession(configuration: config)
         self.init(
             session: session,
@@ -113,7 +130,7 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
         self.ownsSession = ownsSession
         self.cache = cache
         self.decoderOptions = decoderOptions
-        self.requestBuilder = requestBuilder ?? Self.defaultRequestBuilder
+        self.requestBuilder = requestBuilder ?? { URL(string: $0.key.rawValue).map { URLRequest(url: $0) } }
     }
 
     deinit {
@@ -141,22 +158,12 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
         if url.isFileURL {
             decoded = try? DisplayImageDecoder.decode(url: url, for: request, options: decoderOptions)
         } else {
-            let tracker = TaskTracker(
-                priority: Self.urlSessionPriority(for: priority), maxBytes: decoderOptions.maxDataBytes)
-            trackers.withLock { $0[request, default: []].append(tracker) }
-            defer {
-                trackers.withLock { table in
-                    table[request]?.removeAll { $0 === tracker }
-                    if table[request]?.isEmpty == true { table[request] = nil }
-                }
-            }
-            guard let (data, response) = try? await session.data(for: urlRequest, delegate: tracker),
-                (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                !Task.isCancelled
+            guard let data = await data(for: urlRequest, wantedBy: request, priority: priority), !Task.isCancelled
             else { return nil }
             decoded = try? DisplayImageDecoder.decode(data: data, for: request, options: decoderOptions)
         }
-        guard !Task.isCancelled, let decoded else { return nil }
+        // Kept even if the slot is gone by now: the work is done, and the reader may come back.
+        guard let decoded else { return nil }
         cache.insert(decoded, for: request)
         return decoded
     }
@@ -164,33 +171,56 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
     @MainActor public func updatePriority(
         _ priority: DisplayImagePriority, for request: DisplayImageRequest
     ) {
-        let urlPriority = Self.urlSessionPriority(for: priority)
-        for tracker in trackers.withLock({ $0[request] ?? [] }) { tracker.setPriority(urlPriority) }
+        downloads.withLock { downloads in
+            for (key, download) in downloads {
+                for (id, waiting) in download.waiting where waiting.request == request {
+                    downloads[key]?.waiting[id]?.priority = priority
+                }
+            }
+        }
     }
 
-    private static func defaultRequestBuilder(_ request: DisplayImageRequest) -> URLRequest? {
-        guard let url = URL(string: request.key.rawValue),
-            let scheme = url.scheme?.lowercased(),
-            scheme == "https" || scheme == "http" || scheme == "file"
+    /// How many requests wait for a download.
+    var waitingCount: Int { downloads.withLock { $0.values.reduce(0) { $0 + $1.waiting.count } } }
+
+    /// Downloads `urlRequest` once for all the requests that want it at the same time.
+    private func data(
+        for urlRequest: URLRequest, wantedBy request: DisplayImageRequest, priority: DisplayImagePriority
+    ) async -> Data? {
+        let id = UUID()
+        let download = downloads.withLock { downloads in
+            var download = downloads[urlRequest] ?? startDownload(urlRequest)
+            download.waiting[id] = (request, priority)
+            downloads[urlRequest] = download
+            return download
+        }
+        return await withTaskCancellationHandler {
+            await download.task.value
+        } onCancel: {
+            downloads.withLock { downloads in
+                guard downloads[urlRequest]?.waiting.removeValue(forKey: id) != nil,
+                    downloads[urlRequest]?.waiting.isEmpty == true
+                else { return }
+                downloads[urlRequest] = nil
+                download.task.cancel()
+            }
+        }
+    }
+
+    private func startDownload(_ urlRequest: URLRequest) -> Download {
+        let tracker = TaskTracker(maxBytes: decoderOptions.maxDataBytes)
+        let task = Task {
+            let data = await fetch(urlRequest, tracker: tracker)
+            downloads.withLock { if $0[urlRequest]?.tracker === tracker { $0[urlRequest] = nil } }
+            return data
+        }
+        return Download(tracker: tracker, task: task)
+    }
+
+    private func fetch(_ urlRequest: URLRequest, tracker: TaskTracker) async -> Data? {
+        guard let (data, response) = try? await session.data(for: urlRequest, delegate: tracker),
+            (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 200)
         else { return nil }
-        return URLRequest(url: url)
-    }
-
-    private static func urlSessionPriority(for priority: DisplayImagePriority) -> Float {
-        switch priority {
-        case .visible: URLSessionTask.highPriority
-        case .nearby: URLSessionTask.defaultPriority
-        case .prefetch: URLSessionTask.lowPriority
-        }
-    }
-
-    private static func makeDiskCache(diskCapacity: Int) -> URLCache {
-        guard diskCapacity > 0,
-            let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-        else {
-            return URLCache(memoryCapacity: 0, diskCapacity: 0)
-        }
-        let directory = cachesDir.appendingPathComponent("AquaDisplayImageCache", isDirectory: true)
-        return URLCache(memoryCapacity: 0, diskCapacity: diskCapacity, directory: directory)
+        return data
     }
 }

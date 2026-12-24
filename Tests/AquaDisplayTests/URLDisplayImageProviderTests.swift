@@ -235,4 +235,64 @@ struct URLDisplayImageProviderTests {
         // The response never finishes, so returning at all means the download was cancelled.
         #expect(await provider.loadImage(for: request, priority: .visible) == nil)
     }
+
+    nonisolated private static let scale = max(
+        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+
+    /// Requests for one file at any sizes share its download, which ends early only if none wants it any more.
+    @Test(arguments: 0..<UInt64(20 * scale))
+    func oneDownloadServesAllThatWantIt(seed: UInt64) async throws {
+        var rng = TestRNG(seed: 0x0DD_10AD ^ seed)
+        let url = try #require(URL(string: "https://example.test/shared-\(UUID().uuidString).png"))
+        let png = try makePNGData(width: 400, height: 400, r: 0, g: 1, b: 0)
+        StubURLProtocol.state.withLock { st in
+            st.holdURLs.insert(url)
+            st.responses[url] = .init(statusCode: 200, data: png, headers: [:])
+        }
+        let (provider, session) = makeStubProvider()
+        defer { session.invalidateAndCancel() }
+        let cancelsAll = rng.chance(30)
+        let loads = (0..<rng.int(in: 1..<6)).map { _ in
+            let side = CGFloat(rng.pick([40, 40, 100, 200, 390]))
+            let request = DisplayImageRequest(
+                key: DisplayImageKey(url), targetPixelSize: CGSize(width: side, height: side), scale: 1)
+            let priority = rng.pick([DisplayImagePriority.prefetch, .nearby, .visible])
+            let task = Task { await provider.loadImage(for: request, priority: priority) }
+            return (request: request, priority: priority, isCancelled: cancelsAll || rng.chance(40), task: task)
+        }
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            provider.waitingCount == loads.count
+                && StubURLProtocol.state.withLock { $0.heldProtocols[url]?.isEmpty == false }
+        }
+        for load in loads where load.isCancelled { load.task.cancel() }
+        // The download is as urgent as the most urgent request that still waits for it.
+        func isAsUrgent(as wanted: [DisplayImagePriority]) -> Bool {
+            let urgency: Float =
+                wanted.contains(.visible)
+                ? URLSessionTask.highPriority
+                : wanted.contains(.nearby) ? URLSessionTask.defaultPriority : URLSessionTask.lowPriority
+            return StubURLProtocol.state.withLock { $0.heldProtocols[url]?.first?.task?.priority } == urgency
+        }
+        let waiting = loads.filter { !$0.isCancelled }
+        if let first = waiting.first {
+            try await TestImageHelpers.waitUntil(timeout: .seconds(5)) { isAsUrgent(as: waiting.map(\.priority)) }
+            let changed = rng.pick([DisplayImagePriority.prefetch, .nearby, .visible])
+            await provider.updatePriority(changed, for: first.request)
+            #expect(isAsUrgent(as: waiting.map { $0.request == first.request ? changed : $0.priority }))
+        }
+        if loads.allSatisfy(\.isCancelled) {
+            try await TestImageHelpers.waitUntil {
+                StubURLProtocol.state.withLock { $0.cancelledURLs.contains(url) }
+            }
+        } else {
+            StubURLProtocol.releaseHeld(url: url)
+        }
+        for load in loads {
+            let image = await load.task.value
+            let width = 0.85 * load.request.targetPixelSize.width
+            if !load.isCancelled { #expect(image.map { CGFloat($0.width) >= width } == true) }
+        }
+        #expect(StubURLProtocol.state.withLock { $0.requestCounts[url] } == 1)
+        #expect(provider.waitingCount == 0)
+    }
 }
