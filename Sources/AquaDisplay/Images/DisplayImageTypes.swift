@@ -226,6 +226,12 @@ public struct DisplayImageSlot: Equatable, Sendable {
     }
 }
 
+/// What requests must share for one decoded image to answer them.
+struct DisplayImageAsset: Hashable {
+    let key: DisplayImageKey
+    let dynamicRange: DisplayImageDynamicRange
+}
+
 /// Parameters describing the exact image asset and target pixel resolution requested by a slot.
 public struct DisplayImageRequest: Hashable, Sendable {
     private static let maxCanonicalPixelDimension = Int(Int32.max)
@@ -238,6 +244,8 @@ public struct DisplayImageRequest: Hashable, Sendable {
     private let quantizedScale: Int
     public let contentMode: DisplayImageContentMode
     public let dynamicRange: DisplayImageDynamicRange
+
+    var asset: DisplayImageAsset { DisplayImageAsset(key: key, dynamicRange: dynamicRange) }
 
     /// Target pixel dimensions (`ceil(slot.frame.size * scale)`) to guide downsampling or CDN sizing.
     public var targetPixelSize: CGSize {

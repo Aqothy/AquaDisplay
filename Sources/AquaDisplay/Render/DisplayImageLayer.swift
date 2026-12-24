@@ -3,18 +3,48 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-// Lightweight reference box around `CGImage` enabling pure-Swift `weak` deduplication across
-// mounted layers and batched off-main deallocation after `CA::Transaction::commit`.
+/// A decoded image and what it was decoded for. A reference, so that slots can share it without keeping it.
 final class SharedCGImage: @unchecked Sendable {
-    let cgImage: CGImage
-    let isOpaque: Bool
+    // A bitmap this close to the size asked for looks the same, so small resizes don't decode again.
+    static let sufficientSize: CGFloat = 0.85
 
+    let cgImage: CGImage
+    var isOpaque: Bool { DisplayImageDecoder.isOpaqueImage(cgImage) }
     var width: Int { cgImage.width }
     var height: Int { cgImage.height }
+    private let request: DisplayImageRequest?
+    private let isFullResolution: Bool
 
-    init(_ cgImage: CGImage) {
+    init(_ cgImage: CGImage, for request: DisplayImageRequest? = nil, isFullResolution: Bool = false) {
         self.cgImage = cgImage
-        isOpaque = DisplayImageDecoder.isOpaqueImage(cgImage)
+        self.request = request
+        self.isFullResolution = isFullResolution || request?.contentMode == .center
+    }
+
+    /// Whether decoding the same source for `other` wouldn't look better.
+    func covers(_ other: DisplayImageRequest) -> Bool {
+        let width = other.targetPixelSize.width * Self.sufficientSize
+        let height = other.targetPixelSize.height * Self.sufficientSize
+        if isFullResolution { return true }
+        // The source may have had fewer pixels to give than were asked for.
+        if let request, request.contentMode == other.contentMode, request.targetPixelSize.width >= width,
+            request.targetPixelSize.height >= height
+        {
+            return true
+        }
+        let (isWide, isTall) = (CGFloat(cgImage.width) >= width, CGFloat(cgImage.height) >= height)
+        return switch other.contentMode {
+        case .aspectFill, .fill: isWide && isTall
+        case .aspectFit: isWide || isTall
+        case .center: false
+        }
+    }
+
+    /// Of two images decoded from one source the one with more pixels, which is good for what either was decoded for.
+    func merged(with newer: SharedCGImage) -> SharedCGImage {
+        let hasMorePixels = cgImage.width * cgImage.height > newer.cgImage.width * newer.cgImage.height
+        guard !newer.isFullResolution, isFullResolution || hasMorePixels else { return newer }
+        return SharedCGImage(cgImage, for: newer.request ?? request, isFullResolution: isFullResolution)
     }
 }
 
@@ -92,16 +122,14 @@ final class DisplayImageLayer: CALayer {
             loadedKey == key, loadedRange == dynamicRange
         else { return false }
         if isResizing { return true }
-        let ratio = DisplayImageCache.minimumSizeSatisfactionRatio
+        let ratio = SharedCGImage.sufficientSize
         if satisfiedSize.width >= targetPixelSize.width * ratio
             && satisfiedSize.height >= targetPixelSize.height * ratio
         {
             return true
         }
-        guard let image = currentImage else { return false }
-        return DisplayImageCache.satisfies(
-            pixelWidth: image.width, pixelHeight: image.height,
-            targetPixelSize: targetPixelSize, contentMode: contentMode)
+        return currentImage?.covers(
+            DisplayImageRequest(key: key, targetPixelSize: targetPixelSize, scale: 1, contentMode: contentMode)) == true
     }
 
     func matchesFailed(key: DisplayImageKey, dynamicRange: DisplayImageDynamicRange) -> Bool {

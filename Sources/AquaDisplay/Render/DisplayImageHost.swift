@@ -253,7 +253,7 @@ final class DisplayImageHost {
                 layer.applyStyle(slot, appearance: appearance, scale: scale)
             } else {
                 layer.showPlaceholder(
-                    placeholder.map(SharedCGImage.init), slot: slot, appearance: appearance,
+                    placeholder.map { SharedCGImage($0) }, slot: slot, appearance: appearance,
                     scale: scale)
             }
 
@@ -309,7 +309,7 @@ final class DisplayImageHost {
                     }
                 })
             // Cancelled results are dropped here so their pixels are freed off the main thread.
-            let shared = Task.isCancelled ? nil : image.map(SharedCGImage.init)
+            let shared = Task.isCancelled ? nil : image.map { SharedCGImage($0) }
             await MainActor.run { [weak self] in
                 self?.finishLoad(loadID: loadID, request: request, result: shared)
             }
@@ -457,12 +457,7 @@ final class DisplayImageHost {
             weakImages.removeValue(forKey: weakKey)
             return nil
         }
-        guard
-            DisplayImageCache.satisfies(
-                pixelWidth: shared.width, pixelHeight: shared.height,
-                targetPixelSize: request.targetPixelSize, contentMode: request.contentMode)
-        else { return nil }
-        return shared
+        return shared.covers(request) ? shared : nil
     }
 
     private func storeWeakBox(
