@@ -344,10 +344,8 @@ struct HostHistoryTests {
             for controller in [old, fresh] { controller.setSelection(selection) }
         }
         let shown = rig.snapshot()
-        // The snapshots are in sRGB, of which one step in a wide display's space can be several.
-        let tolerance = rig.isWideGamut ? max(12, Self.blendTolerance) : Self.blendTolerance
         return shown.difference(from: other.snapshot()).map { "unlike a new host, \($0)" }
-            ?? shown.difference(from: rig.reference(), tolerance: tolerance).map { "unlike the items drawn directly, \($0)" }
+            ?? shown.difference(from: rig.reference(), tolerance: Self.blendTolerance).map { "unlike the items drawn directly, \($0)" }
     }
 
     /// Drops steps while the program still fails, for a while: each failure to settle takes long.

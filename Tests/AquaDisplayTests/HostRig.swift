@@ -261,7 +261,7 @@ final class HostRig {
     /// Everything a reader sees, in viewport coordinates.
     func snapshot() -> HostSnapshot {
         let visible = visibleRect
-        var snapshot = HostSnapshot(size: visible.size, scale: view.scale)
+        var snapshot = HostSnapshot(size: visible.size, scale: view.scale, isWideGamut: isWideGamut)
         snapshot.draw { canvas in
             canvas.translateBy(x: -visible.minX, y: -visible.minY)
             view.mounter.container.render(in: canvas)
@@ -292,7 +292,7 @@ final class HostRig {
         let visible = visibleRect
         let constraint = controller.layout.constraint(forViewportWidth: visible.width)
         let context = DisplayContext(appearance: controller.appearance)
-        var snapshot = HostSnapshot(size: visible.size, scale: view.scale)
+        var snapshot = HostSnapshot(size: visible.size, scale: view.scale, isWideGamut: isWideGamut)
         let ends = [controller.selection?.anchor, controller.selection?.focus].compactMap { end in
             end.flatMap { end in
                 controller.items.firstIndex { $0.id == end.itemID }.map { (index: $0, offset: end.offset) }
@@ -355,13 +355,16 @@ final class HostRig {
 struct HostSnapshot {
     let size: CGSize
     let scale: CGFloat
+    /// The display's own, as colors are rounded differently in another.
+    private let colorSpace: CGColorSpace
     private let width: Int
     private var pixels: [UInt32]
     private(set) var structure: Set<String> = []
 
-    init(size: CGSize, scale: CGFloat) {
+    init(size: CGSize, scale: CGFloat, isWideGamut: Bool) {
         self.size = size
         self.scale = scale
+        colorSpace = DisplayRasterizer.colorSpace(isWideGamut: isWideGamut)
         width = Int((size.width * scale).rounded())
         pixels = Array(repeating: 0, count: max(0, width * Int((size.height * scale).rounded())))
     }
@@ -376,12 +379,12 @@ struct HostSnapshot {
 
     /// Paints over the picture in viewport points, y down.
     mutating func draw(_ body: (CGContext) -> Void) {
-        let (width, height, scale) = (width, pixels.count / max(1, width), scale)
+        let (width, height, scale, colorSpace) = (width, pixels.count / max(1, width), scale, colorSpace)
         pixels.withUnsafeMutableBytes { buffer in
             guard
                 let canvas = CGContext(
                     data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                    bytesPerRow: width * 4, space: DisplayRasterizer.defaultColorSpace,
+                    bytesPerRow: width * 4, space: colorSpace,
                     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             else { return }
             canvas.translateBy(x: 0, y: CGFloat(height))
