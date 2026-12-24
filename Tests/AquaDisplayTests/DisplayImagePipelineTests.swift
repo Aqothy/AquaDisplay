@@ -42,6 +42,9 @@ struct DisplayImagePipelineTests {
             var gatedContinuations: [DisplayImageKey: [CheckedContinuation<CGImage?, Never>]] = [:]
             var progressCallbacks: [DisplayImageKey: [@Sendable (CGImage) -> Void]] = [:]
             var gateLoads = false
+            /// Loads that were counted but don't wait yet, and what they were answered meanwhile.
+            var arriving: [DisplayImageKey: Int] = [:]
+            var earlyAnswers: [DisplayImageKey: CGImage?] = [:]
         }
 
         let state = Mutex(State())
@@ -60,6 +63,7 @@ struct DisplayImagePipelineTests {
                 st.loadCount += 1
                 st.requestedPriorities[request.key, default: []].append(priority)
                 st.progressCallbacks[request.key, default: []].append(onProgress)
+                if st.gateLoads { st.arriving[request.key, default: 0] += 1 }
                 return st.gateLoads
             }
             if !shouldGate {
@@ -67,12 +71,14 @@ struct DisplayImagePipelineTests {
             }
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    let cancelled = state.withLock { st -> Bool in
-                        if Task.isCancelled { return true }
+                    let answer = state.withLock { st -> CGImage?? in
+                        st.arriving[request.key, default: 1] -= 1
+                        if Task.isCancelled { return .some(nil) }
+                        if let early = st.earlyAnswers.removeValue(forKey: request.key) { return early }
                         st.gatedContinuations[request.key, default: []].append(continuation)
-                        return false
+                        return nil
                     }
-                    if cancelled { continuation.resume(returning: nil) }
+                    if let answer { continuation.resume(returning: answer) }
                 }
             } onCancel: {
                 let pending = state.withLock { st -> [CheckedContinuation<CGImage?, Never>] in
@@ -98,7 +104,10 @@ struct DisplayImagePipelineTests {
         }
 
         func resolve(_ key: DisplayImageKey, with image: CGImage?) {
-            let continuations = state.withLock { $0.gatedContinuations.removeValue(forKey: key) ?? [] }
+            let continuations = state.withLock { st in
+                if st.arriving[key, default: 0] > 0 { st.earlyAnswers[key] = .some(image) }
+                return st.gatedContinuations.removeValue(forKey: key) ?? []
+            }
             for continuation in continuations { continuation.resume(returning: image) }
         }
     }
