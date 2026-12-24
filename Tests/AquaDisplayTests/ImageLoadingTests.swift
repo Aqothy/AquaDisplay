@@ -5,6 +5,14 @@ import Testing
 @testable import AquaDisplay
 
 struct ImageLoadingTests {
+    @Test func aCroppedSlotAsksForEnoughPixelsToFillIt() {
+        let slot = DisplayImageSlot(
+            id: "s", frame: CGRect(x: 0, y: 0, width: 100, height: 60), source: .key("k"),
+            contentsRect: CGRect(x: 0.5, y: 0, width: 0.25, height: 0.5))
+        #expect(
+            DisplayImageRequest(key: "k", slot: slot, scale: 2).targetPixelSize == CGSize(width: 800, height: 240))
+    }
+
     /// A picture far longer than its slot is decoded smaller than the slot, so its size alone never says it is enough.
     @Test func aThumbnailOfALongScreenshotStaysCachedBesideItsLargeView() throws {
         let cache = DisplayImageCache()

@@ -75,14 +75,14 @@ public struct ImageItem: DisplayItem, AccessibleDisplayItem, Equatable, Sendable
         self.insets = insets
         self.placeholderColor = placeholderColor
         self.failureColor = failureColor
-        self.cornerRadius = max(0, cornerRadius)
+        self.cornerRadius = cornerRadius
         self.cornerCurve = cornerCurve
         self.maskedCorners = maskedCorners
-        self.borderWidth = max(0, borderWidth)
+        self.borderWidth = borderWidth
         self.borderColor = borderColor
         self.backgroundColor = backgroundColor
         self.dynamicRange = dynamicRange
-        self.fadeDuration = max(0, fadeDuration)
+        self.fadeDuration = fadeDuration
         self.isOpaque = isOpaque
         self.accessibilityLabel = accessibilityLabel
     }
@@ -126,7 +126,7 @@ public struct ImageItem: DisplayItem, AccessibleDisplayItem, Equatable, Sendable
     ) {
         let ratio =
             aspectRatio
-            ?? (image.height > 0 ? CGFloat(image.width) / CGFloat(image.height) : 1)
+            ?? CGFloat(image.width) / CGFloat(image.height)
         self.init(
             id: id,
             source: .image(image),
@@ -175,7 +175,7 @@ public struct ImageItem: DisplayItem, AccessibleDisplayItem, Equatable, Sendable
             DisplayBackgroundShape(
                 frame: CGRect(origin: .zero, size: geometry.itemSize),
                 fill: fill,
-                cornerRadius: cornerRadius)
+                cornerRadius: slot.cornerRadius)
         }
         return Prepared(size: geometry.itemSize, slot: slot, backgroundShape: shape)
     }

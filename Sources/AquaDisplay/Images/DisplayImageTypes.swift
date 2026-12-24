@@ -234,27 +234,16 @@ struct DisplayImageAsset: Hashable {
 
 /// Parameters describing the exact image asset and target pixel resolution requested by a slot.
 public struct DisplayImageRequest: Hashable, Sendable {
-    private static let maxCanonicalPixelDimension = Int(Int32.max)
-    private static let scaleQuantization: CGFloat = 100
-    private static let maxCanonicalScale: CGFloat = 1_000
-
     public let key: DisplayImageKey
-    let pixelWidth: Int
-    let pixelHeight: Int
-    private let quantizedScale: Int
+    /// Target pixel dimensions of the whole image to guide downsampling or CDN sizing: the slot's
+    /// size times `scale`, and more where the slot shows only a part of the image.
+    public let targetPixelSize: CGSize
+    /// Rounded to hundredths, so that equal scales computed differently make equal requests.
+    public let scale: CGFloat
     public let contentMode: DisplayImageContentMode
     public let dynamicRange: DisplayImageDynamicRange
 
     var asset: DisplayImageAsset { DisplayImageAsset(key: key, dynamicRange: dynamicRange) }
-
-    /// Target pixel dimensions (`ceil(slot.frame.size * scale)`) to guide downsampling or CDN sizing.
-    public var targetPixelSize: CGSize {
-        CGSize(width: pixelWidth, height: pixelHeight)
-    }
-
-    public var scale: CGFloat {
-        CGFloat(quantizedScale) / Self.scaleQuantization
-    }
 
     public init(
         key: DisplayImageKey,
@@ -264,11 +253,9 @@ public struct DisplayImageRequest: Hashable, Sendable {
         dynamicRange: DisplayImageDynamicRange = .standard
     ) {
         self.key = key
-        self.pixelWidth = Self.clampedPixel(targetPixelSize.width)
-        self.pixelHeight = Self.clampedPixel(targetPixelSize.height)
-        let clampedScale =
-            scale.isFinite && scale > 0 ? min(scale, Self.maxCanonicalScale) : 1
-        self.quantizedScale = max(1, Int((clampedScale * Self.scaleQuantization).rounded()))
+        self.targetPixelSize = CGSize(
+            width: Self.wholePixels(targetPixelSize.width), height: Self.wholePixels(targetPixelSize.height))
+        self.scale = scale.isFinite && scale > 0 ? (scale * 100).rounded() / 100 : 1
         self.contentMode = contentMode
         self.dynamicRange = dynamicRange
     }
@@ -277,16 +264,15 @@ public struct DisplayImageRequest: Hashable, Sendable {
         self.init(
             key: key,
             targetPixelSize: CGSize(
-                width: slot.frame.width * scale,
-                height: slot.frame.height * scale),
+                width: slot.frame.width / slot.contentsRect.width * scale,
+                height: slot.frame.height / slot.contentsRect.height * scale),
             scale: scale,
             contentMode: slot.contentMode,
             dynamicRange: slot.dynamicRange)
     }
 
-    private static func clampedPixel(_ value: CGFloat) -> Int {
-        guard value.isFinite, value > 1 else { return 1 }
-        return Int(min(ceil(value), CGFloat(maxCanonicalPixelDimension)))
+    private static func wholePixels(_ value: CGFloat) -> CGFloat {
+        value.isFinite && value > 1 ? value.rounded(.up) : 1
     }
 }
 
