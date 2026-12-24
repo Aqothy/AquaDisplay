@@ -196,6 +196,7 @@ Task { @MainActor in
     case "audit": await runAudit()
     case "deep": await runDeepBench()
     case "extreme": await runExtreme()
+    case "images": await runImages()
     default: run()
     }
     exit(0)

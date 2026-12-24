@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Benchmarks this checkout against another one, in turns:
-#   Tools/Bench/scripts/compare.sh <path of the other> [fastpaths|session|audit|deep|extreme] [runs]
+#   Tools/Bench/scripts/compare.sh <path of the other> [fastpaths|session|audit|deep|extreme|images] [runs]
 
 other=${1:A}
 cd "${0:A:h:h}"
