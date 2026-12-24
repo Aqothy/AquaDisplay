@@ -52,6 +52,7 @@ final class DisplayItemMounter {
     // join the same concurrentPerform pass as regular item bands.
     var activeFrameDraws: FrameBandDraws?
     private var newOverlays: [String] = []
+    private var failedImageReloads = 0
 
     init(container: CALayer) {
         self.container = container
@@ -127,6 +128,10 @@ final class DisplayItemMounter {
         let space = colorSpace ?? DisplayRasterizer.defaultColorSpace
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
+        if failedImageReloads != controller.failedImageReloads {
+            failedImageReloads = controller.failedImageReloads
+            for image in mounted.values.flatMap(\.imageLayers) { image.forgetFailure() }
+        }
         let geometry = controller.layout
         let screen = max(1, visible.height)
         let downward: Bool

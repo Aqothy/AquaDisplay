@@ -89,6 +89,8 @@ public final class DisplayController {
     @ObservationIgnored var reveal: RevealState? = RevealState()
     @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
+    /// How often ``reloadFailedImages()`` was called.
+    @ObservationIgnored private(set) var failedImageReloads = 0
     @ObservationIgnored var lastRequestedFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
 
@@ -328,6 +330,13 @@ public final class DisplayController {
         } else {
             scheduleWork()
         }
+    }
+
+    /// Loads the images on and near the screen again that couldn't be loaded, for example when the reader taps one
+    /// or pulls to refresh.
+    public func reloadFailedImages() {
+        failedImageReloads += 1
+        requestPlacement()
     }
 
     /// Requests or cancels continuous per-frame ``onFrameTick`` callbacks from the attached host.

@@ -78,7 +78,10 @@ final class DisplayImageHost {
     ) {
         itemLayer.syncImageLayers(for: slots)
         for (slot, layer) in zip(slots, itemLayer.imageLayers) {
-            layer.distance = slot.frame.verticalDistance(to: visible)
+            let distance = slot.frame.verticalDistance(to: visible)
+            // What failed out of view is tried again when it comes into view, as the network may be back.
+            if layer.distance >= 0, distance < 0 { layer.forgetFailure() }
+            layer.distance = distance
             layer.applyStyle(slot, appearance: appearance, scale: scale)
             var load: DisplayImageLoad?
             switch slot.source {
@@ -105,7 +108,7 @@ final class DisplayImageHost {
             layer.show(image, as: .loaded(request.asset))
             return nil
         }
-        // Stays failed until the source, the provider, or the mount changes, so that placing doesn't retry.
+        // Placing alone doesn't try again, only once the layer forgets that it failed.
         if layer.state == .failed(request.asset) { return nil }
         // A live resize keeps the load it has instead of starting another each frame.
         if let load = layer.load, load.request == request || isResizing && load.request.asset == request.asset {

@@ -121,6 +121,11 @@ extension DisplayImageLayer {
         updateBackground()
     }
 
+    /// Lets the next placement load the image again.
+    func forgetFailure() {
+        if case .failed = state { show(image, as: .placeholder) }
+    }
+
     func resetForReuse() {
         load = nil
         slot = nil

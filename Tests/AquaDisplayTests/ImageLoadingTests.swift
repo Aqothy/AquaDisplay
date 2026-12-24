@@ -184,6 +184,33 @@ struct ImageLoadingTests {
         #expect(cache.image(for: large)?.height == 2796)
     }
 
+    /// An image that failed out of view is tried again in view, and one in view when the app asks.
+    @Test func failedImagesAreTriedAgainInViewAndWhenAsked() async throws {
+        let provider = HeldProvider()
+        let list = try await List([Album(id: "a", keys: ["a", "b", "c", "d", "e"])], provider)
+        func failAll() async throws {
+            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+                for id in provider.running.withLock({ Array($0.keys) }) { provider.finish(id, with: nil) }
+                return list.mounter.imageHost.loads.isEmpty
+            }
+        }
+        list.place()
+        try await failAll()
+        list.place()
+        #expect(list.mounter.imageHost.loads.isEmpty)
+
+        list.place(at: 200)
+        #expect(Set(list.mounter.imageHost.loads.keys.map(\.key)) == ["d", "e"])
+        try await failAll()
+
+        let requests = list.host.placementRequests
+        list.controller.reloadFailedImages()
+        #expect(list.host.placementRequests == requests + 1)
+        list.place(at: 200)
+        #expect(Set(list.mounter.imageHost.loads.keys.map(\.key)) == ["a", "b", "c", "d", "e"])
+        #expect(list.images(in: "a").allSatisfy { $0.state == .placeholder })
+    }
+
     /// Runs every load until the test ends it.
     private final class HeldProvider: DisplayImageProvider {
         struct Load { let request: DisplayImageRequest, end: CheckedContinuation<CGImage?, Never> }
@@ -217,7 +244,7 @@ struct ImageLoadingTests {
     func randomHistoriesLoadWhatTheSlotsNearTheViewWant(seed: UInt64) async throws {
         var rng = TestRNG(seed: 0x1111_A6E5 ^ seed)
         func album(_ id: Int) -> Album {
-            // Few keys, so that slots share them. Those with a "b" can't be loaded.
+            // Few keys, so that slots share them. Those with a "b" can't be loaded until the network is back.
             let keys = (0..<rng.pick([1, 1, 3, 40])).map { _ in
                 DisplayImageKey("\(rng.chance(15) ? "b" : "k")\(rng.int(in: 0..<60))")
             }
@@ -228,9 +255,10 @@ struct ImageLoadingTests {
         var provider = HeldProvider()
         var images: [ObjectIdentifier: DisplayImageKey] = [:]
         var made: [CGImage] = []
+        var isNetworkBack = false
         func finishOne() throws {
             guard let (id, load) = provider.running.withLock({ $0.min { $0.key < $1.key } }) else { return }
-            guard !load.request.key.rawValue.hasPrefix("b") else {
+            guard isNetworkBack || !load.request.key.rawValue.hasPrefix("b") else {
                 return provider.finish(id, with: nil)
             }
             let image = try TestImageHelpers.decoded(from: CGSize(width: 90, height: 60), for: load.request)
@@ -251,6 +279,7 @@ struct ImageLoadingTests {
             case 6 where rng.chance(20):
                 provider = HeldProvider()
                 list.mounter.setImageProvider(provider)
+            case 6: list.controller.reloadFailedImages()
             default: for _ in 0..<rng.int(in: 1..<6) { try finishOne() }
             }
             top = max(0, min(list.controller.layout.totalHeight - 300, top))
@@ -286,13 +315,20 @@ struct ImageLoadingTests {
             }
             try await Task.sleep(for: .milliseconds(rng.int(in: 0..<3)))
         }
-        try await TestImageHelpers.waitUntil {
-            for _ in 0..<20 { try? finishOne() }
-            return list.mounter.imageHost.loads.isEmpty
+        func finishAll() async throws {
+            try await TestImageHelpers.waitUntil {
+                for _ in 0..<20 { try? finishOne() }
+                return list.mounter.imageHost.loads.isEmpty
+            }
         }
+        try await finishAll()
+        isNetworkBack = true
+        list.controller.reloadFailedImages()
+        list.place(at: top)
+        try await finishAll()
         // Rows kept just outside the drawn ones load theirs once they are drawn again.
         let shown = list.controller.items.flatMap { list.images(in: $0.id) }.filter { $0.distance < .infinity }
-        #expect(!shown.isEmpty && shown.allSatisfy { $0.state != .placeholder && $0.load == nil })
+        #expect(!shown.isEmpty && shown.allSatisfy { $0.isShowingImage && $0.load == nil })
         try await TestImageHelpers.waitUntil { provider.running.withLock { $0.isEmpty } }
     }
 
