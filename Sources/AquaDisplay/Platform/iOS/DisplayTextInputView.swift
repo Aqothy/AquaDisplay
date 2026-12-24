@@ -61,9 +61,17 @@
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
         private var cachedAccessibilityElements: [Any]?
+        var onAccessibleElementsChange = { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
 
+        /// VoiceOver may keep the rows and overlays it was given until it is told that there are others. It then stops at
+        /// the last row, and skips the buttons of rows that came near the view later.
         func invalidateAccessibilityElements() {
+            guard let given = cachedAccessibilityElements as NSArray? else { return }
+            let elements = accessibleItemElements()
+            cachedAccessibilityElements = elements
+            guard !given.isEqual(to: elements) else { return }
             cachedAccessibilityElements = nil
+            onAccessibleElementsChange()
         }
 
         weak var inputDelegate: (any UITextInputDelegate)?
@@ -440,7 +448,7 @@
                 around: CGRect(
                     x: 0, y: scrollView.contentOffset.y, width: scrollView.bounds.width,
                     height: scrollView.bounds.height))
-            var ordered: [(y: CGFloat, element: Any)] = []
+            var ordered: [(origin: CGPoint, element: Any)] = []
             var kept: [String: DisplayAccessibilityRow] = [:]
             for item in items {
                 let element =
@@ -462,14 +470,14 @@
                     element.onActivate = nil
                 }
                 kept[item.id] = element
-                ordered.append((item.frame.minY, element))
+                ordered.append((item.frame.origin, element))
             }
             itemElements = kept
             let span = items.reduce(CGRect.null) { $0.union($1.frame) }
             for view in overlaysView?.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
-                ordered.append((view.frame.minY, view))
+                ordered.append((view.frame.origin, view))
             }
-            return ordered.sorted { $0.y < $1.y }.map(\.element)
+            return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
         }
     }
 #endif

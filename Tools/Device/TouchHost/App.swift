@@ -12,6 +12,7 @@ final class ListController: UIViewController {
         configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
     private lazy var scrollView = DisplayScrollView(controller: controller)
     private let state = UILabel(frame: CGRect(x: 0, y: 60, width: 4, height: 4))
+    private let buttons = Buttons()
     private var hasShrunk = false
     private var streamed = 0
     private var overlaps = 0
@@ -39,8 +40,8 @@ final class ListController: UIViewController {
         state.font = .systemFont(ofSize: 1)
         state.alpha = 0.02
         view.addSubview(state)
-        // VoiceOver takes seconds per row, so few fill the screen.
-        let words = mode == "voiceover" ? 60 : 3
+        // VoiceOver takes a while for each row, so few fill the screen.
+        let words = mode == "voiceover" ? 70 : 3
         if mode == "photos" {
             scrollView.imageProvider = URLDisplayImageProvider()
             controller.setItems(photos(300))
@@ -52,10 +53,12 @@ final class ListController: UIViewController {
                 })
             storm = Storm(scrollView, controller)
         } else {
+            let rows = (0..<(mode == "scroll" ? 2_000 : 80)).map {
+                Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
+            }
+            scrollView.overlayProvider = buttons
             controller.setItems(
-                (0..<(mode == "scroll" ? 2_000 : 80)).map {
-                    Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
-                })
+                mode == "voiceover" ? rows.enumerated().map { Message(text: $1, hasButtons: $0 % 2 == 1) } : rows)
         }
         controller.onDidShow = { [weak self] in
             guard let self, ["rest", "drag"].contains(mode) else { return }
@@ -162,6 +165,53 @@ final class ListController: UIViewController {
         let frames = items(in: scrollView.layer).filter { !$0.isHidden }.map { ($0.presentation() ?? $0).frame }
             .filter { $0.height > 0 }.sorted { $0.minY < $1.minY }
         return zip(frames, frames.dropFirst()).contains { $0.maxY - $1.minY > 0.5 }
+    }
+}
+
+/// A row of a chat, with two buttons below its text if it ends a reply.
+private struct Message: AccessibleDisplayItem, Equatable {
+    let text: TextItem
+    let hasButtons: Bool
+    var id: String { text.id }
+
+    struct Prepared: OverlayPreparedItem {
+        let text: any DisplayPreparedItem
+        let id: String
+        let hasButtons: Bool
+        var size: CGSize { CGSize(width: text.size.width, height: text.size.height + (hasButtons ? 32 : 0)) }
+
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            text.draw(in: context, clip: clip, displayContext: displayContext)
+        }
+        func overlaySlots() -> [DisplayOverlaySlot] {
+            guard hasButtons else { return [] }
+            return ["Copy", "Fork"].enumerated().map { index, name in
+                DisplayOverlaySlot(
+                    id: name, reuseIdentifier: "button",
+                    frame: CGRect(x: 16 + CGFloat(index) * 32, y: text.size.height, width: 24, height: 24),
+                    payload: "\(name) \(id.dropFirst())")
+            }
+        }
+    }
+
+    func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+        text.accessibilityDescriptor(context: context)
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        text.estimatedSize(for: constraint, context: context)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        Prepared(text: text.prepare(for: constraint, context: context, previous: nil), id: id, hasButtons: hasButtons)
+    }
+}
+
+private final class Buttons: DisplayOverlayProvider {
+    func makeOverlayView(reuseIdentifier: String) -> UIView { UIButton(type: .system) }
+    func configureOverlayView(_ view: UIView, for slot: DisplayOverlaySlot) {
+        (view as? UIButton)?.setTitle(String(slot.id.prefix(1)), for: .normal)
+        view.accessibilityLabel = slot.payload as? String
     }
 }
 
@@ -294,7 +344,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         window = UIWindow(windowScene: scene)
-        window?.rootViewController = ListController(mode: "plain")
+        window?.rootViewController = ListController(mode: UserDefaults.standard.string(forKey: "mode") ?? "plain")
         window?.makeKeyAndVisible()
     }
 }

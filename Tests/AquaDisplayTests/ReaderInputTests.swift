@@ -26,6 +26,39 @@ private struct RoleItem: AccessibleDisplayItem, Equatable {
     ) -> any DisplayPreparedItem { EmptyPreparedItem(width: constraint.width, height: 20) }
 }
 
+/// A message with buttons at its end.
+private struct ChatRow: AccessibleDisplayItem, Equatable {
+    let id: String
+    let height: CGFloat
+    let buttons: Int
+    var buttonIDs: [String] { (0..<buttons).map { "\(id), button \($0)" } }
+
+    struct Prepared: OverlayPreparedItem {
+        let size: CGSize
+        let slots: [DisplayOverlaySlot]
+        func overlaySlots() -> [DisplayOverlaySlot] { slots }
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+    }
+
+    func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+        DisplayAccessibilityDescriptor(label: id)
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 60)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        Prepared(
+            size: CGSize(width: constraint.width, height: height),
+            slots: buttonIDs.enumerated().map { index, id in
+                DisplayOverlaySlot(
+                    id: id, reuseIdentifier: "button",
+                    frame: CGRect(x: CGFloat(index) * 40, y: height - 16, width: 30, height: 14), payload: id)
+            })
+    }
+}
+
 /// A row that is taller in a narrower view, and with each version of the theme.
 private struct GrowingRow: DisplayItem, Equatable {
     let id: String
@@ -495,6 +528,30 @@ struct ReaderInputTests {
             #expect(delegate.calls.filter { $0.hasPrefix("text") } == ["textWillChange", "textDidChange"])
         }
 
+        /// It keeps the rows it was given, and would stop reading at the last of them.
+        @Test
+        func voiceOverIsToldOfOtherRows() async {
+            let rig = await Self.makeRig((0..<200).map { TextItem(id: "r\($0)", text: "row \($0)") })
+            defer { rig.detach() }
+            let content = rig.view.contentView
+            var told = 0
+            content.onAccessibleElementsChange = { told += 1 }
+            func scroll(to top: CGFloat) {
+                rig.view.contentOffset.y = top
+                rig.view.layoutIfNeeded()
+            }
+            func lastRow() -> String? { (content.accessibilityElements?.last as? DisplayAccessibilityRow)?.accessibilityLabel }
+            scroll(to: 400)
+            #expect(told == 0, "nobody has asked for rows")
+            let last = lastRow()
+            rig.controller.updateItems([(25, TextItem(id: "r25", text: "row 25, edited"))])
+            _ = await rig.settle()
+            #expect(told == 0, "the rows are the same")
+            scroll(to: 1_600)
+            #expect(told == 1)
+            #expect(lastRow() != last)
+        }
+
         @Test
         func leavingTheWindowClearsTheSelection() async {
             let rig = await Self.makeRig()
@@ -526,6 +583,78 @@ struct ReaderInputTests {
             [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
         }
     #endif
+
+    /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
+    /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
+    @Test(arguments: 0..<12)
+    func voiceOverReadsEveryRowAndButton(seed: Int) async {
+        final class Buttons: DisplayOverlayProvider {
+            func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView {
+                #if os(macOS)
+                    NSButton()
+                #else
+                    UIButton()
+                #endif
+            }
+            func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
+                #if os(macOS)
+                    (view as? NSButton)?.title = slot.id
+                #else
+                    view.accessibilityLabel = slot.id
+                #endif
+            }
+        }
+        var rng = TestRNG(seed: UInt64(seed))
+        let rows = (0..<60).map {
+            ChatRow(id: "row \($0)", height: rng.pick([20, 45, 130, 700]), buttons: rng.pick([0, 0, 1, 2]))
+        }
+        let rig = await Self.makeRig(rows)
+        defer { rig.detach() }
+        rig.view.overlayProvider = Buttons()
+        _ = await rig.settle()
+
+        var given: [NSObject]?
+        #if os(iOS)
+            rig.view.contentView.onAccessibleElementsChange = { given = nil }
+        #endif
+        var current: NSObject?
+        var read: [String] = []
+        while read.count < 1_000 {
+            let elements = given ?? Self.elementsForVoiceOver(rig)
+            #if os(iOS)
+                given = elements
+            #endif
+            let next = current.map { current in elements.firstIndex { $0 === current }.map { $0 + 1 } ?? elements.count } ?? 0
+            guard next < elements.count else { break }
+            current = elements[next]
+            read.append(Self.label(of: elements[next]))
+            guard let row = rows.firstIndex(where: { ([$0.id] + $0.buttonIDs).contains(read[read.count - 1]) }) else { break }
+            let frame = rig.controller.layout.frame(forItemAt: row)
+            let isButton = read[read.count - 1] != rows[row].id
+            let top = rig.controller.viewportTop
+            let shown = isButton ? max(top, frame.maxY - 300) : min(max(top, min(frame.minY, frame.maxY - 300)), frame.minY)
+            if shown != top { rig.scroll(to: shown) }
+            rig.layOut()
+        }
+        #expect(read == rows.flatMap { [$0.id] + $0.buttonIDs })
+    }
+
+    private static func elementsForVoiceOver(_ rig: HostRig) -> [NSObject] {
+        #if os(macOS)
+            (rig.view.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
+        #else
+            (rig.view.contentView.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+        #endif
+    }
+
+    private static func label(of element: NSObject) -> String {
+        #if os(macOS)
+            let element = element as? any NSAccessibilityProtocol
+            return element?.accessibilityTitle() ?? element?.accessibilityValue() as? String ?? ""
+        #else
+            return element.accessibilityLabel ?? ""
+        #endif
+    }
 
     @Test
     func memoryWarningsDropItemsFarFromTheView() async {

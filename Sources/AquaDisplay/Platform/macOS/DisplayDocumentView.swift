@@ -614,7 +614,7 @@
             let parent = NSAccessibility.unignoredAncestor(of: self) ?? self
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
-            var ordered: [(y: CGFloat, element: Any)] = items.map { item in
+            var ordered: [(origin: CGPoint, element: Any)] = items.map { item in
                 let element = accessibilityElementsByID[item.id] ?? DisplayAccessibilityElement()
                 element.setAccessibilityParent(parent)
                 element.screenFrame = { [weak self, id = item.id] in self?.screenFrame(ofItem: id) }
@@ -639,7 +639,7 @@
                     element.onPress = nil
                 }
                 kept[item.id] = element
-                return (item.frame.minY, element)
+                return (item.frame.origin, element)
             }
             accessibilityElementsByID = kept
             // Overlays and regions of the listed items only: views mounted for items further away
@@ -648,9 +648,9 @@
             for child in super.accessibilityChildren() ?? [] {
                 guard let element = child as? any NSAccessibilityProtocol, let window else { continue }
                 let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
-                if span.intersects(frame) { ordered.append((frame.minY, child)) }
+                if span.intersects(frame) { ordered.append((frame.origin, child)) }
             }
-            return ordered.sorted { $0.y < $1.y }.map(\.element)
+            return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
         }
 
         private func screenFrame(ofItem id: String) -> NSRect? {

@@ -1,4 +1,4 @@
-.PHONY: help verify hooks test ios device mac lint tsan bench document
+.PHONY: help verify hooks test ios device voiceover mac lint tsan bench document
 
 help: ## Show these targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -11,6 +11,10 @@ hooks: ## Run `make verify` before every git push
 
 device: ## Run the tests, real touches, and VoiceOver on the connected iPhone
 	@AQUADISPLAY_OPTIMIZED=1 ./Tools/Device/run.sh $(ARGS)
+
+voiceover: ## Walk the iPhone's VoiceOver through a chat, on the simulator that is running
+	@VOICEOVER=1 TEAM=none DEVICE=$$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1) \
+		./Tools/Device/run.sh TouchTests/TouchTests/testVoiceOverReadsRowsInOrder
 
 mac: ## Use a list in a real window, then walk VoiceOver through one, which speaks and takes the screen
 	@swift build --package-path Tools/Mac && Tools/Mac/.build/debug/aqua-mac storm && Tools/Mac/.build/debug/aqua-mac voiceover

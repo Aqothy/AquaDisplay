@@ -121,21 +121,30 @@ import XCTest
         XCTAssertLessThan(Int(state("late")) ?? .max, 6)
     }
 
-    /// Turns VoiceOver on through Siri. It must read the rows in order, also those below the screen.
+    /// VoiceOver must read the rows and their buttons in order, also those below the screen. Siri turns it on, unless
+    /// `run.sh` already has, on a simulator.
     func testVoiceOverReadsRowsInOrder() {
-        show("voiceover")
-        let siri = XCUIDevice.shared.siriService
-        siri.activate(voiceRecognitionText: "Turn on VoiceOver")
-        addTeardownBlock { @MainActor in
-            siri.activate(voiceRecognitionText: "Turn off VoiceOver")
-            self.wait(for: "voiceover=false", timeout: 20)
+        app.launchArguments = ["-mode", "voiceover"]
+        app.launch()
+        wait(for: "ready=voiceover")
+        if state("voiceover") == "false" {
+            let siri = XCUIDevice.shared.siriService
+            siri.activate(voiceRecognitionText: "Turn on VoiceOver")
+            addTeardownBlock { @MainActor in
+                siri.activate(voiceRecognitionText: "Turn off VoiceOver")
+                self.wait(for: "voiceover=false", timeout: 20)
+            }
+            wait(for: "voiceover=true", timeout: 20)
+            app.activate()
         }
-        wait(for: "voiceover=true", timeout: 20)
-        app.activate()
-        for _ in 0..<12 { app.swipeRight(velocity: .fast) }
-        let rows = state("focused").split(separator: ",").map(String.init)
-        let first = rows.first == "Row 0" ? 0 : 1
-        XCTAssertGreaterThan(rows.count, 8)
-        XCTAssertEqual(rows, (first..<(first + rows.count)).map { "Row \($0)" })
+        // Shown the first time.
+        let welcome = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts["VoiceOver Gestures"]
+        if welcome.waitForExistence(timeout: 2) { welcome.buttons.firstMatch.doubleTap() }
+        // Until the buttons of the first rows are used again for later ones.
+        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
+        let read = state("focused").split(separator: ",").map(String.init)
+        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
+        let first = read.first.flatMap(all.firstIndex) ?? 0
+        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
     }
 }
