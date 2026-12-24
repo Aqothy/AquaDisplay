@@ -43,6 +43,7 @@
 
     final class DisplayAccessibilityRow: UIAccessibilityElement {
         var onActivate: (() -> Void)?
+        var links: [DisplayAccessibilityRow] = []
 
         override func accessibilityActivate() -> Bool {
             guard let onActivate else { return false }
@@ -57,6 +58,7 @@
         var scrollX: (String) -> CGFloat = { _ in 0 }
         var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         var onTapItem: ((String, CGPoint) -> Bool)?
+        var onOpenLink: ((URL, CGPoint) -> Void)?
 
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
@@ -442,6 +444,56 @@
             set {}
         }
 
+        /// VoiceOver's rotor for links, which UIKit gives a label and a text view that have some.
+        override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
+            get {
+                guard itemElements.values.contains(where: { !$0.links.isEmpty }) else { return nil }
+                return [
+                    UIAccessibilityCustomRotor(systemType: .link) { [weak self] search in
+                        self?.link(after: search.currentItem.targetElement, search.searchDirection)
+                            .map { UIAccessibilityCustomRotorItemResult(targetElement: $0, targetRange: nil) }
+                    }
+                ]
+            }
+            set {}
+        }
+
+        /// From the row or link that VoiceOver is on, or from a button, the next or previous link.
+        private func link(
+            after current: (any NSObjectProtocol)?, _ direction: UIAccessibilityCustomRotor.Direction
+        ) -> DisplayAccessibilityRow? {
+            let elements = (accessibilityElements ?? []).compactMap { $0 as? NSObject }
+                .flatMap { [$0] + (($0 as? DisplayAccessibilityRow)?.links ?? []) }
+            let place = elements.firstIndex { $0 === current }
+            let isLink: (NSObject) -> Bool = { $0.accessibilityTraits.contains(.link) }
+            let found =
+                direction == .next
+                ? elements[(place.map { $0 + 1 } ?? 0)...].first(where: isLink)
+                : elements[..<(place ?? elements.count)].last(where: isLink)
+            return found as? DisplayAccessibilityRow
+        }
+
+        private func links(
+            of item: DisplayController.AccessibleItem, in element: DisplayAccessibilityRow
+        ) -> [DisplayAccessibilityRow] {
+            guard let controller else { return [] }
+            return controller.links(inItemAt: item.index).enumerated().map { place, link in
+                let row =
+                    element.links.indices.contains(place)
+                    ? element.links[place] : DisplayAccessibilityRow(accessibilityContainer: self)
+                let rects = controller.linkRects(link.range, inItem: item.id, scrollX: scrollX)
+                let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
+                row.accessibilityFrameInContainerSpace = frame
+                row.accessibilityLabel = link.text
+                row.accessibilityTraits = .link
+                let point = rects.first ?? frame
+                row.onActivate = { [weak self] in
+                    self?.onOpenLink?(link.url, CGPoint(x: point.midX, y: point.midY))
+                }
+                return row
+            }
+        }
+
         private func accessibleItemElements() -> [Any] {
             guard let controller, let scrollView = superview as? UIScrollView else { return [] }
             let items = controller.accessibleItems(
@@ -468,6 +520,14 @@
                     element.accessibilityTraits = .image
                     element.accessibilityValue = nil
                     element.onActivate = nil
+                case .heading:
+                    element.accessibilityTraits = [.header, .staticText]
+                    element.accessibilityValue = nil
+                    element.onActivate = nil
+                }
+                element.links = links(of: item, in: element)
+                if element.onActivate == nil, element.links.count == 1 {
+                    element.onActivate = element.links[0].onActivate
                 }
                 kept[item.id] = element
                 ordered.append((item.frame.origin, element))

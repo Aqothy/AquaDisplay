@@ -8,8 +8,10 @@ import Testing
 
 #if os(macOS)
     import AppKit
+    private typealias PlatformFont = NSFont
 #else
     import UIKit
+    private typealias PlatformFont = UIFont
 #endif
 
 /// A static label whose role and text a test can change under one ID.
@@ -572,7 +574,44 @@ struct ReaderInputTests {
         }
 
         private static func spoken(_ element: DisplayAccessibilityElement) -> [String] {
-            [element.accessibilityLabel(), element.accessibilityValue() as? String].compactMap { $0 }
+            [element.accessibilityRole()?.rawValue, element.accessibilityLabel()].compactMap { $0 }
+                + [element.accessibilityValue().map { "\($0)" } ?? ""]
+        }
+
+        /// The links of a text and their addresses, as Apple's text view gives them.
+        private static func applesLinks(_ text: NSAttributedString) -> [String] {
+            (textView(text).accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }
+                .filter { $0.accessibilityRole() == .link }
+                .map { "\($0.accessibilityLabel() ?? "") \($0.accessibilityURL()?.absoluteString ?? "")" }
+        }
+
+        private static func textView(_ text: NSAttributedString) -> NSTextView {
+            let view = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 1_000))
+            view.isEditable = false
+            view.textStorage?.setAttributedString(text)
+            return view
+        }
+
+        /// Where the links are in a text, by which VoiceOver opens the one it is on.
+        private static func marks(_ element: any NSAccessibilityProtocol) -> [NSRange] {
+            let all = NSRange(location: 0, length: (element.accessibilityValue() as? String ?? "").utf16.count)
+            var found: [NSRange] = []
+            element.accessibilityAttributedString(for: all)?
+                .enumerateAttribute(.accessibilityLink, in: all) { link, range, _ in
+                    if link != nil { found.append(range) }
+                }
+            return found
+        }
+
+        /// Each link VoiceOver finds in the rows, where it is, and what a press on it does.
+        private static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
+            elements(rig).flatMap(\.links).map { link in
+                let frame = rig.view.convert(rig.window.convertFromScreen(link.accessibilityFrame()), from: nil)
+                return (
+                    "\(link.accessibilityLabel() ?? "") \(link.accessibilityURL()?.absoluteString ?? "")", frame,
+                    { _ = link.accessibilityPerformPress() }
+                )
+            }
         }
     #else
         private static func position(_ position: TextPosition) -> DisplayTextPosition { DisplayTextPosition(position) }
@@ -761,7 +800,75 @@ struct ReaderInputTests {
         }
 
         private static func spoken(_ element: DisplayAccessibilityRow) -> [String] {
-            [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
+            ["\(element.accessibilityTraits.rawValue)"]
+                + [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
+        }
+
+        /// The links of a text. Apple's text view has a rotor to compare with only while VoiceOver is on.
+        private static func applesLinks(_ text: NSAttributedString) -> [String] {
+            var found: [String] = []
+            text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
+                if link != nil { found.append((text.string as NSString).substring(with: range)) }
+            }
+            return found
+        }
+
+        /// What VoiceOver gets to with the rotor for links, from the top until there is no other.
+        private static func rotorLinks(_ view: UIView) -> [NSObject] {
+            guard let rotor = view.accessibilityCustomRotors?.first(where: { $0.systemRotorType == .link }) else { return [] }
+            let search = UIAccessibilityCustomRotorSearchPredicate()
+            search.searchDirection = .next
+            var found: [NSObject] = []
+            while let next = rotor.itemSearchBlock(search), let link = next.targetElement as? NSObject,
+                !found.contains(link), found.count < 1_000
+            {
+                found.append(link)
+                search.currentItem = next
+            }
+            return found
+        }
+
+        private static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
+            rotorLinks(rig.view.contentView).compactMap { $0 as? DisplayAccessibilityRow }.map { link in
+                (link.accessibilityLabel ?? "", link.accessibilityFrameInContainerSpace, { _ = link.accessibilityActivate() })
+            }
+        }
+
+        /// Backward too, from any row or link, and a row that is only one link opens it.
+        @Test
+        func theLinkRotorGoesBothWays() async throws {
+            let link = StyledText(
+                attributedString: NSAttributedString(string: "go", attributes: [.link: "https://a.b"]),
+                defaultFont: .system())
+            let rig = await Self.makeRig([
+                TextItem(id: "0", text: "none"), TextItem(id: "1", styledText: link), TextItem(id: "2", text: "none"),
+                TextItem(id: "3", styledText: link),
+            ])
+            defer { rig.detach() }
+            var tapped: [String] = []
+            rig.view.onTapItem = { id, _ in
+                tapped.append(id)
+                return true
+            }
+            let rows = Self.elements(rig)
+            let links = rows.flatMap(\.links)
+            #expect(links.count == 2)
+            let rotor = try #require(rig.view.contentView.accessibilityCustomRotors?.first)
+            func go(_ direction: UIAccessibilityCustomRotor.Direction, from element: NSObject) -> NSObject? {
+                let search = UIAccessibilityCustomRotorSearchPredicate()
+                search.searchDirection = direction
+                search.currentItem = UIAccessibilityCustomRotorItemResult(targetElement: element, targetRange: nil)
+                return rotor.itemSearchBlock(search)?.targetElement as? NSObject
+            }
+            #expect(go(.next, from: rows[0]) === links[0] && go(.next, from: rows[1]) === links[0])
+            #expect(go(.next, from: links[0]) === links[1] && go(.next, from: rows[2]) === links[1])
+            #expect(go(.next, from: links[1]) == nil && go(.previous, from: links[0]) == nil)
+            #expect(go(.previous, from: links[1]) === links[0] && go(.previous, from: rows[3]) === links[0])
+            #expect(!rows[0].accessibilityActivate() && rows[1].accessibilityActivate() && tapped == ["1"])
+            rig.controller.setItems([TextItem(id: "0", text: "none")])
+            _ = await rig.settle()
+            _ = Self.elements(rig)
+            #expect(rig.view.contentView.accessibilityCustomRotors == nil)
         }
     #endif
 
@@ -913,6 +1020,53 @@ struct ReaderInputTests {
             rig.layOut()
         }
         #expect(read == rows.flatMap { [$0.id] + $0.buttonIDs })
+    }
+
+    /// VoiceOver must find the same links in a text as in Apple's text view, where they are drawn, and open them.
+    @Test(arguments: 0..<20)
+    func voiceOverFindsTheLinksThatApplesTextViewHas(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let texts = (0..<5).map { _ in
+            let text = NSMutableAttributedString()
+            for part in 0..<rng.int(in: 1..<12) {
+                let word = rng.pick(["word ", "two words ", "é👩‍👩‍👧 ", "日本語", "שלום ", "a long piece of text that wraps "])
+                let bold = rng.chance(30)
+                var style: [NSAttributedString.Key: Any] = [
+                    .font: PlatformFont.systemFont(ofSize: 14, weight: bold ? .bold : .regular)
+                ]
+                if rng.chance(40) { style[.link] = URL(string: "https://example.com/\(rng.chance(50) ? 0 : part)") }
+                text.append(NSAttributedString(string: word, attributes: style))
+            }
+            return text
+        }
+        let rig = await Self.makeRig(
+            texts.enumerated().map {
+                TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+            })
+        defer { rig.detach() }
+        var opened: [URL] = []
+        rig.view.onTapItem = { id, point in
+            let origin = rig.controller.itemIndex.index(for: id).map { rig.controller.layout.frame(forItemAt: $0).origin }
+            let there = CGPoint(x: point.x + (origin?.x ?? 0), y: point.y + (origin?.y ?? 0))
+            if let url = rig.controller.link(atDocumentPoint: there) { opened.append(url) }
+            return true
+        }
+        let links = Self.links(rig)
+        #expect(links.map(\.name) == texts.flatMap(Self.applesLinks))
+        #if os(macOS)
+            for (row, text) in zip(Self.elements(rig), texts) { #expect(Self.marks(row) == Self.marks(Self.textView(text))) }
+        #endif
+        for link in links {
+            link.press()
+            let url = try #require(opened.last)
+            // In every link, a point that shows it, by looking at each.
+            let points = stride(from: link.frame.minY + 1, to: link.frame.maxY, by: 3).lazy.flatMap { y in
+                stride(from: link.frame.minX + 1, to: link.frame.maxX, by: 2).lazy.map { CGPoint(x: $0, y: y) }
+            }
+            #expect(points.contains { rig.controller.link(atDocumentPoint: $0) == url })
+            #expect(link.name.hasSuffix(url.absoluteString) || !link.name.contains("https"))
+        }
+        #expect(opened.count == links.count)
     }
 
     private static func elementsForVoiceOver(_ rig: HostRig) -> [NSObject] {
@@ -1250,7 +1404,8 @@ struct ReaderInputTests {
     @Test
     func accessibilityFollowsAnItemsRole() async {
         let roles: [DisplayAccessibilityDescriptor.Role] = [
-            .disclosure(isExpanded: true), .staticText, .image, .staticText, .disclosure(isExpanded: false), .image,
+            .disclosure(isExpanded: true), .staticText, .image, .heading(level: 2), .staticText,
+            .disclosure(isExpanded: false), .heading(level: 3), .image,
         ]
         func item(_ step: Int) -> RoleItem {
             RoleItem(id: "a", descriptor: DisplayAccessibilityDescriptor(label: "step \(step)", role: roles[step]))

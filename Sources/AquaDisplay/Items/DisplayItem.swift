@@ -126,6 +126,8 @@ public struct DisplayAccessibilityDescriptor: Equatable, Sendable {
         case disclosure(isExpanded: Bool)
         /// Image element announced with the platform image accessibility role/trait.
         case image
+        /// Title of a section, from level 1 to 6, which VoiceOver can go to from the one before it.
+        case heading(level: Int)
     }
 
     public let label: String

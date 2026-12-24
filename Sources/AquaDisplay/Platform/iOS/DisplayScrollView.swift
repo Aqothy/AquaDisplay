@@ -84,6 +84,7 @@
             contentView.controller = controller
             contentView.overlaysView = overlaysView
             tapDelegate.overlaysView = overlaysView
+            contentView.onOpenLink = { [weak self] in self?.openLink($0, at: $1) }
             contentView.scrollX = { [weak self] itemID in
                 self?.scrollableRegions[itemID]?.scrollX ?? 0
             }
@@ -559,6 +560,12 @@
                 tap.require(toFail: gesture)
             }
             addGestureRecognizer(tap)
+        }
+
+        /// As a tap there would: the app may take it.
+        private func openLink(_ url: URL, at point: CGPoint) {
+            if let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
+            UIApplication.shared.open(url)
         }
 
         @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {

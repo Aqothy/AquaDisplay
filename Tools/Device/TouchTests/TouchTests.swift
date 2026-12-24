@@ -124,9 +124,32 @@ import XCTest
     /// VoiceOver must read the rows and their buttons in order, also those below the screen. Siri turns it on, unless
     /// `run.sh` already has, on a simulator.
     func testVoiceOverReadsRowsInOrder() {
-        app.launchArguments = ["-mode", "voiceover"]
+        startVoiceOver(in: "voiceover")
+        // Until the buttons of the first rows are used again for later ones.
+        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
+        let read = state("focused").split(separator: ",").map(String.init)
+        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
+        let first = read.first.flatMap(all.firstIndex) ?? 0
+        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
+    }
+
+    /// Two fingers turn to what VoiceOver's swipes down go to next. As in Apple's text views, links must be there.
+    func testVoiceOverGoesToLinks() {
+        startVoiceOver(in: "links")
+        for _ in 0..<12 where !state("focused").contains("Link") {
+            app.rotate(.pi / 4, withVelocity: 2)
+            app.swipeDown(velocity: .fast)
+        }
+        for _ in 0..<2 { app.swipeDown(velocity: .fast) }
+        let read = state("focused").split(separator: ",").map(String.init)
+        print("links read: \(read)")
+        XCTAssertEqual(read.filter { $0.hasPrefix("Link") }, ["Link 1", "Link 3", "Link 5"])
+    }
+
+    private func startVoiceOver(in mode: String) {
+        app.launchArguments = ["-mode", mode]
         app.launch()
-        wait(for: "ready=voiceover")
+        wait(for: "ready=\(mode)")
         if state("voiceover") == "false" {
             let siri = XCUIDevice.shared.siriService
             siri.activate(voiceRecognitionText: "Turn on VoiceOver")
@@ -140,11 +163,5 @@ import XCTest
         // Shown the first time.
         let welcome = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts["VoiceOver Gestures"]
         if welcome.waitForExistence(timeout: 2) { welcome.buttons.firstMatch.doubleTap() }
-        // Until the buttons of the first rows are used again for later ones.
-        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
-        let read = state("focused").split(separator: ",").map(String.init)
-        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
-        let first = read.first.flatMap(all.firstIndex) ?? 0
-        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
     }
 }

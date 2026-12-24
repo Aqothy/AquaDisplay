@@ -350,6 +350,12 @@
             updateCursor(at: convert(event.locationInWindow, from: nil))
         }
 
+        /// As a click there would: the app may take it.
+        func openLink(_ url: URL, at point: CGPoint?) {
+            if let point, let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
+            NSWorkspace.shared.open(url)
+        }
+
         private func updateCursor(at point: CGPoint) {
             guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
                 let entry = controller.preparedEntry(forItemAt: index),
@@ -409,7 +415,7 @@
 
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
-        private func regionScrollX(_ itemID: String) -> CGFloat {
+        func regionScrollX(_ itemID: String) -> CGFloat {
             scrollableRegions[itemID]?.scrollX ?? 0
         }
 

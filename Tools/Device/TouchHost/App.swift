@@ -6,7 +6,7 @@ import UIKit
 /// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
 /// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "photos", "storm"]
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm"]
     private let mode: String
     private lazy var controller = DisplayController(
         configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
@@ -52,6 +52,8 @@ final class ListController: UIViewController {
                     [photo, Storm.row(index)]
                 })
             storm = Storm(scrollView, controller)
+        } else if mode == "links" {
+            controller.setItems((0..<8).map(Self.rowWithLink))
         } else {
             let rows = (0..<(mode == "scroll" ? 2_000 : 80)).map {
                 Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
@@ -67,7 +69,7 @@ final class ListController: UIViewController {
         for (index, name) in Self.modes.enumerated() {
             let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))
             button.accessibilityIdentifier = name
-            button.isAccessibilityElement = mode != "voiceover"
+            button.isAccessibilityElement = !["voiceover", "links"].contains(mode)
             button.addAction(
                 UIAction { [weak self] _ in
                     self?.link?.invalidate()
@@ -105,6 +107,16 @@ final class ListController: UIViewController {
                 id: "p\(index)", key: DisplayImageKey(file), aspectRatio: 4 / 3,
                 insets: DisplayEdgeInsets(horizontal: 0, vertical: 4), placeholderColor: .secondary)
         }
+    }
+
+    /// Every other row has a link.
+    private static func rowWithLink(_ index: Int) -> TextItem {
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let text = NSMutableAttributedString(string: "Row \(index) is about ", attributes: [.font: font])
+        let url = "https://example.com/\(index)"
+        text.append(NSAttributedString(string: "Link \(index)", attributes: index % 2 == 1 ? [.font: font, .link: url] : [.font: font]))
+        let styled = StyledText(attributedString: text, defaultFont: .system(size: font.pointSize))
+        return TextItem(id: "r\(index)", styledText: styled, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
 
     static func row(_ index: Int, _ text: String) -> TextItem {

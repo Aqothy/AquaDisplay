@@ -12,11 +12,11 @@ hooks: ## Run `make verify` before every git push
 device: ## Run the tests, real touches, and VoiceOver on the connected iPhone
 	@AQUADISPLAY_OPTIMIZED=1 ./Tools/Device/run.sh $(ARGS)
 
-voiceover: ## Walk the iPhone's VoiceOver through a chat, on the simulator that is running
+voiceover: ## Walk the iPhone's VoiceOver through a chat and its links, on the simulator that is running
 	@VOICEOVER=1 TEAM=none DEVICE=$$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1) \
-		./Tools/Device/run.sh TouchTests/TouchTests/testVoiceOverReadsRowsInOrder
+		./Tools/Device/run.sh TouchTests/TouchTests/testVoiceOverReadsRowsInOrder TouchTests/TouchTests/testVoiceOverGoesToLinks
 
-mac: ## Use a list in a real window, then walk VoiceOver through one, which speaks and takes the screen
+mac: ## Use a list in a real window, then compare VoiceOver in one with Apple's views, which speaks and takes the screen
 	@swift build --package-path Tools/Mac && Tools/Mac/.build/debug/aqua-mac storm && Tools/Mac/.build/debug/aqua-mac voiceover
 
 test: ## macOS tests under Address Sanitizer, whose random ones run SCALE times longer (default 4)

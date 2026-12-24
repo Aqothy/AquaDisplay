@@ -545,6 +545,25 @@
         var onPress: (@MainActor () -> Void)?
         var screenFrame: (@MainActor () -> NSRect?)?
         var onScrollToVisible: (@MainActor () -> Void)?
+        private(set) var links: [DisplayAccessibilityElement] = []
+
+        /// Those VoiceOver may be on stay.
+        func setLinks(_ count: Int) {
+            guard links.count != count else { return }
+            links = links.prefix(count) + (links.count..<max(count, links.count)).map { _ in DisplayAccessibilityElement() }
+            setAccessibilityChildren(links)
+        }
+
+        /// Where the links are in the value, or empty if an app's label leaves out the text they are in.
+        var linkPlaces: [NSRange] = []
+
+        /// The value with its links marked, by which VoiceOver opens the one it is on.
+        override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+            guard let text = accessibilityValue() as? String else { return super.accessibilityAttributedString(for: range) }
+            let marked = NSMutableAttributedString(string: text)
+            for (link, place) in zip(links, linkPlaces) { marked.addAttribute(.accessibilityLink, value: link, range: place) }
+            return marked.attributedSubstring(from: NSIntersectionRange(range, NSRange(location: 0, length: marked.length)))
+        }
 
         static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
 
@@ -621,7 +640,13 @@
                     element.setAccessibilityLabel(item.label)
                     element.setAccessibilityValue(nil)
                     element.onPress = nil
+                case .heading(let level):
+                    element.setAccessibilityRole(.init(rawValue: "AXHeading"))
+                    element.setAccessibilityLabel(item.label)
+                    element.setAccessibilityValue(level)
+                    element.onPress = nil
                 }
+                describeLinks(of: element, item)
                 kept[item.id] = element
                 return (frameBesideOverlays(ofItemAt: item.index).origin, element)
             }
@@ -635,6 +660,37 @@
                 if span.intersects(frame) { ordered.append((frame.origin, child)) }
             }
             return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
+        }
+
+        /// As a text view does: inside the text, with the address.
+        private func describeLinks(of element: DisplayAccessibilityElement, _ item: DisplayController.AccessibleItem) {
+            let links = controller.links(inItemAt: item.index)
+            element.setLinks(links.count)
+            element.linkPlaces = []
+            guard !links.isEmpty else { return }
+            let text = (item.label as NSString).range(of: controller.selectableText(ofItemAt: item.index) ?? "")
+            if text.length > 0 {
+                element.linkPlaces = links.map { NSRange(location: text.location + $0.range.lowerBound, length: $0.range.count) }
+            }
+            for (child, link) in zip(element.links, links) {
+                child.setAccessibilityParent(element)
+                child.setAccessibilityRole(.link)
+                child.setAccessibilityLabel(link.text)
+                child.setAccessibilityURL(link.url)
+                child.screenFrame = { [weak self, id = item.id] in
+                    guard let self, let window else { return nil }
+                    let rects = controller.linkRects(link.range, inItem: id, scrollX: regionScrollX)
+                    return rects.isEmpty
+                        ? screenFrame(ofItem: id)
+                        : window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
+                }
+                child.onScrollToVisible = element.onScrollToVisible
+                child.onPress = { [weak self, id = item.id] in
+                    guard let self else { return }
+                    let rects = controller.linkRects(link.range, inItem: id, scrollX: regionScrollX)
+                    openLink(link.url, at: rects.first.map { CGPoint(x: $0.midX, y: $0.midY) })
+                }
+            }
         }
 
         private func screenFrame(ofItem id: String) -> NSRect? {

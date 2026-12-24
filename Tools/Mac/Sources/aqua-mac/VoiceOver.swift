@@ -1,9 +1,10 @@
 import AppKit
 import AquaDisplay
+import AquaText
 import SwiftUI
 
-/// VoiceOver must read every row and its buttons in order with VO-Right, also those below the window, and must never be
-/// on another button than the one it said. Needs "Allow VoiceOver to be controlled with AppleScript", in VoiceOver
+/// VoiceOver must read every row and its buttons in order with VO-Right, also those below the window, and must stay on a
+/// button that scrolls away, and go on from there, as in a table view. It must say what it says for Apple's views. Needs "Allow VoiceOver to be controlled with AppleScript", in VoiceOver
 /// Utility. Turns VoiceOver off again.
 @MainActor final class VoiceOver {
     private let buttons = Buttons()
@@ -24,15 +25,10 @@ import SwiftUI
         if !wasOn { await turn(on: true) }
         // It starts on a row, inside its text, or on something around the rows, and can't always tell at first.
         // So go into a row's text, and out again onto the row.
-        for _ in 0..<20 where await !textUnderCursor().hasPrefix("Row") {
-            // An app started from a terminal may not bring itself to the front.
-            await tell("set frontmost of (first process whose unix id is \(getpid())) to true", app: "System Events")
-            await pause(500)
-            await move("into item")
-        }
+        await goInto("Row")
         await move("into item")
         await move("out of item")
-        let failures = await readsInOrder(rows) + staysOnItsButton(controller)
+        let failures = await readsInOrder(rows) + staysOnItsButton(controller) + soundsLikeApplesViews()
         if !wasOn { await turn(on: false) }
         return failures
     }
@@ -54,21 +50,94 @@ import SwiftUI
     /// Rests on a button while the list goes to its end and follows replies that stream in there.
     private func staysOnItsButton(_ controller: DisplayController) async -> [String] {
         for _ in 0..<4 where await !textUnderCursor().hasPrefix("Copy") { await move("right") }
-        guard await textUnderCursor().hasPrefix("Copy") else { return ["VoiceOver got to no button"] }
+        let button = await textUnderCursor()
+        guard button.hasPrefix("Copy") else { return ["VoiceOver got to no button"] }
         controller.jumpToEnd(animated: false)
-        var wrong: [String] = []
+        var places: [String] = []
         for index in 60..<76 {
             for words in 1...30 {
                 let row = Message(index, words: words * 3)
                 controller.replaceItems(min(index, controller.items.count)..<controller.items.count, with: [row])
                 await pause(16)
             }
-            let text = await textUnderCursor()
-            let said = await tell("return content of last phrase")
-            if text.hasPrefix("Copy") || text.hasPrefix("Fork"), !said.contains(text) { wrong.append(text) }
+            places.append(await textUnderCursor())
         }
-        // It says where it is a moment after it moves there.
-        return wrong.count < 2 ? [] : ["VoiceOver was on buttons it hadn't said: \(wrong)"]
+        let rows = (0..<76).flatMap { Message($0).reading }
+        for _ in 0..<4 {
+            await move("right")
+            places.append(await textUnderCursor())
+        }
+        let next = rows[(rows.firstIndex(of: button) ?? 0)...].dropFirst().prefix(4)
+        return places == Array(repeating: button, count: 16) + next ? [] : ["VoiceOver was on \(button), then on \(places)"]
+    }
+
+    /// A heading, a text with two links, and a line, in Apple's views and then in ours.
+    private func soundsLikeApplesViews() async -> [String] {
+        let text = NSMutableAttributedString(
+            string: "Read the docs and the guide now", attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        for word in ["docs", "guide"] {
+            text.addAttribute(.link, value: "https://swift.org/\(word)", range: (text.string as NSString).range(of: word))
+        }
+        let apples = ScrollView {
+            VStack(alignment: .leading) {
+                Text("Chapter").accessibilityAddTraits(.isHeader).accessibilityHeading(.h2)
+                Label(text: text)
+                Text("Last line")
+            }
+        }
+        let controller = DisplayController()
+        controller.setItems([
+            Heading(text: TextItem(id: "heading", text: "Chapter")),
+            TextItem(id: "text", styledText: StyledText(attributedString: text, defaultFont: .system(size: 13))),
+            TextItem(id: "line", text: "Last line"),
+        ])
+        var tapped: [URL?] = []
+        let ours = DisplayView(
+            controller: controller,
+            onTapItem: { id, point in
+                let frame = controller.items.firstIndex { $0.id == id }.map(controller.layout.frame(forItemAt:)) ?? .null
+                tapped.append(controller.link(atDocumentPoint: CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)))
+                return true
+            })
+        var said: [[String]] = []
+        for view in [NSHostingView(rootView: AnyView(apples)), NSHostingView(rootView: AnyView(ours))] {
+            window.contentView = view
+            await goInto("Chapter")
+            var phrases: [String] = []
+            for step in ["right", "into item", "right", "right", "right", "out of item", "right", "left", "left"] {
+                await move(step)
+                phrases.append(await lastPhrase())
+            }
+            for command in ["find next link", "find next link", "find previous link", "find previous heading"] {
+                await tell("tell commander to perform command \"\(command)\"")
+                await pause(500)
+                phrases.append(await lastPhrase())
+            }
+            said.append(phrases)
+        }
+        for step in ["right", "into item"] { await move(step) }
+        for (word, way) in [("guide", "right"), ("docs", "left")] {
+            for _ in 0..<8 where await lastPhrase() != word { await move(way) }
+            await tell("tell vo cursor to perform action")
+            await pause(500)
+        }
+        let links = ["guide", "docs"].map { URL(string: "https://swift.org/\($0)") }
+        return (said[0] == said[1] ? [] : ["VoiceOver says \(said[0]) for Apple's views, and \(said[1]) for ours"])
+            + (tapped == links ? [] : ["VoiceOver's presses on two links opened \(tapped)"])
+    }
+
+    /// Moves in until VoiceOver is on something that begins with `text`.
+    private func goInto(_ text: String) async {
+        for _ in 0..<20 where await !textUnderCursor().hasPrefix(text) {
+            // An app started from a terminal may not bring itself to the front.
+            await tell("set frontmost of (first process whose unix id is \(getpid())) to true", app: "System Events")
+            await pause(500)
+            await move("into item")
+        }
+    }
+
+    private func lastPhrase() async -> String {
+        await tell("return content of last phrase").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func move(_ direction: String) async {
@@ -178,8 +247,8 @@ private struct Message: AccessibleDisplayItem, Equatable {
                 DisplayOverlaySlot(
                     id: name, reuseIdentifier: "button",
                     frame: CGRect(
-                        x: kind == .below ? 16 + CGFloat(place) * 64 : 320, y: kind == .below ? text.size.height : 0,
-                        width: 56, height: kind == .beside ? text.size.height : 24),
+                        x: kind == .below ? 16 + CGFloat(place) * 80 : 320, y: kind == .below ? text.size.height : 0,
+                        width: 76, height: kind == .beside ? text.size.height : 24),
                     payload: "\(name) \(index)")
             }
         }
@@ -199,6 +268,35 @@ private struct Message: AccessibleDisplayItem, Equatable {
         return Prepared(
             text: text.prepare(for: room, context: context, previous: nil), width: constraint.width, index: index,
             kind: kind)
+    }
+}
+
+private struct Label: NSViewRepresentable {
+    let text: NSAttributedString
+
+    func makeNSView(context: Context) -> NSTextField {
+        let label = NSTextField(labelWithAttributedString: text)
+        label.allowsEditingTextAttributes = true
+        label.isSelectable = true
+        return label
+    }
+    func updateNSView(_ view: NSTextField, context: Context) {}
+}
+
+private struct Heading: AccessibleDisplayItem, Equatable {
+    let text: TextItem
+    var id: String { text.id }
+
+    func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+        DisplayAccessibilityDescriptor(label: text.content.text, role: .heading(level: 2))
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        text.estimatedSize(for: constraint, context: context)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        text.prepare(for: constraint, context: context, previous: previous)
     }
 }
 

@@ -993,6 +993,38 @@ extension DisplayController {
         layout.indices(overlapping: rect).compactMap(accessibleItem(at:))
     }
 
+    /// The links in the text of the item at `index` in reading order, with their UTF-16 offsets in it. One with parts in
+    /// other styles is one link.
+    func links(inItemAt index: Int) -> [(range: Range<Int>, text: String, url: URL)] {
+        guard let item = preparedCache[items[index].id]?.content as? any SelectablePreparedItem else { return [] }
+        var found: [(range: Range<Int>, text: String, url: URL)] = []
+        for segment in item.textSegments where !segment.layout.links.isEmpty {
+            var ranges: [(link: Int, range: Range<Int>)] = []
+            for run in segment.layout.prepared.runs {
+                guard let link = run.style.linkIndex, segment.layout.links.indices.contains(link) else { continue }
+                if let last = ranges.last, last.link == link, last.range.upperBound == run.range.lowerBound {
+                    ranges[ranges.count - 1].range = last.range.lowerBound..<run.range.upperBound
+                } else {
+                    ranges.append((link, run.range))
+                }
+            }
+            let string = segment.layout.string as NSString
+            for (link, range) in ranges {
+                found.append(
+                    (range.lowerBound + segment.start..<range.upperBound + segment.start,
+                        string.substring(with: NSRange(range)), segment.layout.links[link]))
+            }
+        }
+        return found
+    }
+
+    /// The parts of its lines that a link covers, in document coordinates.
+    func linkRects(_ range: Range<Int>, inItem id: String, scrollX: (String) -> CGFloat) -> [CGRect] {
+        guard let index = itemIndex.index(for: id) else { return [] }
+        return selectionRects(
+            inItemAt: index, start: (index, range.lowerBound), end: (index, range.upperBound), scrollX: scrollX)
+    }
+
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {
         let end = step > 0 ? min(items.count, start + 64) : max(-1, start - 64)
         for i in stride(from: start, to: end, by: step) where items.indices.contains(i) {
