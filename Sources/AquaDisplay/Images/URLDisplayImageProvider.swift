@@ -78,6 +78,12 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
     private let decoderOptions: DisplayImageDecoder.Options
     private let requestBuilder: @Sendable (DisplayImageRequest) -> URLRequest?
     private let downloads = Mutex<[URLRequest: Download]>([:])
+    /// How long to wait before each new try, after an error that may pass.
+    private let retryDelays: [Duration]
+    private static let passingErrors: Set<URLError.Code> = [
+        .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+        .dnsLookupFailed,
+    ]
 
     /// Creates a provider with a dedicated `URLSession`, disk-only `URLCache`, and decoded
     /// ``DisplayImageCache``.
@@ -94,6 +100,8 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
         config.urlCache = URLCache(
             memoryCapacity: 0, diskCapacity: diskCacheBytes,
             directory: .cachesDirectory.appending(path: "AquaDisplayImageCache", directoryHint: .isDirectory))
+        // Offline, images load once the network is back instead of failing.
+        config.waitsForConnectivity = true
         let session = URLSession(configuration: config)
         self.init(
             session: session,
@@ -119,13 +127,15 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
             requestBuilder: requestBuilder)
     }
 
-    private init(
+    init(
         session: URLSession,
         ownsSession: Bool,
         cache: DisplayImageCache,
         decoderOptions: DisplayImageDecoder.Options,
-        requestBuilder: (@Sendable (DisplayImageRequest) -> URLRequest?)?
+        requestBuilder: (@Sendable (DisplayImageRequest) -> URLRequest?)?,
+        retryDelays: [Duration] = [.seconds(1), .seconds(3)]
     ) {
+        self.retryDelays = retryDelays
         self.session = session
         self.ownsSession = ownsSession
         self.cache = cache
@@ -161,6 +171,8 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
             guard let data = await data(for: urlRequest, wantedBy: request, priority: priority), !Task.isCancelled
             else { return nil }
             decoded = try? DisplayImageDecoder.decode(data: data, for: request, options: decoderOptions)
+            // Kept on disk, a broken file would be all that another try finds.
+            if decoded == nil { session.configuration.urlCache?.removeCachedResponse(for: urlRequest) }
         }
         // Kept even if the slot is gone by now: the work is done, and the reader may come back.
         guard let decoded else { return nil }
@@ -218,9 +230,17 @@ public final class URLDisplayImageProvider: DisplayImageProvider, @unchecked Sen
     }
 
     private func fetch(_ urlRequest: URLRequest, tracker: TaskTracker) async -> Data? {
-        guard let (data, response) = try? await session.data(for: urlRequest, delegate: tracker),
-            (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 200)
-        else { return nil }
-        return data
+        var delays = retryDelays.makeIterator()
+        while true {
+            do {
+                let (data, response) = try await session.data(for: urlRequest, delegate: tracker)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                if (200..<300).contains(status) { return data }
+                guard status >= 500 || status == 429 || status == 408 else { return nil }
+            } catch {
+                guard let code = (error as? URLError)?.code, Self.passingErrors.contains(code) else { return nil }
+            }
+            guard let delay = delays.next(), (try? await Task.sleep(for: delay)) != nil else { return nil }
+        }
     }
 }

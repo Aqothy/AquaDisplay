@@ -9,6 +9,11 @@ import UniformTypeIdentifiers
 
 struct URLDisplayImageProviderTests {
     private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
+        enum Failure {
+            case status(Int)
+            case error(URLError.Code)
+        }
+
         struct Response {
             let statusCode: Int
             let data: Data
@@ -17,6 +22,8 @@ struct URLDisplayImageProviderTests {
 
         struct State {
             var responses: [URL: Response] = [:]
+            /// What the next requests get instead of the response.
+            var failures: [URL: [Failure]] = [:]
             var requestCounts: [URL: Int] = [:]
             var capturedHeaders: [URL: [String: String]] = [:]
             var holdURLs: Set<URL> = []
@@ -45,7 +52,14 @@ struct URLDisplayImageProviderTests {
                 return (st.responses[url], false)
             }
             if shouldHold { return }
-            deliver(response, for: url)
+            let failure = Self.state.withLock { st in
+                st.failures[url]?.isEmpty == false ? st.failures[url]?.removeFirst() : nil
+            }
+            switch failure {
+            case .error(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
+            case .status(let code): deliver(Response(statusCode: code, data: Data(), headers: [:]), for: url)
+            case nil: deliver(response, for: url)
+            }
         }
 
         override func stopLoading() {
@@ -93,9 +107,11 @@ struct URLDisplayImageProviderTests {
         let session = URLSession(configuration: config)
         let provider = URLDisplayImageProvider(
             session: session,
+            ownsSession: false,
             cache: DisplayImageCache(maxBytes: 16 * 1024 * 1024),
             decoderOptions: DisplayImageDecoder.Options(maxDataBytes: maxDataBytes),
-            requestBuilder: requestBuilder)
+            requestBuilder: requestBuilder,
+            retryDelays: [.milliseconds(1), .milliseconds(2)])
         return (provider, session)
     }
 
@@ -239,6 +255,38 @@ struct URLDisplayImageProviderTests {
     nonisolated private static let scale = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
 
+    /// Errors that may pass are tried again, twice at most, and all others end the load at once.
+    @Test(arguments: 0..<UInt64(40 * scale))
+    func randomFailuresAreTriedAgainIfTheyMayPass(seed: UInt64) async throws {
+        var rng = TestRNG(seed: 0x4E7_FA11 ^ seed)
+        let passing: [StubURLProtocol.Failure] = [
+            .status(500), .status(503), .status(429), .status(408), .error(.timedOut), .error(.networkConnectionLost),
+            .error(.notConnectedToInternet), .error(.cannotConnectToHost),
+        ]
+        let lasting: [StubURLProtocol.Failure] = [
+            .status(404), .status(403), .status(410), .error(.badServerResponse), .error(.serverCertificateUntrusted),
+        ]
+        let failures = (0..<rng.int(in: 0..<5)).map { _ in (mayPass: rng.chance(75), pick: rng.next()) }
+        let url = try #require(URL(string: "https://example.test/flaky-\(UUID().uuidString).png"))
+        let png = try makePNGData(width: 20, height: 20, r: 1, g: 0, b: 0)
+        StubURLProtocol.state.withLock { st in
+            st.responses[url] = .init(statusCode: 200, data: png, headers: [:])
+            st.failures[url] = failures.map { failure in
+                let kinds = failure.mayPass ? passing : lasting
+                return kinds[Int(failure.pick % UInt64(kinds.count))]
+            }
+        }
+        let (provider, session) = makeStubProvider()
+        defer { session.invalidateAndCancel() }
+        let request = DisplayImageRequest(
+            key: DisplayImageKey(url), targetPixelSize: CGSize(width: 20, height: 20), scale: 1)
+
+        let passed = failures.prefix { $0.mayPass }.count
+        let image = await provider.loadImage(for: request, priority: .visible)
+        #expect((image != nil) == (failures.count == passed && passed < 3))
+        #expect(StubURLProtocol.state.withLock { $0.requestCounts[url] } == min(passed + 1, 3))
+    }
+
     /// Requests for one file at any sizes share its download, which ends early only if none wants it any more.
     @Test(arguments: 0..<UInt64(20 * scale))
     func oneDownloadServesAllThatWantIt(seed: UInt64) async throws {
@@ -294,5 +342,25 @@ struct URLDisplayImageProviderTests {
         }
         #expect(StubURLProtocol.state.withLock { $0.requestCounts[url] } == 1)
         #expect(provider.waitingCount == 0)
+    }
+
+    @Test func aBrokenFileIsNotKeptOnDisk() async throws {
+        let url = try #require(URL(string: "https://example.test/broken-\(UUID().uuidString).png"))
+        let broken = Data("<html>Sign in to this network</html>".utf8)
+        StubURLProtocol.state.withLock { $0.responses[url] = .init(statusCode: 200, data: broken, headers: [:]) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let disk = URLCache(memoryCapacity: 1 << 20, diskCapacity: 0)
+        config.urlCache = disk
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        disk.storeCachedResponse(CachedURLResponse(response: response, data: broken), for: URLRequest(url: url))
+        try #require(disk.cachedResponse(for: URLRequest(url: url)) != nil)
+
+        let request = DisplayImageRequest(
+            key: DisplayImageKey(url), targetPixelSize: CGSize(width: 20, height: 20), scale: 1)
+        #expect(await URLDisplayImageProvider(session: session).loadImage(for: request, priority: .visible) == nil)
+        #expect(disk.cachedResponse(for: URLRequest(url: url)) == nil)
     }
 }
