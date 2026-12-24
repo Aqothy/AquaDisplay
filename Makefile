@@ -1,4 +1,4 @@
-.PHONY: help verify hooks test ios device mac lint tsan bench
+.PHONY: help verify hooks test ios device mac lint tsan bench document
 
 help: ## Show these targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -29,3 +29,7 @@ tsan: ## Concurrency, host, and state machine tests under Thread Sanitizer
 
 bench: ## Release benchmarks, or those of ARGS=fastpaths, session, audit, deep, extreme, or images
 	@swift build --package-path Tools/Bench -c release -Xswiftc -enable-testing && Tools/Bench/.build/release/aqua-bench $(ARGS)
+
+document: ## Measure a Markdown document of 10 MB and one of 100 MB in a real window that stays out of the way
+	@swift build --package-path Tools/Mac -c release -Xswiftc -enable-testing
+	@for size in 10 100; do Tools/Mac/.build/release/aqua-mac document $$size || exit 1; done

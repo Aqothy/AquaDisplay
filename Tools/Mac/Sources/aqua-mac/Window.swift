@@ -19,6 +19,14 @@ import AquaDisplay
         window.title = "AquaDisplay check"
         window.contentView = scrollView
     }
+
+    /// In front, as AppKit stops the frames of a covered window, but out of the user's way.
+    func showUnseen() {
+        window.level = .floating
+        window.alphaValue = 0.02
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+    }
 }
 
 func pause(_ milliseconds: Int) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }

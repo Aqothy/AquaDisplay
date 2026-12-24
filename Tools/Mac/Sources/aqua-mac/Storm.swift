@@ -23,11 +23,7 @@ import UniformTypeIdentifiers
     }
 
     func run(steps: Int) async -> [String] {
-        // In front, as AppKit stops the frames of a covered window, but out of the user's way.
-        list.window.level = .floating
-        list.window.alphaValue = 0.02
-        list.window.ignoresMouseEvents = true
-        list.window.orderFrontRegardless()
+        list.showUnseen()
         photos = (0..<60).compactMap(photo)
         list.document.imageProvider = URLDisplayImageProvider()
         list.controller.setItems((0..<400).map { _ in message(60) })
