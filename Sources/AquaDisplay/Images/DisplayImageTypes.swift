@@ -278,7 +278,7 @@ public struct DisplayImageRequest: Hashable, Sendable {
 
 /// Opt-in capability for a ``DisplayPreparedItem`` that renders one or more GPU-composited image slots.
 public protocol ImagePreparedItem: DisplayPreparedItem {
-    /// Returns the image slots to composite inside this item while it is near the viewport.
+    /// Returns the item's image slots. Those near the viewport are loaded and composited.
     func imageSlots() -> [DisplayImageSlot]
 }
 

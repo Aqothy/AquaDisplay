@@ -74,7 +74,7 @@ final class DisplayItemMounter {
     @discardableResult
     func setImageProvider(_ provider: (any DisplayImageProvider)?) -> Bool {
         guard imageHost.setProvider(provider) else { return false }
-        for layer in mounted.values { layer.releaseImageLayers() }
+        for layer in mounted.values { layer.syncImageLayers(for: []) }
         isStale = true
         return true
     }
@@ -91,6 +91,7 @@ final class DisplayItemMounter {
                 let local = visible.offsetBy(
                     dx: -layer.mounted.placedFrame.minX, dy: -layer.mounted.placedFrame.minY)
                 layer.releaseBands(outside: local)
+                layer.syncImageLayers(for: layer.imageLayers.compactMap(\.slot).filter { $0.frame.intersects(local) })
             }
         }
         pool.removeAll()
@@ -221,9 +222,7 @@ final class DisplayItemMounter {
                 // outside the drawn rect (re-prepared after a width change) would cover or
                 // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
                 if frame.intersects(kept), layer.mounted.placedFrame.size == frame.size {
-                    if layer.hasImageLayers {
-                        imageHost.demoteToOffscreen(itemID: id, layer: layer)
-                    }
+                    for image in layer.imageLayers { image.distance = .infinity }
                     if layer.mounted.placedFrame.origin != frame.origin {
                         layer.mounted.placedFrame.origin = frame.origin
                         layer.frame = layer.mounted.placedFrame
@@ -257,7 +256,7 @@ final class DisplayItemMounter {
                 width: documentWidth,
                 height: visible.height
                     + (Self.preloadScreensAhead + Self.preloadScreensBehind) * screen)
-            var prefetches: [(distance: CGFloat, request: DisplayImageRequest)] = []
+            var prefetches: [(DisplayImageRequest, CGFloat)] = []
             for itemIndex in geometry.indices(overlapping: preload) {
                 let frame = geometry.frame(forItemAt: itemIndex)
                 let itemID = controller.items[itemIndex].id
@@ -265,15 +264,16 @@ final class DisplayItemMounter {
                     let entry = controller.preparedEntry(forItemAt: itemIndex),
                     let imageItem = entry.content as? any ImagePreparedItem
                 else { continue }
-                let distance = max(frame.minY - visible.maxY, visible.minY - frame.maxY)
                 for slot in imageItem.imageSlots() {
-                    if case .key(let key, _) = slot.source {
-                        prefetches.append((distance, DisplayImageRequest(key: key, slot: slot, scale: scale)))
-                    }
+                    let slotFrame = slot.frame.offsetBy(dx: frame.minX, dy: frame.minY)
+                    guard case .key(let key, _) = slot.source, slotFrame.intersects(preload) else { continue }
+                    let request = DisplayImageRequest(key: key, slot: slot, scale: scale)
+                    prefetches.append((request, slotFrame.verticalDistance(to: visible)))
                 }
             }
-            imageHost.updatePrefetch(prefetches.sorted { $0.distance < $1.distance }.map(\.request))
+            imageHost.prefetch(Dictionary(prefetches, uniquingKeysWith: min))
         }
+        imageHost.updateLoads()
         // Last, as the app's provider can change the list, or have it placed again.
         for itemID in exchange(&newOverlays, with: []) {
             guard let layer = mounted[itemID], let slots = layer.mounted.overlaysToShow, let origin = layer.mounted.overlaysOrigin
@@ -331,15 +331,14 @@ final class DisplayItemMounter {
         let local = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
         let localVisible = showsContent ? visible.offsetBy(dx: -frame.minX, dy: -frame.minY) : .null
         layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
-        layer.releaseBands(outside: local.insetBy(dx: 0, dy: -visible.height))
-        let imageSlots = (entry.content as? any ImagePreparedItem)?.imageSlots() ?? []
-        if !imageSlots.isEmpty {
+        let kept = local.insetBy(dx: 0, dy: -visible.height)
+        layer.releaseBands(outside: kept)
+        var imageSlots = (entry.content as? any ImagePreparedItem)?.imageSlots() ?? []
+        if !imageSlots.isEmpty || !layer.imageLayers.isEmpty {
+            imageSlots.removeAll { !$0.frame.intersects(kept) }
             imageHost.show(
-                itemID: item.id, layer: layer, slots: imageSlots, appearance: appearance,
-                scale: scale, isVisible: showsContent && frame.intersects(visible),
+                imageSlots, in: layer, appearance: appearance, scale: scale, visible: localVisible,
                 isResizing: controller.isResizing)
-        } else if layer.hasImageLayers {
-            imageHost.remove(itemID: item.id, layer: layer)
         }
         let origin = frame.origin
         let overlaysChanged =
@@ -383,7 +382,6 @@ final class DisplayItemMounter {
 
     private func unmount(_ id: String, _ layer: DisplayItemLayer) {
         mounted[id] = nil
-        if layer.hasImageLayers { imageHost.remove(itemID: id, layer: layer) }
         if layer.mounted.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
         if layer.mounted.hasOverlays { delegate?.removeOverlays(itemID: id) }
         layer.removeFromSuperlayer()

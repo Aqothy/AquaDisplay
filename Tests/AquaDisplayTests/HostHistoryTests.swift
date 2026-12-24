@@ -18,7 +18,7 @@ import Testing
 @MainActor
 struct HostHistoryTests {
     enum Kind: String, CaseIterable, CustomDebugStringConvertible, Sendable {
-        case text, long, huge, card, code, grid, overlay, placeholder, mixed, themed
+        case text, long, huge, card, code, grid, overlay, placeholder, mixed, themed, picture, album
         var debugDescription: String { "." + rawValue }
     }
 
@@ -116,6 +116,17 @@ struct HostHistoryTests {
                 return TestTextItem(id: name, text: text(3 + revision), isSelectable: !id.isMultiple(of: 4))
             case .themed:
                 return ThemedItem(id: name, text: text(5 + revision))
+            case .picture:
+                return ImageItem(
+                    id: name, source: .key(PictureProvider.key(id + revision)),
+                    sizing: .fixed(CGSize(width: 120, height: 40 + id % 5 * 30)), insets: DisplayEdgeInsets(all: 6),
+                    placeholderColor: .secondary, failureColor: .primary, backgroundColor: .tertiary)
+            case .album:
+                // Mostly taller than the view, and an edit can add, drop, or change some of its pictures.
+                return ImageLoadingTests.Album(
+                    id: name,
+                    keys: (0..<((id * 7 + revision) % 30)).map { PictureProvider.key(id + $0 + revision / 2) },
+                    rowHeight: CGFloat(30 + id % 4 * 40), failureColor: .primary)
             }
         }
     }

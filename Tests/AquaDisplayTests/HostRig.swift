@@ -18,6 +18,7 @@ import Synchronization
 final class HostRig {
     let controller: DisplayController
     private let overlays = LabelOverlayProvider()
+    private let pictures = PictureProvider()
 
     #if os(macOS)
         private(set) var window: ScriptedWindow
@@ -51,6 +52,7 @@ final class HostRig {
             view.frame = window.bounds
         #endif
         view.overlayProvider = overlays
+        view.imageProvider = pictures
         setInsets(insets)
         setScale(scale)
         attach()
@@ -211,6 +213,7 @@ final class HostRig {
         if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
         // Bands in view are drawn before they show; ones just outside may still be drawing.
         if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
+        if !view.mounter.imageHost.loads.isEmpty { pending.append("images") }
         return pending.joined(separator: ", ")
     }
 
@@ -378,6 +381,13 @@ struct HostSnapshot {
                         transform: nil))
                 canvas.fillPath()
             }
+            for slot in (content as? any ImagePreparedItem)?.imageSlots() ?? [] {
+                guard case .key(let key, _) = slot.source else { continue }
+                guard let color = PictureProvider.color(of: key) ?? slot.failureColor.flatMap(context.colors.resolve)
+                else { continue }
+                canvas.setFillColor(color)
+                canvas.fill(slot.frame)
+            }
             canvas.clip(to: CGRect(origin: .zero, size: frame.size))
             if !selected.isEmpty, let selectable = content as? any SelectablePreparedItem {
                 canvas.setFillColor(context.appearance.selectionColor)
@@ -422,6 +432,27 @@ struct HostSnapshot {
                 }
             }
         }
+    }
+}
+
+/// Pictures of one color each, some of which can't be loaded, and none of which it keeps.
+final class PictureProvider: DisplayImageProvider {
+    static func key(_ number: Int) -> DisplayImageKey { DisplayImageKey("\(number)") }
+
+    static func color(of key: DisplayImageKey) -> CGColor? {
+        let number = Int(key.rawValue) ?? 0
+        guard !number.isMultiple(of: 6) else { return nil }
+        func channel(_ factor: Int) -> CGFloat { CGFloat(number * factor % 256) / 255 }
+        return CGColor(srgbRed: channel(37), green: channel(101), blue: channel(59), alpha: 1)
+    }
+
+    func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
+        // Some take long enough for the next events to come first.
+        if (Int(request.key.rawValue) ?? 0).isMultiple(of: 4) { try? await Task.sleep(for: .milliseconds(3)) }
+        guard let color = Self.color(of: request.key)?.components else { return nil }
+        return try? TestImageHelpers.makeSolidImage(
+            width: Int(request.targetPixelSize.width), height: Int(request.targetPixelSize.height), r: color[0],
+            g: color[1], b: color[2])
     }
 }
 

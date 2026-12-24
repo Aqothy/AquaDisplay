@@ -7,6 +7,27 @@ import Testing
 
 @testable import AquaDisplay
 
+extension DisplayImageLayer {
+    var currentCGImage: CGImage? { image?.cgImage }
+    var didFailLoad: Bool {
+        if case .failed = state { true } else { false }
+    }
+}
+
+extension DisplayImageHost {
+    /// Shows `slots` as placing an item does whose slots are `distance` above the view, by default in it.
+    fileprivate func place(
+        _ slots: [DisplayImageSlot], in itemLayer: DisplayItemLayer, scale: CGFloat, distance: CGFloat = -1,
+        isResizing: Bool = false
+    ) {
+        let end = slots.map(\.frame.maxY).max() ?? 0
+        show(
+            slots, in: itemLayer, appearance: .testAppearance, scale: scale,
+            visible: CGRect(x: 0, y: end + distance, width: 1000, height: 1000), isResizing: isResizing)
+        updateLoads()
+    }
+}
+
 @MainActor
 struct DisplayImagePipelineTests {
     private final class MockImageProvider: DisplayImageProvider, @unchecked Sendable {
@@ -124,9 +145,7 @@ struct DisplayImagePipelineTests {
         let fullSlot = DisplayImageSlot(
             id: "photo", frame: CGRect(x: 0, y: 0, width: 40, height: 40),
             source: .image(img), contentMode: .fill)
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [fullSlot],
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        imageHost.place([fullSlot], in: itemLayer, scale: 1)
 
         func renderAndSample(_ x: Int, _ yFromTop: Int) throws -> (UInt8, UInt8, UInt8) {
             var buf = [UInt8](repeating: 0, count: 40 * 40 * 4)
@@ -156,9 +175,7 @@ struct DisplayImagePipelineTests {
             id: "photo", frame: CGRect(x: 0, y: 0, width: 40, height: 40),
             source: .image(img), contentMode: .fill,
             contentsRect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [cropSlot],
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        imageHost.place([cropSlot], in: itemLayer, scale: 1)
         let cropped = try renderAndSample(20, 20)
         #expect(cropped.0 > 200 && cropped.1 < 50 && cropped.2 < 50)
     }
@@ -362,7 +379,7 @@ struct DisplayImagePipelineTests {
         }
 
         // Re-mount item 0 (starting Load #2 for k-0), then emit stale progress from Load #1:
-        // must be ignored because loadID no longer matches.
+        // must be ignored because that load was cancelled.
         host.viewportTop = 0
         mounterHost.mounter.place(
             controller, visible: CGRect(x: 0, y: 0, width: 200, height: 300),
@@ -390,9 +407,7 @@ struct DisplayImagePipelineTests {
 
         let smallSlot = DisplayImageSlot(
             id: "s", frame: CGRect(x: 0, y: 0, width: 100, height: 100), source: .key("photo"))
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [smallSlot],
-            appearance: .testAppearance, scale: 2, isVisible: true, isResizing: false)
+        imageHost.place([smallSlot], in: itemLayer, scale: 2)
         let layer = try #require((itemLayer.sublayers ?? []).compactMap { $0 as? DisplayImageLayer }.first)
         try await TestImageHelpers.waitUntil { layer.currentCGImage === smallImg }
         #expect(provider.state.withLock { $0.loadCount } == 1)
@@ -400,17 +415,13 @@ struct DisplayImagePipelineTests {
         // Growing during live resize keeps `smallImg` without firing a new load.
         let largeSlot = DisplayImageSlot(
             id: "s", frame: CGRect(x: 0, y: 0, width: 300, height: 300), source: .key("photo"))
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [largeSlot],
-            appearance: .testAppearance, scale: 2, isVisible: true, isResizing: true)
+        imageHost.place([largeSlot], in: itemLayer, scale: 2, isResizing: true)
         #expect(layer.currentCGImage === smallImg)
         #expect(provider.state.withLock { $0.loadCount } == 1)
 
         // Once resize settles, requests the higher-res bitmap while keeping `smallImg` onscreen.
         provider.state.withLock { $0.responses["photo"] = bigImg }
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [largeSlot],
-            appearance: .testAppearance, scale: 2, isVisible: true, isResizing: false)
+        imageHost.place([largeSlot], in: itemLayer, scale: 2)
         try await TestImageHelpers.waitUntil { layer.currentCGImage === bigImg }
         #expect(provider.state.withLock { $0.loadCount } == 2)
 
@@ -418,14 +429,10 @@ struct DisplayImagePipelineTests {
         provider.state.withLock { $0.responses["tiny"] = smallImg }
         let tinyInBigSlot = DisplayImageSlot(
             id: "s", frame: CGRect(x: 0, y: 0, width: 400, height: 400), source: .key("tiny"))
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [tinyInBigSlot],
-            appearance: .testAppearance, scale: 2, isVisible: true, isResizing: false)
+        imageHost.place([tinyInBigSlot], in: itemLayer, scale: 2)
         try await TestImageHelpers.waitUntil { layer.currentCGImage === smallImg }
         let countAfterLoad = provider.state.withLock { $0.loadCount }
-        imageHost.show(
-            itemID: "1", layer: itemLayer, slots: [tinyInBigSlot],
-            appearance: .testAppearance, scale: 2, isVisible: true, isResizing: false)
+        imageHost.place([tinyInBigSlot], in: itemLayer, scale: 2)
         #expect(provider.state.withLock { $0.loadCount } == countAfterLoad)
 
         // Resizing while a load is in flight keeps it instead of restarting it every frame.
@@ -433,9 +440,7 @@ struct DisplayImagePipelineTests {
         for width in [100, 140, 180] as [CGFloat] {
             let slot = DisplayImageSlot(
                 id: "s", frame: CGRect(x: 0, y: 0, width: width, height: width), source: .key("pending"))
-            imageHost.show(
-                itemID: "1", layer: itemLayer, slots: [slot],
-                appearance: .testAppearance, scale: 2, isVisible: true, isResizing: width > 100)
+            imageHost.place([slot], in: itemLayer, scale: 2, isResizing: width > 100)
         }
         try await TestImageHelpers.waitUntil { provider.state.withLock { $0.loadCount } == countAfterLoad + 1 }
         await Self.drainMainActorTasks()
@@ -458,9 +463,7 @@ struct DisplayImagePipelineTests {
             DisplayImageSlot(id: "dup", frame: CGRect(x: 24, y: 0, width: 20, height: 20), source: .image(imgB)),
         ]
         for _ in 0..<3 {
-            host.show(
-                itemID: "item", layer: itemLayer, slots: dupSlots,
-                appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+            host.place(dupSlots, in: itemLayer, scale: 1)
         }
         let dupLayers = (itemLayer.sublayers ?? []).compactMap { $0 as? DisplayImageLayer }
         #expect(dupLayers.count == 2)
@@ -472,22 +475,18 @@ struct DisplayImagePipelineTests {
             DisplayImageSlot(id: "a", frame: CGRect(x: 0, y: 0, width: 20, height: 20), source: .image(imgA)),
             DisplayImageSlot(id: "b", frame: CGRect(x: 24, y: 0, width: 20, height: 20), source: .image(imgB)),
         ]
-        host.show(
-            itemID: "item", layer: itemLayer, slots: ab,
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        host.place(ab, in: itemLayer, scale: 1)
         let bc = [
             DisplayImageSlot(id: "b", frame: CGRect(x: 0, y: 0, width: 20, height: 20), source: .image(imgB)),
             DisplayImageSlot(id: "c", frame: CGRect(x: 24, y: 0, width: 20, height: 20), source: .image(imgC)),
         ]
-        host.show(
-            itemID: "item", layer: itemLayer, slots: bc,
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        host.place(bc, in: itemLayer, scale: 1)
         let bcLayers = (itemLayer.sublayers ?? []).compactMap { $0 as? DisplayImageLayer }
         #expect(bcLayers.count == 2)
         #expect(bcLayers[0].currentCGImage === imgB)
         #expect(bcLayers[1].currentCGImage === imgC)
 
-        host.remove(itemID: "item", layer: itemLayer)
+        itemLayer.syncImageLayers(for: [])
         #expect((itemLayer.sublayers ?? []).compactMap { $0 as? DisplayImageLayer }.isEmpty)
     }
 
@@ -526,9 +525,7 @@ struct DisplayImagePipelineTests {
             in: CGRect(origin: .zero, size: card.size), visible: CGRect(origin: .zero, size: card.size))
 
         let host = DisplayImageHost()
-        host.show(
-            itemID: "c1", layer: itemLayer, slots: card.imageSlots(),
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        host.place(card.imageSlots(), in: itemLayer, scale: 1)
 
         let sublayers = try #require(itemLayer.sublayers)
         let imgIndex = try #require(sublayers.firstIndex { $0 is DisplayImageLayer })
@@ -557,9 +554,7 @@ struct DisplayImagePipelineTests {
         for index in 0..<totalNearby {
             let slot = DisplayImageSlot(
                 id: "s", frame: slotFrame, source: .key(DisplayImageKey("n-\(index)")))
-            host.show(
-                itemID: "item-\(index)", layer: itemLayers[index], slots: [slot],
-                appearance: .testAppearance, scale: 1, isVisible: false, isResizing: false)
+            host.place([slot], in: itemLayers[index], scale: 1, distance: CGFloat(index))
         }
 
         let droppedKey = DisplayImageKey("n-\(cap)")
@@ -574,14 +569,13 @@ struct DisplayImagePipelineTests {
         #expect(provider.state.withLock { $0.requestedPriorities[droppedKey] } == nil)
 
         // Cancelling a queued nearby load (index `cap`) drops it without ever invoking `loadImage`.
-        host.remove(itemID: "item-\(cap)", layer: itemLayers[cap])
+        itemLayers[cap].syncImageLayers(for: [])
+        host.updateLoads()
 
         // Promoting another queued nearby load (index `cap + 1`) to visible dispatches it immediately.
         let promotedSlot = DisplayImageSlot(
             id: "s", frame: slotFrame, source: .key(promotedKey))
-        host.show(
-            itemID: "item-\(cap + 1)", layer: itemLayers[cap + 1], slots: [promotedSlot],
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        host.place([promotedSlot], in: itemLayers[cap + 1], scale: 1)
         try await TestImageHelpers.waitUntil {
             provider.state.withLock {
                 $0.requestedPriorities[promotedKey]?.first == .visible
@@ -604,7 +598,8 @@ struct DisplayImagePipelineTests {
             return DisplayImageRequest(
                 key: key, slot: DisplayImageSlot(id: "s", frame: slotFrame, source: .key(key)), scale: 1)
         }
-        host.updatePrefetch(prefetches)
+        host.prefetch(Dictionary(uniqueKeysWithValues: zip(prefetches, [0, 1, 2])))
+        host.updateLoads()
         await Self.drainMainActorTasks()
         #expect(provider.state.withLock { $0.requestedPriorities["p-near"] } == nil)
         provider.resolve("n-1", with: img)
@@ -617,13 +612,11 @@ struct DisplayImagePipelineTests {
             provider.state.withLock { $0.requestedPriorities["p-far"] == [.prefetch] }
         }
         let mountedLayer = DisplayItemLayer()
-        host.show(
-            itemID: "p-item", layer: mountedLayer,
-            slots: [DisplayImageSlot(id: "s", frame: slotFrame, source: .key("p-near"))],
-            appearance: .testAppearance, scale: 1, isVisible: true, isResizing: false)
+        host.place([DisplayImageSlot(id: "s", frame: slotFrame, source: .key("p-near"))], in: mountedLayer, scale: 1)
         let mountedImage = (mountedLayer.sublayers ?? []).compactMap { $0 as? DisplayImageLayer }.first
         #expect(mountedImage?.currentCGImage === img)
-        host.updatePrefetch([])
+        host.prefetch([:])
+        host.updateLoads()
         try await TestImageHelpers.waitUntil {
             provider.state.withLock { $0.cancelledKeys.contains("p-far") }
         }

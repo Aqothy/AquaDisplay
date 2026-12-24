@@ -1,16 +1,150 @@
+import AquaText
 import CoreGraphics
 import Foundation
+import QuartzCore
+import Synchronization
 import Testing
 
 @testable import AquaDisplay
 
+/// What the slots of real rows show and load, placed by the mounter as the hosts place them.
+@MainActor
 struct ImageLoadingTests {
+    /// Makes images of the size a decoder would, from sources whose size it is told.
+    final class SourceProvider: DisplayImageProvider {
+        struct Load { let request: DisplayImageRequest, priority: DisplayImagePriority }
+
+        let sources: [DisplayImageKey: CGSize]
+        let loads = Mutex<[Load]>([])
+
+        init(_ sources: [DisplayImageKey: CGSize]) { self.sources = sources }
+
+        func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
+            loads.withLock { $0.append(Load(request: request, priority: priority)) }
+            return sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) }
+        }
+
+        func count(_ key: DisplayImageKey) -> Int { loads.withLock { $0.count { $0.request.key == key } } }
+    }
+
+    /// Pictures of one height under each other.
+    struct Album: DisplayItem, Equatable {
+        let id: String
+        let keys: [DisplayImageKey]
+        var rowHeight: CGFloat = 100
+        var contentMode = DisplayImageContentMode.aspectFill
+        var failureColor: TextColor?
+
+        func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+            CGSize(width: constraint.width, height: CGFloat(keys.count) * rowHeight)
+        }
+
+        func prepare(
+            for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+        ) -> any DisplayPreparedItem {
+            Prepared(
+                size: estimatedSize(for: constraint, context: context),
+                slots: keys.enumerated().map { index, key in
+                    DisplayImageSlot(
+                        id: "\(index)",
+                        frame: CGRect(x: 0, y: CGFloat(index) * rowHeight, width: constraint.width, height: rowHeight),
+                        source: .key(key), contentMode: contentMode, failureColor: failureColor)
+                })
+        }
+
+        struct Prepared: ImagePreparedItem {
+            let size: CGSize
+            let slots: [DisplayImageSlot]
+            func imageSlots() -> [DisplayImageSlot] { slots }
+            func paintedBounds(in itemSize: CGSize) -> CGRect { .zero }
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+    }
+
+    /// A list of `items` in a view 100 points wide and 300 high, at 2x.
+    @MainActor
+    final class List {
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 100, height: 300)))
+        let container = CALayer()
+        let mounter: DisplayItemMounter
+
+        init(_ items: [any DisplayItem], _ provider: any DisplayImageProvider) async throws {
+            mounter = DisplayItemMounter(container: container)
+            mounter.setImageProvider(provider)
+            controller.attach(host)
+            controller.setItems(items)
+            try await TestImageHelpers.waitUntil { [host] in host.isContentVisible }
+        }
+
+        func place(at top: CGFloat = 0) {
+            let visible = CGRect(x: 0, y: top, width: 100, height: 300)
+            host.viewportTop = top
+            controller.ensureVisibleItemsReady(in: visible.insetBy(dx: 0, dy: -1200))
+            mounter.place(
+                controller, visible: visible, documentWidth: 100, appearance: .testAppearance, scale: 2,
+                showsContent: true)
+        }
+
+        func images(in itemID: String) -> [DisplayImageLayer] {
+            (container.sublayers ?? []).compactMap { $0 as? DisplayItemLayer }.first { $0.itemID == itemID }?
+                .sublayers?.compactMap { $0 as? DisplayImageLayer } ?? []
+        }
+    }
+
+    @Test func fillingASlotThatWasFittedLoadsTheSharperImage() async throws {
+        let provider = SourceProvider(["wide": CGSize(width: 2000, height: 500)])
+        let list = try await List([Album(id: "a", keys: ["wide"], contentMode: .aspectFit)], provider)
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            list.images(in: "a").first?.currentCGImage?.height == 50
+        }
+        list.controller.updateItems([(0, Album(id: "a", keys: ["wide"], contentMode: .aspectFill))])
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            list.images(in: "a").first?.currentCGImage?.height == 200
+        }
+    }
+
+    @Test func aPrefetchedImageSmallerThanItsSlotIsNotLoadedAgain() async throws {
+        let provider = SourceProvider(["small": CGSize(width: 40, height: 40)])
+        let above = Album(id: "above", keys: Array(repeating: "missing", count: 9))
+        let list = try await List([above, Album(id: "a", keys: ["small"])], provider)
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { provider.count("small") == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        list.place(at: 600)
+        #expect(list.images(in: "a").first?.currentCGImage != nil)
+        #expect(provider.count("small") == 1)
+    }
+
     @Test func aCroppedSlotAsksForEnoughPixelsToFillIt() {
         let slot = DisplayImageSlot(
             id: "s", frame: CGRect(x: 0, y: 0, width: 100, height: 60), source: .key("k"),
             contentsRect: CGRect(x: 0.5, y: 0, width: 0.25, height: 0.5))
         #expect(
             DisplayImageRequest(key: "k", slot: slot, scale: 2).targetPixelSize == CGSize(width: 800, height: 240))
+    }
+
+    @Test func aTallRowLoadsAndHoldsOnlyTheImagesNearTheView() async throws {
+        let keys = (0..<200).map { DisplayImageKey("k\($0)") }
+        let provider = SourceProvider(
+            Dictionary(uniqueKeysWithValues: keys.map { ($0, CGSize(width: 400, height: 400)) }))
+        let list = try await List([Album(id: "a", keys: keys)], provider)
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            list.images(in: "a").prefix(3).allSatisfy { $0.currentCGImage != nil }
+        }
+        #expect(list.images(in: "a").count < 20)
+        let inView = provider.loads.withLock { $0.filter { $0.priority == .visible }.map(\.request.key) }
+        #expect(Set(inView) == ["k0", "k1", "k2"])
+
+        list.place(at: 10_000)
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            list.images(in: "a").contains { $0.frame.minY == 10_100 && $0.currentCGImage != nil }
+        }
+        #expect(list.images(in: "a").count < 20)
+        #expect(provider.loads.withLock { $0.count } < 40)
     }
 
     /// A picture far longer than its slot is decoded smaller than the slot, so its size alone never says it is enough.
@@ -25,8 +159,117 @@ struct ImageLoadingTests {
         #expect(cache.image(for: large)?.height == 2796)
     }
 
+    /// Runs every load until the test ends it.
+    private final class HeldProvider: DisplayImageProvider {
+        struct Load { let request: DisplayImageRequest, end: CheckedContinuation<CGImage?, Never> }
+
+        let running = Mutex<[Int: Load]>([:])
+        private let count = Atomic(0)
+
+        func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
+            let id = count.add(1, ordering: .relaxed).newValue
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { end in
+                    running.withLock { $0[id] = Load(request: request, end: end) }
+                    if Task.isCancelled { finish(id, with: nil) }
+                }
+            } onCancel: {
+                finish(id, with: nil)
+            }
+        }
+
+        func finish(_ id: Int, with image: CGImage?) {
+            running.withLock { $0.removeValue(forKey: id) }?.end.resume(returning: image)
+        }
+    }
+
     nonisolated private static let scale = max(
         1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+
+    /// Scrolls, edits, memory warnings, and loads that end in any order leave only wanted loads, and every slot
+    /// with its own image.
+    @Test(arguments: 0..<UInt64(15 * scale))
+    func randomHistoriesLoadWhatTheSlotsNearTheViewWant(seed: UInt64) async throws {
+        var rng = TestRNG(seed: 0x1111_A6E5 ^ seed)
+        func album(_ id: Int) -> Album {
+            // Few keys, so that slots share them. Those with a "b" can't be loaded.
+            let keys = (0..<rng.pick([1, 1, 3, 40])).map { _ in
+                DisplayImageKey("\(rng.chance(15) ? "b" : "k")\(rng.int(in: 0..<60))")
+            }
+            return Album(
+                id: "a\(id)", keys: keys, rowHeight: rng.pick([40, 100, 250]),
+                contentMode: rng.pick([.aspectFill, .aspectFit, .center]))
+        }
+        var provider = HeldProvider()
+        var images: [ObjectIdentifier: DisplayImageKey] = [:]
+        var made: [CGImage] = []
+        func finishOne() throws {
+            guard let (id, load) = provider.running.withLock({ $0.min { $0.key < $1.key } }) else { return }
+            guard !load.request.key.rawValue.hasPrefix("b") else {
+                return provider.finish(id, with: nil)
+            }
+            let image = try TestImageHelpers.decoded(from: CGSize(width: 90, height: 60), for: load.request)
+            made.append(image)
+            images[ObjectIdentifier(image)] = load.request.key
+            provider.finish(id, with: image)
+        }
+        let list = try await List((0..<12).map(album), provider)
+        var top: CGFloat = 0
+        for step in 0..<60 {
+            let count = list.controller.items.count
+            switch rng.int(in: 0..<10) {
+            case 0..<4: top += CGFloat(rng.int(in: -900..<1200))
+            case 4: list.controller.updateItems([(rng.int(in: 0..<count), album(rng.int(in: 100..<200) + step * 1000))])
+            case 5: list.controller.replaceItems(0..<rng.int(in: 0..<2), with: [album(200 + step * 1000)])
+            case 6 where rng.chance(30):
+                list.mounter.releaseOffscreen(keeping: CGRect(x: 0, y: top, width: 100, height: 300))
+            case 6 where rng.chance(20):
+                provider = HeldProvider()
+                list.mounter.setImageProvider(provider)
+            default: for _ in 0..<rng.int(in: 1..<6) { try finishOne() }
+            }
+            top = max(0, min(list.controller.layout.totalHeight - 300, top))
+            let host = list.mounter.imageHost
+            let before = host.loads.filter { $0.value.task != nil }
+            list.place(at: top)
+            for load in host.loads.values {
+                #expect(load.demand != nil)
+                #expect(load.layers.allSatisfy { $0.load === load })
+            }
+            // Those that left the view while they ran may be more, but then no others start.
+            let offscreen = host.loads.values.filter { $0.task != nil && $0.priority != .visible }
+            #expect(
+                offscreen.count <= DisplayImageHost.maxConcurrentOffscreenLoads
+                    || offscreen.allSatisfy { before[$0.request] === $0 })
+            for item in list.controller.items {
+                for layer in list.images(in: item.id) {
+                    let y = layer.frame.minY + (layer.superlayer?.frame.minY ?? 0)
+                    let isInView = y < top + 300 && y + layer.frame.height > top
+                    #expect((layer.distance < 0) == isInView)
+                    guard isInView else { continue }
+                    // Those in view load from top to bottom.
+                    #expect(abs(layer.distance - (y - top - 300)) < 0.01)
+                    switch layer.state {
+                    case .placeholder: #expect(layer.load?.task != nil)
+                    case .failed(let asset): #expect(asset.key.rawValue.hasPrefix("b"))
+                    case .loaded(let asset):
+                        #expect(layer.slot?.source == .key(asset.key))
+                        #expect(layer.image.flatMap { images[ObjectIdentifier($0.cgImage)] } == asset.key)
+                    case .direct: Issue.record("no slot has an image of its own")
+                    }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(rng.int(in: 0..<3)))
+        }
+        try await TestImageHelpers.waitUntil {
+            for _ in 0..<20 { try? finishOne() }
+            return list.mounter.imageHost.loads.isEmpty
+        }
+        // Rows kept just outside the drawn ones load theirs once they are drawn again.
+        let shown = list.controller.items.flatMap { list.images(in: $0.id) }.filter { $0.distance < .infinity }
+        #expect(!shown.isEmpty && shown.allSatisfy { $0.state != .placeholder && $0.load == nil })
+        try await TestImageHelpers.waitUntil { provider.running.withLock { $0.isEmpty } }
+    }
 
     /// Against a list of what was used last. A hit is about as sharp as decoding again, and what was just decoded is
     /// always a hit, unless it is too large to keep.

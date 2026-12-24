@@ -142,7 +142,7 @@ final class DisplayItemLayer: CALayer {
     private static let maxPooledBands = 16
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
-    private var imageLayers: [(token: String, layer: DisplayImageLayer)] = []
+    private(set) var imageLayers: [DisplayImageLayer] = []
     private var imageLayerPool: [DisplayImageLayer] = []
     private static let maxPooledImageLayers = 16
     private var selectionLayer: CAShapeLayer?
@@ -326,7 +326,7 @@ final class DisplayItemLayer: CALayer {
         selectionLayer?.isHidden = true
         selectionLayer?.path = nil
         for (key, band) in tiles { recycle(key, band) }
-        releaseImageLayers()
+        syncImageLayers(for: [])
         shape?.isHidden = true
     }
 
@@ -410,85 +410,32 @@ final class DisplayItemLayer: CALayer {
         return layer
     }
 
-    var hasImageLayers: Bool { !imageLayers.isEmpty }
-    var imageLayerTokens: [String] { imageLayers.map(\.token) }
-
+    /// Gives each of `slots` a layer, in order: the one it had, if any.
     @MainActor
-    func syncImageLayers(for slots: [DisplayImageSlot]) -> (
-        entries: [(token: String, layer: DisplayImageLayer)], removedTokens: [String]
-    ) {
-        // Zero-allocation fast path for steady-state scrolling when slot IDs match in order.
-        if slots.count == imageLayers.count {
-            var exactMatch = true
-            for index in slots.indices where imageLayers[index].token != slots[index].id {
-                exactMatch = false
-                break
-            }
-            if exactMatch { return (imageLayers, []) }
+    func syncImageLayers(for slots: [DisplayImageSlot]) {
+        guard !imageLayers.elementsEqual(slots, by: { $0.slot?.id == $1.id }) else { return }
+        // Slots are told apart by order too, since an app may use an ID twice.
+        var unused = Dictionary(grouping: imageLayers) { $0.slot?.id }
+        imageLayers = slots.map { slot in
+            guard let first = unused[slot.id]?.first else { return imageLayerPool.popLast() ?? DisplayImageLayer() }
+            unused[slot.id]?.removeFirst()
+            return first
         }
-
-        // Disambiguate duplicate slot IDs within one item so every sublayer stays tracked.
-        var usedTokens: Set<String> = []
-        usedTokens.reserveCapacity(slots.count)
-        let desiredTokens: [String] = slots.map { slot in
-            if usedTokens.insert(slot.id).inserted { return slot.id }
-            var suffix = 1
-            while !usedTokens.insert("\(slot.id)#\(suffix)").inserted { suffix += 1 }
-            return "\(slot.id)#\(suffix)"
+        for layer in unused.values.joined() {
+            layer.resetForReuse()
+            layer.removeFromSuperlayer()
+            if imageLayerPool.count < Self.maxPooledImageLayers { imageLayerPool.append(layer) }
         }
-
-        var remaining = Dictionary(uniqueKeysWithValues: imageLayers.map { ($0.token, $0.layer) })
-        let desiredSet = Set(desiredTokens)
-        var removedTokens: [String] = []
-        for (token, layer) in imageLayers where !desiredSet.contains(token) {
-            remaining.removeValue(forKey: token)
-            recycleImageLayer(layer)
-            removedTokens.append(token)
+        let start = shape == nil ? 0 : 1
+        for (index, layer) in zip(start..., imageLayers) {
+            let current = sublayers ?? []
+            if index >= current.count || current[index] !== layer { insertSublayer(layer, at: UInt32(index)) }
         }
-
-        let baseIndex = shape == nil ? 0 : 1
-        var nextEntries: [(token: String, layer: DisplayImageLayer)] = []
-        nextEntries.reserveCapacity(slots.count)
-        for (offset, token) in desiredTokens.enumerated() {
-            let targetIndex = UInt32(min(baseIndex + offset, sublayers?.count ?? 0))
-            let layer: DisplayImageLayer
-            if let existing = remaining.removeValue(forKey: token) {
-                layer = existing
-                if let sublayers, Int(targetIndex) < sublayers.count,
-                    sublayers[Int(targetIndex)] !== layer
-                {
-                    insertSublayer(layer, at: targetIndex)
-                }
-            } else {
-                layer = imageLayerPool.popLast() ?? DisplayImageLayer()
-                insertSublayer(layer, at: targetIndex)
-            }
-            nextEntries.append((token: token, layer: layer))
-        }
-        imageLayers = nextEntries
-        return (nextEntries, removedTokens)
-    }
-
-    @MainActor
-    @discardableResult
-    func releaseImageLayers() -> [String] {
-        guard !imageLayers.isEmpty else { return [] }
-        let removed = imageLayers.map(\.token)
-        for entry in imageLayers { recycleImageLayer(entry.layer) }
-        imageLayers.removeAll(keepingCapacity: true)
-        return removed
     }
 
     @MainActor
     func drainImageLayerPool() {
         imageLayerPool.removeAll()
-    }
-
-    @MainActor
-    private func recycleImageLayer(_ layer: DisplayImageLayer) {
-        layer.resetForReuse()
-        layer.removeFromSuperlayer()
-        if imageLayerPool.count < Self.maxPooledImageLayers { imageLayerPool.append(layer) }
     }
 
     // Above the background shape and image layers, below the bands so text draws over the highlight.
