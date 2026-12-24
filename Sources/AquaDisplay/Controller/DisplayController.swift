@@ -1029,6 +1029,38 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
+    /// Scrolls so that the item with `id` starts at the top of the view, or as near to it as the end allows, and
+    /// `offset` points further into the item. Does nothing if no item has that `id`.
+    ///
+    /// It stays there while the items around it get their real heights. Before the first screen is shown, that screen
+    /// opens there.
+    public func scrollToItem(_ id: String, offset: CGFloat = 0) {
+        guard let index = itemIndex.index(for: id) else { return }
+        reveal?.opensAtEnd = false
+        reveal?.pendingRestore = DisplaySavedPlace(
+            anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
+        endJump = nil
+        var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
+        guard let host, let viewport = host.viewport else {
+            baselineTop = top
+            updateFrameUpdates()
+            return
+        }
+        host.stopDeceleration()
+        move(to: min(top, endTop(viewport)))
+        // Close to the end, the heights of the items below decide how far up this one can go.
+        while !isAwaitingInitialAlignment, prepareItemsInView() { move(to: min(top, endTop(viewport))) }
+        if isAwaitingInitialAlignment {
+            scheduleWork()
+            alignInitialIfPossible()
+        } else {
+            if configuration.scrollBehavior.pinsToEnd { follow.note(isEndVisible ? .reachedEnd : .awayFromEnd) }
+            requestPlacement()
+            viewportDidMove()
+        }
+        updateFrameUpdates()
+    }
+
     func stepEndJump() {
         guard let jump = endJump, let viewport = host?.viewport else {
             endJump = nil

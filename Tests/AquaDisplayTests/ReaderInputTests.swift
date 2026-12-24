@@ -716,6 +716,35 @@ struct ReaderInputTests {
         }
     }
 
+    /// Scrolling to an item shows its top, or as near as the end allows, however wrong the heights above it still are.
+    @Test(arguments: 0..<20)
+    func scrollingToAnItemShowsItsTop(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: rng.chance(50) ? .bottomPinned : .default))
+        controller.setItems((0..<400).map { GrowingRow(id: "\($0)") })
+        // Before it has a view, before the first screen is shown, or later.
+        let when = rng.int(in: 0..<3)
+        let first = rng.int(in: 0..<400)
+        if when == 0 { controller.scrollToItem("\(first)") }
+        let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+        defer { rig.detach() }
+        if when == 1 { controller.scrollToItem("\(first)") }
+        #expect(await rig.settle() == nil)
+        if when == 2 { controller.scrollToItem("\(first)") }
+        for target in [first, rng.int(in: 0..<400), rng.int(in: 390..<400), 0] {
+            if target != first { controller.scrollToItem("\(target)", offset: 7) }
+            #expect(await rig.settle() == nil)
+            let end = controller.endTop(try #require(rig.view.viewport))
+            let top = controller.layout.frame(forItemAt: target).minY + (target == first ? 0 : 7)
+            #expect(abs(controller.viewportTop - min(top, end)) < 1, "to \(target), asked at \(when): \(controller.viewportTop) for \(top), end \(end) \(controller.configuration.scrollBehavior.pinsToEnd)")
+            #expect(controller.isFollowing == (controller.configuration.scrollBehavior.pinsToEnd && controller.isEndVisible))
+        }
+        let place = controller.viewportTop
+        controller.scrollToItem("gone")
+        #expect(controller.viewportTop == place)
+    }
+
     /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
     @Test(arguments: 0..<12)

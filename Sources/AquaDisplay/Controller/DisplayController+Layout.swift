@@ -166,7 +166,18 @@ extension DisplayController {
         }
     }
 
-    private func prepareNow(_ indices: [Int]) {
+    /// Lays out the items in view without waiting for the queue. Returns whether any still had to be.
+    @discardableResult
+    func prepareItemsInView() -> Bool {
+        guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return false }
+        let rect = CGRect(
+            x: 0, y: viewportTop - viewport.topInset, width: viewport.size.width,
+            height: viewport.visibleHeight + viewport.topInset)
+        return prepareNow(layout.indices(overlapping: rect))
+    }
+
+    @discardableResult
+    private func prepareNow(_ indices: [Int]) -> Bool {
         var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
         for i in indices {
             let item = items[i]
@@ -175,7 +186,7 @@ extension DisplayController {
             else { continue }
             targets.append((i, prepareRequest(forItemAt: i)))
         }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else { return false }
         let prepared = concurrentMap(targets) { $0.request.prepare() }
         var updates: [(index: Int, size: CGSize)] = []
         var unseen: Set<Int> = []
@@ -191,6 +202,7 @@ extension DisplayController {
         releaseOffMain(consume discarded)
         setSizes(updates, unseen: unseen)
         trimPreparedItems()
+        return true
     }
 
     /// Whether `entry` replaces a size that the reader never saw: a guess, or from before the width or theme
@@ -300,15 +312,7 @@ extension DisplayController {
         }
         if isLiveResizing { liveResizeChangedWidth = true }
         noteActivity(widthChanged: true)
-        if configuration.laysOutItems, !isAwaitingInitialAlignment,
-            let viewport = host?.viewport ?? lastViewport
-        {
-            let rect = CGRect(
-                x: 0, y: viewportTop - viewport.topInset, width: viewport.size.width,
-                height: viewport.visibleHeight + viewport.topInset)
-            let indices = layout.indices(overlapping: rect)
-            if !indices.isEmpty { prepareNow(indices) }
-        }
+        if !isAwaitingInitialAlignment { prepareItemsInView() }
         adjusting { host?.setDocumentHeight(layout.totalHeight) }
         scheduleWork()
     }

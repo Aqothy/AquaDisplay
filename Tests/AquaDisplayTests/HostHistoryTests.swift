@@ -41,7 +41,7 @@ struct HostHistoryTests {
         case releaseMemory
         case comeBack(from: Absence, reloads: Bool)
         case frames(Int)
-        case jumpToEnd
+        case jump(toItem: Int?)
         case check
     }
 
@@ -168,7 +168,7 @@ struct HostHistoryTests {
                 case 79..<82: .releaseMemory
                 case 82..<86: .comeBack(from: rng.pick(Absence.allCases), reloads: rng.chance(50))
                 case 86..<93: .frames(rng.int(in: 1..<6))
-                case 93..<95: .jumpToEnd
+                case 93..<95: .jump(toItem: rng.chance(50) ? rng.int(in: 0..<101) : nil)
                 default: .check
                 }
             steps.append(step)
@@ -295,7 +295,10 @@ struct HostHistoryTests {
                     if controller.desiredFrameUpdates { controller.frameDidTick() }
                     try? await Task.sleep(for: .milliseconds(1))
                 }
-            case .jumpToEnd: controller.jumpToEnd(animated: true)
+            case .jump(nil): controller.jumpToEnd(animated: true)
+            case .jump(let percent?):
+                guard !items.isEmpty else { break }
+                controller.scrollToItem(items[min(items.count - 1, position(percent))].id)
             case .check:
                 if let error = await compare(rig, size: size, insets: insets, program) {
                     return "step \(number): \(error)"
