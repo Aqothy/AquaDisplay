@@ -115,10 +115,9 @@ enum BandRasterizer {
     }
 
     /// Recycles `bitmaps` on a background thread, which frees those the pool turns away or evicts.
-    /// Callers hand their reference over with `consume`, as `releaseOffMain` explains.
+    /// Callers hand their reference over with `consume`, as with `releaseOffMain`.
     static func recycleOffMain(_ bitmaps: consuming [BandBitmap]) {
-        guard !bitmaps.isEmpty else { return }
-        Task.detached(priority: .utility) { [bitmaps = consume bitmaps] in recycle(bitmaps) }
+        if !bitmaps.isEmpty { offMain(consume bitmaps, recycle) }
     }
 
     static func drainSurfacePool() {

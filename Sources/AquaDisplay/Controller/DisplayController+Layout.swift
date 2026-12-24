@@ -2,28 +2,31 @@ import CoreGraphics
 import Foundation
 import Synchronization
 
-/// Frees `values` on a background thread, since freeing large layouts and bitmaps can take
-/// milliseconds. The task must drop the last reference, so callers hand theirs over with `consume`:
-/// a reference the caller keeps is released after the task's whenever the caller is descheduled
-/// meanwhile, as under load, and then frees `values` on the caller's thread.
-func releaseOffMain(_ values: consuming some Collection & Sendable) {
-    guard !values.isEmpty else { return }
-    Task.detached(priority: .utility) { [values = consume values] in withExtendedLifetime(values) {} }
-}
-
-func releaseOffMain(
-    _ first: consuming some Collection & Sendable,
-    _ second: consuming some Collection & Sendable
-) {
-    guard !first.isEmpty || !second.isEmpty else { return }
-    Task.detached(priority: .utility) { [first = consume first, second = consume second] in
-        withExtendedLifetime((first, second)) {}
+/// Runs `body` on a background thread with the only reference to `value`, as freeing it can take milliseconds. The
+/// task takes it out of a box: it can be done before this thread, if descheduled, drops a value that it captured.
+func offMain<Value: Sendable>(_ value: consuming Value, _ body: @escaping @Sendable (Value) -> Void) {
+    let box = OffMainBox(consume value)
+    Task.detached(priority: .utility) {
+        if let value = box.value.withLock({ exchange(&$0, with: nil) }) { body(value) }
     }
 }
 
-func releaseOffMain(_ value: consuming some Sendable) {
-    Task.detached(priority: .utility) { [value = consume value] in withExtendedLifetime(value) {} }
+private final class OffMainBox<Value: Sendable>: Sendable {
+    let value: Mutex<Value?>
+    init(_ value: consuming Value) { self.value = Mutex(consume value) }
 }
+
+/// Frees `values` on a background thread. Callers hand their reference over with `consume`.
+func releaseOffMain(_ values: consuming some Collection & Sendable) {
+    if !values.isEmpty { offMain(consume values) { _ in } }
+}
+
+func releaseOffMain(_ first: consuming some Collection & Sendable, _ second: consuming some Collection & Sendable) {
+    releaseOffMain(consume first)
+    releaseOffMain(consume second)
+}
+
+func releaseOffMain(_ value: consuming some Sendable) { offMain(consume value) { _ in } }
 
 extension DisplayController {
     /// Returns the expected ``LayoutKey`` for the item at `index` under the current width and theme version.

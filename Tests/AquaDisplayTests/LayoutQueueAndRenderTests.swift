@@ -340,6 +340,24 @@ struct BandPlacementTests {
         deinit { thread.onMain.withLock { $0 = Thread.isMainThread } }
     }
 
+    /// The main thread is descheduled in the middle of a hand-over now and then, and must not end up with the value.
+    @Test func handedOverValuesAreNeverFreedOnTheMainThread() {
+        let isDone = Atomic(false)
+        for _ in 0..<ProcessInfo.processInfo.activeProcessorCount {
+            Thread.detachNewThread { while !isDone.load(ordering: .relaxed) {} }
+        }
+        var onMain = 0
+        for n in 0..<10_000 {
+            let freed = FreedThread()
+            let marker = FreedMarker(freed)
+            if n.isMultiple(of: 2) { releaseOffMain([consume marker]) } else { releaseOffMain(consume marker) }
+            while freed.onMain.withLock({ $0 }) == nil { usleep(1) }
+            if freed.onMain.withLock({ $0 }) == true { onMain += 1 }
+        }
+        isDone.store(true, ordering: .relaxed)
+        #expect(onMain == 0)
+    }
+
     private static let freedMarkerKey = UnsafeMutableRawPointer.allocate(
         byteCount: 1, alignment: 1)
 
