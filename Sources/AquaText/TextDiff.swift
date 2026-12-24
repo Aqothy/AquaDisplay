@@ -28,7 +28,9 @@ public enum TextDiff {
             let new = after.lines[index]
             // An empty line's ellipsis looks like the character after it.
             let drawnEnd = old.range.upperBound + (old.isTruncated && old.range.isEmpty ? 1 : 0)
-            guard old == new, drawnEnd <= firstDiffUTF16 else {
+            // A line that is cut shows as much as fits.
+            let isCutAlike = !old.isTruncated || before.availableWidth == after.availableWidth
+            guard old == new, isCutAlike, drawnEnd <= firstDiffUTF16 else {
                 return min(old.top, new.top) - overhang
             }
         }

@@ -247,10 +247,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         }
 
         func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat {
-            guard let old = previous as? Prepared,
-                old.origin == origin,
-                old.size.width == size.width
-            else { return 0 }
+            guard let old = previous as? Prepared, old.origin == origin else { return 0 }
             let unchanged = TextDiff.unchangedHeight(old.layout, layout)
             if old.size.height != size.height {
                 let textLimit = unchanged == .infinity ? .infinity : origin.y + unchanged

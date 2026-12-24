@@ -167,6 +167,7 @@ final class DisplayItemLayer: CALayer {
             return
         }
         let unchanged = sameItem ? entry.content.unchangedHeight(from: mounted.content) : 0
+        let isSameWidth = mounted.layoutKey?.width == entry.key.width
         mounted.itemID = itemID
         mounted.layoutKey = entry.key
         mounted.appearance = appearance
@@ -177,7 +178,7 @@ final class DisplayItemLayer: CALayer {
         configureBands(
             bounds: entry.content.paintedBounds(
                 in: CGSize(width: bounds.width, height: entry.size.height)),
-            scale: scale, unchangedHeight: unchanged)
+            scale: scale, unchangedHeight: unchanged, isSameWidth: isSameWidth)
         if mounted.selectedRange != nil { drawSelection() }
     }
 
@@ -360,7 +361,7 @@ final class DisplayItemLayer: CALayer {
     }
 
     @MainActor
-    private func configureBands(bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat) {
+    private func configureBands(bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat, isSameWidth: Bool) {
         let hasPaint =
             !bounds.isNull && !bounds.isInfinite
             && bounds.width.isFinite && bounds.height.isFinite
@@ -374,8 +375,9 @@ final class DisplayItemLayer: CALayer {
                 continue
             }
             let frame = tileFrame(col: key.col, row: key.row)
-            // A single-column band keeps its bitmap when only the painted width changed: its lines did not.
-            let widthMatches = mounted.colCount == 1 || band.frame.width == frame.width
+            // A single-column band keeps its bitmap when only the painted width changed: its lines did not. A wider item
+            // may show what the edge of the narrower one cut off.
+            let widthMatches = band.frame.width == frame.width || mounted.colCount == 1 && isSameWidth
             if band.isCurrent || band.isPending, band.frame.origin == frame.origin,
                 band.frame.height == frame.height,
                 widthMatches, frame.maxY <= unchangedHeight

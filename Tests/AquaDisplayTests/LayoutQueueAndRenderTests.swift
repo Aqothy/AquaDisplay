@@ -389,6 +389,26 @@ struct BandPlacementTests {
         #expect(freed.onMain.withLock { $0 } == false)
     }
 
+    /// Most rows of a chat are short, and look the same at every width of a window that is resized.
+    @Test func aNewWidthRedrawsOnlyTextThatWrapsAnew() {
+        let context = DisplayContext(appearance: .testAppearance)
+        func entry(_ item: TextItem, width: CGFloat) -> PreparedEntry {
+            PreparedEntry(
+                itemID: "row", key: LayoutKey(contentVersion: 0, width: width, themeVersion: context.themeVersion),
+                content: item.prepare(for: DisplaySizeConstraint(width: width), context: context, previous: nil))
+        }
+        for (text, isKept) in [("Two short\nlines", true), (String(repeating: "many words ", count: 30), false)] {
+            let item = TextItem(id: "row", text: text)
+            let layer = mountedLayer(entry(item, width: 400), appearance: context.appearance)
+            let wider = entry(item, width: 520)
+            layer.frame.size = CGSize(width: 520, height: wider.height)
+            layer.show(itemID: "row", entry: wider, appearance: context.appearance, scale: 2)
+            let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
+            #expect(!bands.isEmpty)
+            #expect(bands.allSatisfy { $0.isCurrent == isKept })
+        }
+    }
+
     @Test func colorSpaceChangeInvalidatesMountedBands() throws {
         let appearance = DisplayAppearance.testAppearance
         let before = preparedParagraph("Colors", version: 0)
