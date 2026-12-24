@@ -869,6 +869,15 @@ struct TextEngineAndRendererTests {
         #expect(prepared.retainedBytes < 2 * word.utf8.count)
     }
 
+    /// Beyond their text, a few long lines of code take as little as a few short ones.
+    @Test(arguments: [1, 7, 200]) func longCodeLinesTakeLittleMemory(lines: Int) {
+        let code = Array(repeating: String(repeating: "x", count: 1_000_000 / lines), count: lines)
+            .joined(separator: "\n")
+        let prepared = PreparedText(code: code, font: TextTestFonts.body)
+        #expect(prepared.codeLines?.count == lines)
+        #expect(prepared.retainedBytes - code.utf8.count < 500 + 100 * lines)
+    }
+
     /// Spaces and invisible characters after a word stay on its line, however little room that has. On their own
     /// they would show as a blank one.
     @Test(arguments: ["alpha beta", "é superlongunbrokenidentifier0123456789", "superlongunbrokenidentifiér"], [" ", " \u{FEFF}", "   \u{2028}", " \u{A0}", "\u{A0} \u{A0} "])

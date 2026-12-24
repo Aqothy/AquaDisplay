@@ -19,7 +19,6 @@ extension PreparedText {
         func scanBytes(_ bytes: UnsafeBufferPointer<UInt8>) {
             guard let base = bytes.baseAddress else { return }
             let count = bytes.count
-            lines.reserveCapacity(max(8, count / 40))
             var idx = 0
             var lineByteStart = 0
             var lineUTF16Start = 0
