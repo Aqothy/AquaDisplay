@@ -111,7 +111,7 @@
             }
             registerForTraitChanges([
                 UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
-                UITraitAccessibilityContrast.self,
+                UITraitAccessibilityContrast.self, UITraitDisplayGamut.self,
             ]) { (view: DisplayScrollView, _) in
                 view.updateAppearance()
             }
@@ -129,6 +129,9 @@
         }
 
         public var scale: CGFloat { max(1, traitCollection.displayScale) }
+        public var colorSpace: CGColorSpace {
+            DisplayRasterizer.colorSpace(isWideGamut: traitCollection.displayGamut == .P3)
+        }
         public var deliversFrameTicks: Bool { window?.windowScene != nil }
         public var isLiveScrolling: Bool { isTracking || isDecelerating }
 

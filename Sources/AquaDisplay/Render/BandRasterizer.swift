@@ -14,6 +14,10 @@ public enum DisplayRasterizer {
     public static let defaultColorSpace =
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
+    static func colorSpace(isWideGamut: Bool) -> CGColorSpace {
+        (isWideGamut ? CGColorSpace(name: CGColorSpace.displayP3) : nil) ?? defaultColorSpace
+    }
+
     /// Rasterizes `rect` (in `item`'s top-down coordinates) into a color-space-tagged `IOSurface`.
     ///
     /// Returns `nil` if `rect` has non-positive pixel dimensions or the surface cannot be created.

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import IOSurface
 import QuartzCore
 import Synchronization
 
@@ -19,6 +20,7 @@ final class HostRig {
     let controller: DisplayController
     private let overlays = LabelOverlayProvider()
     private let pictures = PictureProvider()
+    private(set) var isWideGamut = false
 
     #if os(macOS)
         private(set) var window: ScriptedWindow
@@ -55,6 +57,7 @@ final class HostRig {
         view.imageProvider = pictures
         setInsets(insets)
         setScale(scale)
+        setWideGamut(false)
         attach()
     }
 
@@ -91,6 +94,7 @@ final class HostRig {
             let old = window
             window = Self.makeWindow(old.frame.size)
             window.scale = old.scale
+            window.colorSpace = old.colorSpace
         #else
             window = Self.makeWindow(window.bounds.size)
         #endif
@@ -156,6 +160,29 @@ final class HostRig {
             view.updateTraitsIfNeeded()
         #endif
         layOut()
+    }
+
+    /// Moves the window to a display that shows more colors than sRGB, or no more.
+    func setWideGamut(_ isWide: Bool) {
+        isWideGamut = isWide
+        #if os(macOS)
+            window.colorSpace = isWide ? .displayP3 : .sRGB
+            view.viewDidChangeBackingProperties()
+        #else
+            view.traitOverrides.displayGamut = isWide ? .P3 : .SRGB
+            view.updateTraitsIfNeeded()
+        #endif
+        layOut()
+    }
+
+    /// The first pixel of each bitmap on show, in the bitmap's own color space.
+    var firstPixels: [[UInt8]] {
+        bands.compactMap { band in
+            guard let surface = band.contents as? IOSurface else { return nil }
+            surface.lock(options: .readOnly, seed: nil)
+            defer { surface.unlock(options: .readOnly, seed: nil) }
+            return (0..<4).map { surface.baseAddress.load(fromByteOffset: $0, as: UInt8.self) }
+        }
     }
 
     /// Scrolls as a reader does: the platform view moves and tells the controller.

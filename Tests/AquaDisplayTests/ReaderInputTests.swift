@@ -112,6 +112,30 @@ private struct CountedItem: DisplayItem {
     }
 }
 
+/// A row of one color, drawn into its bitmap as text is.
+private struct ColorRow: DisplayItem, Equatable {
+    let id: String
+    let color: CGColor
+
+    struct Prepared: DisplayPreparedItem {
+        let size: CGSize
+        let color: CGColor
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            context.setFillColor(color)
+            context.fill(clip)
+        }
+    }
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 40)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        Prepared(size: estimatedSize(for: constraint, context: context), color: color)
+    }
+}
+
 /// Drives the platform hosts with the input a reader gives them: the mouse, keys, and menus on
 /// macOS, and UIKit's text interaction on iOS.
 @Suite(.serialized)
@@ -583,6 +607,22 @@ struct ReaderInputTests {
             [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
         }
     #endif
+
+    /// Reds that only a wide display can tell apart stay apart on one, and moving between displays draws them again.
+    @Test
+    func wideColorsShowOnWideDisplays() async throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let rows = try [0, 0.1, 0.2].enumerated().map { index, green in
+            ColorRow(id: "\(index)", color: try #require(CGColor(colorSpace: space, components: [1, green, 0, 1])))
+        }
+        let rig = await Self.makeRig(rows)
+        defer { rig.detach() }
+        for isWide in [true, false, true] {
+            rig.setWideGamut(isWide)
+            #expect(await rig.settle() == nil)
+            #expect(Set(rig.firstPixels).count == (isWide ? 3 : 1))
+        }
+    }
 
     /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.

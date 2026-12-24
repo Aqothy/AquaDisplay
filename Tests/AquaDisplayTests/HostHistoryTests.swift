@@ -32,7 +32,7 @@ struct HostHistoryTests {
         case scroll(Int)
         case resize(width: CGFloat, height: CGFloat)
         case insets(top: CGFloat, bottom: CGFloat)
-        case scale(CGFloat)
+        case display(scale: CGFloat, isWide: Bool)
         case theme
         case dark
         case select(from: Int, to: Int)
@@ -160,7 +160,7 @@ struct HostHistoryTests {
                 case 48..<56: .resize(width: rng.pick([180, 320, 420, 640, 900]), height: rng.pick([200, 420, 700]))
                 case 56..<59: .insets(top: rng.pick([0, 20, 60]), bottom: rng.pick([0, 34, 90]))
                 case 59..<61: .theme
-                case 61..<62: .scale(rng.pick([1, 2, 3]))
+                case 61..<62: .display(scale: rng.pick([1, 2, 3]), isWide: rng.chance(50))
                 case 62..<66: .dark
                 case 66..<72: .select(from: rng.int(in: 0..<101), to: rng.int(in: 0..<101))
                 case 72..<75: .deselect
@@ -241,7 +241,9 @@ struct HostHistoryTests {
             case .insets(let top, let bottom):
                 insets = (top, bottom)
                 rig.setInsets(insets)
-            case .scale(let scale): rig.setScale(scale)
+            case .display(let scale, let isWide):
+                rig.setScale(scale)
+                rig.setWideGamut(isWide)
             case .theme:
                 let version = controller.appearance.themeVersion + 1
                 controller.setTheme(version, version: version)
@@ -329,6 +331,7 @@ struct HostHistoryTests {
         if let place = old.savedPlace() { fresh.restoreSavedPlace(place) }
         let other = HostRig(controller: fresh, size: size, insets: insets, scale: rig.view.scale)
         defer { other.detach() }
+        other.setWideGamut(rig.isWideGamut)
         if let error = await other.settle() { return "new host \(error)" }
 
         // Settling can expand the placeholder a selection ended in.
@@ -338,8 +341,10 @@ struct HostHistoryTests {
             for controller in [old, fresh] { controller.setSelection(selection) }
         }
         let shown = rig.snapshot()
+        // The snapshots are in sRGB, of which one step in a wide display's space can be several.
+        let tolerance = rig.isWideGamut ? max(12, Self.blendTolerance) : Self.blendTolerance
         return shown.difference(from: other.snapshot()).map { "unlike a new host, \($0)" }
-            ?? shown.difference(from: rig.reference(), tolerance: Self.blendTolerance).map { "unlike the items drawn directly, \($0)" }
+            ?? shown.difference(from: rig.reference(), tolerance: tolerance).map { "unlike the items drawn directly, \($0)" }
     }
 
     /// Drops steps while the program still fails, for a while: each failure to settle takes long.
