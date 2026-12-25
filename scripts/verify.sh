@@ -5,12 +5,14 @@ set -euo pipefail
 #   scripts/verify.sh
 #   scripts/verify.sh lint tsan
 #
-# Few run at once, and at low priority, so the machine stays usable.
+# Few run at once, bounded by JOBS (default: half the cores) and at low priority, so the machine
+# stays usable alongside other work.
 
 cd "${0:A:h:h}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 unset AQUADISPLAY_FUZZ_SEED  # replays only the seeds it lists
+JOBS=${JOBS:-$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))}
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -29,12 +31,14 @@ require_finished_tests() {
 # other histories; a failure names the seed that replays it.
 swift_test() {
   local kind=$1 target=$2 seeds=$3 first=$RANDOM part job jobs=() failed=0; shift 3
-  local build=(--scratch-path ".build/$kind" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
+  local build=(-j "$JOBS" --scratch-path ".build/$kind" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
   [[ $kind == tsan ]] && build+=(--sanitize=thread) || build+=(--sanitize=address)
   swift build ${=target} $build
-  test_process $build "$@" --skip HostHistoryTests & jobs+=($!)
+  # 3 test processes run concurrently (main suite + 2 HostHistory splits), so width 2 keeps total
+  # sanitizer threads at <=6 instead of 12, reducing shadow-memory and lock contention.
+  test_process 2 $build "$@" --skip HostHistoryTests & jobs+=($!)
   for part in 1 2; do
-    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) 2 $((first + seeds))) test_process $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) 2 $((first + seeds))) test_process 2 $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
   done
   for job in $jobs; do wait $job || failed=1; done
   return $failed
@@ -42,8 +46,9 @@ swift_test() {
 
 # Every allocation takes a lock of the sanitizer's, so with more tests at once most of the CPU goes to waiting for it.
 test_process() {
+  local width=$1; shift
   local log=$(mktemp "$WORK/test.XXXXXX")
-  swift test --skip-build --ignore-lock --experimental-maximum-parallelization-width 4 "$@" 2>&1 | tee "$log"
+  swift test --skip-build --ignore-lock --experimental-maximum-parallelization-width "$width" "$@" 2>&1 | tee "$log"
   require_finished_tests "$log"
 }
 
@@ -67,7 +72,7 @@ ios_tests() {
     awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
   xcrun simctl bootstatus "$simulator" -b
   local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies) log="$WORK/ios.log"
-  DEVICE=$simulator TEAM=none WIDTH=3 Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
+  DEVICE=$simulator TEAM=none WIDTH=3 JOBS=$JOBS Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
 }
@@ -80,7 +85,7 @@ tsan() {
 
 # As apps compile the package: without DEBUG.
 bench_build() {
-  swift build --package-path Tools/Bench -c release --scratch-path .build/bench --disable-index-store -debug-info-format none \
+  swift build --package-path Tools/Bench -c release -j "$JOBS" --scratch-path .build/bench --disable-index-store -debug-info-format none \
     -Xswiftc -enable-testing -Xswiftc -Onone
 }
 
@@ -92,7 +97,7 @@ run() {
     jobs+=($!)
   done
   for job in $jobs; do wait $job || failed=1; done
-  exit $failed
+  return $failed
 }
 
 report() {
@@ -108,4 +113,13 @@ report() {
   fi
 }
 
-if (( $# )); then run "$@"; else run lint "ios_tests bench_build" "mac_tests tsan"; fi
+if (( $# )); then
+  run "$@"
+else
+  # Keep the two heaviest build/RAM peaks (mac_tests ASan -O and ios_tests xcodebuild) in separate
+  # stages so peak RAM and CPU stay bounded even alongside other agents.
+  overall=0
+  run lint "mac_tests bench_build" || overall=1
+  JOBS=$(( JOBS > 3 ? 3 : JOBS )) run tsan ios_tests || overall=1
+  exit $overall
+fi
