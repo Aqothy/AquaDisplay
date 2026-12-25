@@ -142,7 +142,7 @@
                         if let url = controller.link(
                             atDocumentPoint: point, scrollX: regionScrollX)
                         {
-                            NSWorkspace.shared.open(url)
+                            openURL(url)
                         }
                     }
                     return
@@ -209,8 +209,8 @@
             let menu = NSMenu()
             if let linkURL {
                 menu.addItem(
-                    Self.menuItem(title: "Open Link") {
-                        NSWorkspace.shared.open(linkURL)
+                    Self.menuItem(title: "Open Link") { [openURL] in
+                        openURL(linkURL)
                     })
                 menu.addItem(
                     Self.menuItem(title: "Copy Link") {
@@ -368,7 +368,7 @@
         /// As a click there would: the app may take it.
         func openLink(_ url: URL, at point: CGPoint?) {
             if let point, let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
-            NSWorkspace.shared.open(url)
+            openURL(url)
         }
 
         private func updateCursor(at point: CGPoint) {

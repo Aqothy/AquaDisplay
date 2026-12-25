@@ -21,6 +21,8 @@ final class HostRig {
     private let overlays = LabelOverlayProvider()
     private let pictures = PictureProvider()
     private(set) var isWideGamut = false
+    /// The links that the browser would have opened.
+    private(set) var opened: [URL] = []
 
     #if os(macOS)
         private(set) var window: ScriptedWindow
@@ -54,6 +56,7 @@ final class HostRig {
             window = Self.makeWindow(size)
             view.frame = window.bounds
         #endif
+        view.openURL = { [weak self] in self?.opened.append($0) }
         view.overlayProvider = overlays
         view.imageProvider = pictures
         setInsets(insets)

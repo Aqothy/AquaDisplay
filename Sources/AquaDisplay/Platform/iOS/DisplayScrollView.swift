@@ -37,6 +37,8 @@
             get { contentView.onTapItem }
             set { contentView.onTapItem = newValue }
         }
+        /// Tests replace this: they must never open a browser.
+        var openURL: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
 
         let contentView = DisplayTextInputView()
         private let itemsView = UIView()
@@ -567,10 +569,10 @@
         /// As a tap there would: the app may take it.
         private func openLink(_ url: URL, at point: CGPoint) {
             if let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
-            UIApplication.shared.open(url)
+            openURL(url)
         }
 
-        @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
             if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
@@ -581,7 +583,7 @@
                 atDocumentPoint: point,
                 scrollX: { scrollableRegions[$0]?.scrollX ?? 0 })
             {
-                UIApplication.shared.open(url)
+                openURL(url)
             } else if controller.selection != nil {
                 controller.setSelection(nil)
             }

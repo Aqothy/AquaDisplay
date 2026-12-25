@@ -163,6 +163,50 @@ private struct ColorRow: DisplayItem, Equatable {
 /// macOS, and UIKit's text interaction on iOS.
 @MainActor
 struct ReaderInputTests {
+    /// A click or a tap on a link opens it, unless the app takes it or it does something else.
+    @Test
+    func aLinkOpensUnlessTheAppTakesIt() async throws {
+        let text = NSMutableAttributedString(string: "Read the docs now")
+        let docs = try #require(URL(string: "https://a.b/docs"))
+        text.addAttribute(.link, value: docs, range: NSRange(location: 9, length: 4))
+        let rig = await Self.makeRig([
+            TextItem(id: "a", styledText: StyledText(attributedString: text, defaultFont: .system(size: 14)))
+        ])
+        defer { rig.detach() }
+        func point(_ offset: Int) throws -> CGPoint { try Self.point(rig, TextPosition(itemID: "a", offset: offset)) }
+        #if os(macOS)
+            func tap(_ offset: Int) throws { try Self.press(rig, from: point(offset)) }
+        #else
+            final class Tap: UITapGestureRecognizer {
+                var point = CGPoint.zero
+                override func location(in view: UIView?) -> CGPoint { point }
+            }
+            func tap(_ offset: Int) throws {
+                let tap = Tap()
+                tap.point = try point(offset)
+                rig.view.handleTap(tap)
+            }
+        #endif
+        try tap(2)
+        #expect(rig.opened.isEmpty)
+        try tap(11)
+        #expect(rig.opened == [docs])
+        #if os(macOS)
+            try Self.press(rig, from: point(10), to: point(12))
+            try Self.press(rig, from: point(11), clicks: 2)
+            try Self.press(rig, from: point(11), modifiers: .shift)
+            #expect(rig.opened == [docs])
+            let menu = try #require(rig.view.menu(for: Self.event(.rightMouseDown, at: point(11), in: rig)))
+            #expect(menu.items.first?.title == "Open Link")
+            menu.performActionForItem(at: 0)
+            #expect(rig.opened == [docs, docs])
+        #endif
+        let before = rig.opened
+        rig.view.onTapItem = { _, _ in true }
+        try tap(11)
+        #expect(rig.opened == before)
+    }
+
     private static let words = ["alpha beta gamma delta epsilon zeta eta theta", "one two three", "", "last words here"]
 
     private static func makeRig(_ items: [any DisplayItem]? = nil) async -> HostRig {
@@ -178,6 +222,11 @@ struct ReaderInputTests {
     private static func randomPosition(_ rng: inout TestRNG) -> TextPosition {
         let item = rng.pick([0, 1, 3])
         return TextPosition(itemID: "i\(item)", offset: rng.int(in: 0..<(words[item].utf16.count + 1)))
+    }
+
+    private static func point(_ rig: HostRig, _ position: TextPosition) throws -> CGPoint {
+        let caret = try #require(rig.controller.caretRect(for: position))
+        return CGPoint(x: caret.minX, y: caret.midY)
     }
 
     #if os(macOS)
@@ -200,11 +249,6 @@ struct ReaderInputTests {
             rig.window.events = [try event(.leftMouseUp, at: end ?? start, in: rig)]
             if let end { rig.window.events.insert(try event(.leftMouseDragged, at: end, in: rig), at: 0) }
             rig.view.mouseDown(with: try event(.leftMouseDown, at: start, in: rig, clicks: clicks, modifiers: modifiers))
-        }
-
-        private static func point(_ rig: HostRig, _ position: TextPosition) throws -> CGPoint {
-            let caret = try #require(rig.controller.caretRect(for: position))
-            return CGPoint(x: caret.minX, y: caret.midY)
         }
 
         private static func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws
@@ -1430,6 +1474,14 @@ struct ReaderInputTests {
             #expect(link.name.hasSuffix(url.absoluteString))
         }
         #expect(opened.count == links.count)
+        #expect(rig.opened.isEmpty)
+
+        // One that the app leaves opens.
+        let takes = rig.view.onTapItem
+        rig.view.onTapItem = { _, _ in false }
+        for link in links { link.press() }
+        #expect(rig.opened == opened)
+        rig.view.onTapItem = takes
 
         // Changed, a row has the links of its new text once that is prepared, and none until then. A link that VoiceOver
         // may be on never becomes another.

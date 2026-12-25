@@ -61,6 +61,8 @@
         /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
         /// the click and skip selection or link opening.
         public var onTapItem: ((String, CGPoint) -> Bool)?
+        /// Tests replace this: they must never open a browser.
+        var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
         public var displayAccessibilityLabel: String = "Content"
 
         private final class OverlaysContainerView: NSView {
