@@ -242,6 +242,10 @@ struct ImageLoadingTests {
         for row in stride(from: 0, to: 600, by: 3) {
             list.place(at: CGFloat(row) * 100)
             DisplayImageLayer.discardRetiredImages()
+            // They are let go of on another thread, which can be late on a busy machine.
+            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+                list.mounter.imageHost.liveImages.values.count { $0.image != nil } < 100
+            }
         }
         #expect(list.mounter.imageHost.liveImages.count < 300)
     }
