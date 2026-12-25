@@ -138,7 +138,6 @@ private struct ColorRow: DisplayItem, Equatable {
 
 /// Drives the platform hosts with the input a reader gives them: the mouse, keys, and menus on
 /// macOS, and UIKit's text interaction on iOS.
-@Suite(.serialized)
 @MainActor
 struct ReaderInputTests {
     private static let words = ["alpha beta gamma delta epsilon zeta eta theta", "one two three", "", "last words here"]
