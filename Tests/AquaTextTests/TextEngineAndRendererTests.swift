@@ -599,9 +599,11 @@ struct TextEngineAndRendererTests {
         let bodyFont = TextFont.system(size: 15)
         for i in 0..<400 {
             let color: TextColor = i.isMultiple(of: 2) ? .primary : .secondary
-            styled.append("abcdef", font: bodyFont, style: TextRunStyle(color: color))
+            styled.append(i.isMultiple(of: 5) ? "12:34AV" : "abcdef", font: bodyFont, style: TextRunStyle(color: color))
         }
         let layout = PreparedText(styled).fit(width: 180)
+        let singleRun = PreparedText(StyledText(styled.text, font: bodyFont)).fit(width: 180)
+        #expect(layout.lines.map(\.range) == singleRun.lines.map(\.range))
         #expect(layout.lines.first?.range.lowerBound == 0)
         #expect(layout.lines.last?.range.upperBound == styled.length)
         for (prev, next) in zip(layout.lines, layout.lines.dropFirst()) {
