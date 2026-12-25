@@ -9,7 +9,8 @@ protocol DisplayItemMounterDelegate: AnyObject {
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
     func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint)
-    func moveOverlays(itemID: String, origin: CGPoint)
+    /// Those that would reach below `bottom` end there.
+    func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat)
     func removeOverlays(itemID: String)
 }
 
@@ -249,13 +250,16 @@ final class DisplayItemMounter {
                 unmount(id, layer)
                 continue
             }
-            if layer.mounted.placedFrame.origin != frame.origin {
+            // Only one kept for VoiceOver can be. Its overlays get their new places when it is drawn again, and until
+            // then none may be among the next items.
+            let isResized = layer.mounted.placedFrame.size != frame.size
+            if isResized || layer.mounted.placedFrame.origin != frame.origin {
                 layer.mounted.placedFrame.origin = frame.origin
                 layer.frame = layer.mounted.placedFrame
                 let origin = layer.mounted.placedFrame.origin
                 if layer.mounted.hasOverlays {
-                    layer.mounted.overlaysOrigin = origin
-                    delegate?.moveOverlays(itemID: id, origin: origin)
+                    layer.mounted.overlaysOrigin = isResized ? nil : origin
+                    delegate?.moveOverlays(itemID: id, origin: origin, bottom: isResized ? frame.maxY : .infinity)
                 }
                 if layer.mounted.hasScrollableRegion,
                     let entry = controller.preparedEntry(forItemID: id),
@@ -335,6 +339,7 @@ final class DisplayItemMounter {
             mounted[item.id] = layer
         }
         layer.placementStamp = stamp
+        layer.isHidden = false
         let target = CGRect(
             x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
         if layer.mounted.placedFrame != target {
@@ -382,7 +387,7 @@ final class DisplayItemMounter {
         } else if layer.mounted.overlaysOrigin != origin {
             layer.mounted.overlaysOrigin = origin
             if layer.mounted.hasOverlays {
-                delegate?.moveOverlays(itemID: item.id, origin: origin)
+                delegate?.moveOverlays(itemID: item.id, origin: origin, bottom: .infinity)
             }
         }
         if let region {
@@ -403,6 +408,7 @@ final class DisplayItemMounter {
     }
 
     private func releaseDrawings(_ id: String, _ layer: DisplayItemLayer) {
+        layer.isHidden = true
         layer.releaseBands(outside: .null)
         layer.syncImageLayers(for: [])
         if layer.mounted.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }

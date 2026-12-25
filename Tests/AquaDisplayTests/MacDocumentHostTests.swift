@@ -77,6 +77,7 @@
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.hasVerticalScroller = true
             let document = DisplayDocumentView(controller: controller)
+            document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -726,7 +727,6 @@
                 // Mount items once while overlayProvider is still nil, then attach provider late.
                 document.needsLayout = true
                 document.layoutSubtreeIfNeeded()
-                document.overlayHost.isVoiceOverOn = { false }
                 document.overlayProvider = provider
                 document.layoutSubtreeIfNeeded()
                 let initialCreated = provider.createdCount
@@ -852,6 +852,7 @@
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
             let document = DisplayDocumentView(controller: controller)
+            document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -911,6 +912,7 @@
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
             let document = DisplayDocumentView(controller: controller)
+            document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             let other = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
             let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))

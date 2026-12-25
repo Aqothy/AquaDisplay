@@ -31,6 +31,7 @@ private struct RoleItem: AccessibleDisplayItem, Equatable {
 /// A message with buttons at its end.
 private struct ChatRow: AccessibleDisplayItem, Equatable {
     let id: String
+    /// At a width of 200. Narrower, it is taller, as text is.
     let height: CGFloat
     let buttons: Int
     var buttonIDs: [String] { (0..<buttons).map { "\(id), button \($0)" } }
@@ -51,7 +52,8 @@ private struct ChatRow: AccessibleDisplayItem, Equatable {
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        Prepared(
+        let height = (height * 200 / constraint.width).rounded()
+        return Prepared(
             size: CGSize(width: constraint.width, height: height),
             slots: buttonIDs.enumerated().map { index, id in
                 DisplayOverlaySlot(
@@ -82,15 +84,16 @@ private final class Buttons: DisplayOverlayProvider {
 /// A row that is taller in a narrower view, and with each version of the theme.
 private struct GrowingRow: DisplayItem, Equatable {
     let id: String
+    var estimate: CGFloat = 50
 
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
-        CGSize(width: constraint.width, height: 50)
+        CGSize(width: constraint.width, height: estimate)
     }
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         EmptyPreparedItem(
-            width: constraint.width, height: 40_000 / constraint.width + CGFloat(context.appearance.themeVersion * 60))
+            width: constraint.width, height: (40_000 / constraint.width).rounded() + CGFloat(context.appearance.themeVersion * 60))
     }
 }
 
@@ -513,12 +516,13 @@ struct ReaderInputTests {
         func voiceOverKeepsItsPlace(seed: Int) async throws {
             var rng = TestRNG(seed: UInt64(seed))
             func row(_ index: Int) -> ChatRow {
-                ChatRow(id: "row \(index)", height: rng.pick([20, 45, 130, 300]), buttons: rng.pick([0, 0, 1, 2]))
+                ChatRow(id: "row \(index)", height: rng.pick([20, 45, 130, 300, 900]), buttons: rng.pick([0, 0, 1, 2]))
             }
             var rows = (0..<30).map(row)
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
             rig.view.overlayHost.isVoiceOverOn = { true }
+            #expect(!rig.view.animatesJumps)
             rig.view.overlayProvider = Buttons()
             rig.scroll(to: CGFloat(rng.int(in: 0..<3_000)))
             _ = await rig.settle()
@@ -569,6 +573,75 @@ struct ReaderInputTests {
             #expect(!Self.elementsForVoiceOver(rig).contains { Self.label(of: $0) == "row 0" })
         }
 
+        /// Rows that stay for VoiceOver get other heights with another width. Nothing of them may cover those in view, and
+        /// back in view each has its buttons where they belong.
+        @Test(arguments: 0..<12)
+        func rowsKeptForVoiceOverCoverNoOthers(seed: UInt64) async {
+            var rng = TestRNG(seed: seed)
+            let rows = (0..<16).map { ChatRow(id: "row \($0)", height: rng.pick([60, 900, 1_500]), buttons: 2) }
+            let rig = await Self.makeRig(rows)
+            defer { rig.detach() }
+            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.overlayProvider = Buttons()
+            let layout = { rig.controller.layout }
+            var buttonsSeen = 0
+            func check() {
+                for (id, frame) in rig.shownItemFrames where frame.intersects(rig.visibleRect) {
+                    #expect(rig.controller.itemIndex.index(for: id).map(layout().frame(forItemAt:)) == frame)
+                }
+                for case let button as NSButton in rig.view.subviews.flatMap(\.subviews) where button.frame.intersects(rig.visibleRect) {
+                    let row = rows.firstIndex { $0.buttonIDs.contains(button.title) }
+                    #expect(row.map { layout().frame(forItemAt: $0).maxY - 16 } == button.frame.minY, "\(button.title)")
+                    buttonsSeen += 1
+                }
+            }
+            for width in [220, 440, 220, CGFloat(rng.int(in: 200..<700))] {
+                rig.resize(to: CGSize(width: width, height: 300))
+                #expect(await rig.settle() == nil)
+                check()
+                let isDown = rng.chance(50)
+                for step in 0...12 {
+                    let part = CGFloat(isDown ? step : 12 - step) / 12
+                    rig.scroll(to: (part * (layout().totalHeight - 300)).rounded())
+                    #expect(await rig.settle() == nil)
+                    check()
+                }
+                // Next to a button, where one of another row would show.
+                let row = rng.int(in: 1..<rows.count)
+                rig.scroll(to: max(0, layout().frame(forItemAt: row).maxY - 150).rounded())
+                #expect(await rig.settle() == nil)
+                check()
+            }
+            #expect(buttonsSeen > 0)
+        }
+
+        /// A pointer that moves over a text finds the address of the link under it, and none beside one.
+        @Test
+        func theToolTipOfALinkIsItsAddress() async throws {
+            let text = NSMutableAttributedString(string: "Read the docs and the guide now")
+            for word in ["docs", "guide"] {
+                text.addAttribute(.link, value: "https://a.b/\(word)", range: (text.string as NSString).range(of: word))
+            }
+            let rig = await Self.makeRig([
+                TextItem(id: "0", styledText: StyledText(attributedString: text, defaultFont: .system(size: 10)))
+            ])
+            defer { rig.detach() }
+            var seen: Set<String> = []
+            for x in 1..<210 {
+                let point = CGPoint(x: CGFloat(x), y: 6)
+                for _ in 0..<2 {
+                    let event = try #require(
+                        NSEvent.mouseEvent(
+                            with: .mouseMoved, location: rig.view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                            windowNumber: rig.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                    rig.view.mouseMoved(with: event)
+                }
+                #expect(rig.view.toolTip == rig.controller.link(atDocumentPoint: point)?.absoluteString)
+                if let shown = rig.view.toolTip { seen.insert(shown) }
+            }
+            #expect(seen == ["https://a.b/docs", "https://a.b/guide"])
+        }
+
         private static func elements(_ rig: HostRig) -> [DisplayAccessibilityElement] {
             (rig.view.accessibilityChildren() ?? []).compactMap { $0 as? DisplayAccessibilityElement }
         }
@@ -581,8 +654,7 @@ struct ReaderInputTests {
         /// The links of a text and their addresses, as Apple's text view gives them.
         private static func applesLinks(_ text: NSAttributedString) -> [String] {
             (textView(text).accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }
-                .filter { $0.accessibilityRole() == .link }
-                .map { "\($0.accessibilityLabel() ?? "") \($0.accessibilityURL()?.absoluteString ?? "")" }
+                .filter { $0.accessibilityRole() == .link }.map(name(ofLink:))
         }
 
         private static func textView(_ text: NSAttributedString) -> NSTextView {
@@ -607,11 +679,16 @@ struct ReaderInputTests {
         private static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
             elements(rig).flatMap(\.links).map { link in
                 let frame = rig.view.convert(rig.window.convertFromScreen(link.accessibilityFrame()), from: nil)
-                return (
-                    "\(link.accessibilityLabel() ?? "") \(link.accessibilityURL()?.absoluteString ?? "")", frame,
-                    { _ = link.accessibilityPerformPress() }
-                )
+                return (name(ofLink: link), frame, { _ = link.accessibilityPerformPress() })
             }
+        }
+
+        private static func address(ofLink link: any NSAccessibilityProtocol) -> String {
+            link.accessibilityURL()?.absoluteString ?? ""
+        }
+
+        private static func name(ofLink link: any NSAccessibilityProtocol) -> String {
+            "\(link.accessibilityLabel() ?? "") \(address(ofLink: link))"
         }
     #else
         private static func position(_ position: TextPosition) -> DisplayTextPosition { DisplayTextPosition(position) }
@@ -808,7 +885,7 @@ struct ReaderInputTests {
         private static func applesLinks(_ text: NSAttributedString) -> [String] {
             var found: [String] = []
             text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
-                if link != nil { found.append((text.string as NSString).substring(with: range)) }
+                if let link = link as? URL { found.append("\((text.string as NSString).substring(with: range)) \(link)") }
             }
             return found
         }
@@ -830,8 +907,14 @@ struct ReaderInputTests {
 
         private static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
             rotorLinks(rig.view.contentView).compactMap { $0 as? DisplayAccessibilityRow }.map { link in
-                (link.accessibilityLabel ?? "", link.accessibilityFrameInContainerSpace, { _ = link.accessibilityActivate() })
+                (name(ofLink: link), link.accessibilityFrameInContainerSpace, { _ = link.accessibilityActivate() })
             }
+        }
+
+        private static func address(ofLink link: DisplayAccessibilityRow) -> String { link.url?.absoluteString ?? "" }
+
+        private static func name(ofLink link: DisplayAccessibilityRow) -> String {
+            "\(link.accessibilityLabel ?? "") \(address(ofLink: link))"
         }
 
         /// Backward too, from any row or link, and a row that is only one link opens it.
@@ -865,6 +948,16 @@ struct ReaderInputTests {
             #expect(go(.next, from: links[1]) == nil && go(.previous, from: links[0]) == nil)
             #expect(go(.previous, from: links[1]) === links[0] && go(.previous, from: rows[3]) === links[0])
             #expect(!rows[0].accessibilityActivate() && rows[1].accessibilityActivate() && tapped == ["1"])
+            // From something inside a button, which isn't listed, and to a link of the app's own.
+            let (button, inside) = (UIView(), UIView())
+            button.frame = rig.controller.layout.frame(forItemAt: 2)
+            inside.frame = button.bounds
+            button.addSubview(inside)
+            rig.view.contentView.overlaysView?.addSubview(button)
+            _ = Self.elements(rig)
+            #expect(go(.next, from: inside) === links[1] && go(.previous, from: inside) === links[0])
+            button.accessibilityTraits = .link
+            #expect(go(.next, from: links[0]) === button)
             rig.controller.setItems([TextItem(id: "0", text: "none")])
             _ = await rig.settle()
             _ = Self.elements(rig)
@@ -911,13 +1004,17 @@ struct ReaderInputTests {
         }
     }
 
-    /// Scrolling to an item shows its top, or as near as the end allows, however wrong the heights above it still are.
+    /// Scrolling to an item shows its top, or as near as the end allows, however wrong the heights above it still are, and
+    /// scrolling to the end shows that. So it does when the view is folded before or on the way.
     @Test(arguments: 0..<20)
     func scrollingToAnItemShowsItsTop(seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
         let controller = DisplayController(
             configuration: DisplayConfiguration(scrollBehavior: rng.chance(50) ? .bottomPinned : .default))
-        controller.setItems((0..<400).map { GrowingRow(id: "\($0)") })
+        let tail = LazyPlaceholderItem(
+            id: "tail", groupID: "tail", sourceText: "", expandedParts: (0..<20).map { "part \($0)" }, estimated: 10)
+        let estimate = rng.pick([50, 800] as [CGFloat])
+        controller.setItems((0..<400).map { GrowingRow(id: "\($0)", estimate: estimate) } + (rng.chance(50) ? [tail] : []))
         // Before it has a view, before the first screen is shown, or later.
         let when = rng.int(in: 0..<3)
         let first = rng.int(in: 0..<400)
@@ -927,12 +1024,18 @@ struct ReaderInputTests {
         if when == 1 { controller.scrollToItem("\(first)") }
         #expect(await rig.settle() == nil)
         if when == 2 { controller.scrollToItem("\(first)") }
-        for target in [first, rng.int(in: 0..<400), rng.int(in: 390..<400), 0, 399] {
-            if target != first { controller.scrollToItem("\(target)", offset: 7, animated: target == 399 || rng.chance(50)) }
+        for target in [first, rng.int(in: 0..<400), nil, rng.int(in: 390..<400), 0, 399, 0, nil] {
+            let folds = rng.int(in: 0..<4)
+            if folds == 0 { rig.resize(to: CGSize(width: 220, height: 0)) }
+            let animated = target == 399 || rng.chance(50)
+            if let target, target != first { controller.scrollToItem("\(target)", offset: 7, animated: animated) }
+            if target == nil { controller.jumpToEnd(animated: animated) }
+            if folds == 1 { rig.resize(to: CGSize(width: 220, height: 0)) }
+            if folds < 2 { rig.resize(to: CGSize(width: 220, height: 300)) }
             #expect(await rig.settle() == nil)
             let end = controller.endTop(try #require(rig.view.viewport))
-            let top = controller.layout.frame(forItemAt: target).minY + (target == first ? 0 : 7)
-            #expect(abs(controller.viewportTop - min(top, end)) < 1, "to \(target), asked at \(when): \(controller.viewportTop) for \(top), end \(end) \(controller.configuration.scrollBehavior.pinsToEnd)")
+            let top = target.map { controller.layout.frame(forItemAt: $0).minY + ($0 == first ? 0 : 7) } ?? end
+            #expect(abs(controller.viewportTop - min(top, end)) < 1, "to \(target ?? -1), asked at \(when), folds \(folds): \(controller.viewportTop) for \(top), end \(end)")
             #expect(controller.isFollowing == (controller.configuration.scrollBehavior.pinsToEnd && controller.isEndVisible))
         }
         let place = controller.viewportTop
@@ -1054,7 +1157,25 @@ struct ReaderInputTests {
         let links = Self.links(rig)
         #expect(links.map(\.name) == texts.flatMap(Self.applesLinks))
         #if os(macOS)
-            for (row, text) in zip(Self.elements(rig), texts) { #expect(Self.marks(row) == Self.marks(Self.textView(text))) }
+            for (row, text) in zip(Self.elements(rig), texts) {
+                #expect(Self.marks(row) == Self.marks(Self.textView(text)))
+                // What else VoiceOver asks a text, which the row must answer to have its links pressed.
+                #expect(row.accessibilityNumberOfCharacters() == text.length)
+                for (link, place) in zip(row.links, row.linkPlaces) {
+                    #expect(row.accessibilityFrame(for: place) == link.accessibilityFrame())
+                    #expect(row.accessibilityStyleRange(for: place.location) == place)
+                    #expect(row.accessibilityString(for: place) == link.accessibilityLabel())
+                }
+                for index in 0..<text.length {
+                    let character = row.accessibilityRange(for: index)
+                    #expect(character == (text.string as NSString).rangeOfComposedCharacterSequence(at: index))
+                    // A space at the end of a line hangs over it.
+                    let isSpace = row.accessibilityString(for: character) == " "
+                    let area = row.accessibilityFrame().insetBy(dx: isSpace ? -10 : -1, dy: -1)
+                    #expect(area.contains(row.accessibilityFrame(for: character)))
+                    #expect(row.accessibilityFrame(for: character) != row.accessibilityFrame())
+                }
+            }
         #endif
         for link in links {
             link.press()
@@ -1064,9 +1185,39 @@ struct ReaderInputTests {
                 stride(from: link.frame.minX + 1, to: link.frame.maxX, by: 2).lazy.map { CGPoint(x: $0, y: y) }
             }
             #expect(points.contains { rig.controller.link(atDocumentPoint: $0) == url })
-            #expect(link.name.hasSuffix(url.absoluteString) || !link.name.contains("https"))
+            #expect(link.name.hasSuffix(url.absoluteString))
         }
         #expect(opened.count == links.count)
+
+        // Changed, a row has the links of its new text once that is prepared, and none until then. A link that VoiceOver
+        // may be on never becomes another.
+        func show(_ texts: [NSAttributedString]) {
+            rig.controller.setItems(
+                [GatedItem(id: "top", height: 300)]
+                    + texts.enumerated().map {
+                        TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+                    })
+        }
+        // Below the view, and in it, where rows are prepared at once.
+        for top in [0, 300] as [CGFloat] {
+            show(texts)
+            #expect(await rig.settle() == nil)
+            rig.scroll(to: top)
+            #expect(await rig.settle() == nil)
+            let old = Self.elements(rig).flatMap(\.links).map { ($0, Self.address(ofLink: $0)) }
+            let changed = texts.map { _ in rng.pick(texts) }
+            show(changed)
+            for isPrepared in [false, true] {
+                if isPrepared { _ = await rig.settle() }
+                for (row, text) in zip(Self.elements(rig), changed) where isPrepared || !row.links.isEmpty {
+                    #expect(row.links.map(Self.name(ofLink:)) == Self.applesLinks(text))
+                    #if os(macOS)
+                        #expect(Self.marks(row) == Self.marks(Self.textView(text)))
+                    #endif
+                }
+                for (link, address) in old { #expect(Self.address(ofLink: link) == address) }
+            }
+        }
     }
 
     private static func elementsForVoiceOver(_ rig: HostRig) -> [NSObject] {

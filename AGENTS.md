@@ -11,7 +11,7 @@ Accessibility must be what Apple's own views give, on both platforms:
 - What a row shows, it must also tell VoiceOver, as `NSTextField` or `UILabel` would: text, links, headings, images. Compare with those in a test.
 - Controls are real views in overlays. Never draw one.
 - VoiceOver keeps its place by the element object. Reuse a row's and a link's element by ID, and never give a view to another item while VoiceOver is on (macOS).
-- Animate only if `animatesJumps`, which is off with Reduce Motion.
+- Animate only if `animatesJumps`, which is off with Reduce Motion, and on the Mac with VoiceOver.
 
 Rules the compiler and SwiftLint only partly check:
 

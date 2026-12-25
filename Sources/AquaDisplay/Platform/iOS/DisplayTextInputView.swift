@@ -44,6 +44,8 @@
     final class DisplayAccessibilityRow: UIAccessibilityElement {
         var onActivate: (() -> Void)?
         var links: [DisplayAccessibilityRow] = []
+        /// Of a link.
+        var url: URL?
 
         override func accessibilityActivate() -> Bool {
             guard let onActivate else { return false }
@@ -447,7 +449,8 @@
         /// VoiceOver's rotor for links, which UIKit gives a label and a text view that have some.
         override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
             get {
-                guard itemElements.values.contains(where: { !$0.links.isEmpty }) else { return nil }
+                let rows = (accessibilityElements ?? []).lazy.compactMap { $0 as? DisplayAccessibilityRow }
+                guard rows.contains(where: { !$0.links.isEmpty }) else { return nil }
                 return [
                     UIAccessibilityCustomRotor(systemType: .link) { [weak self] search in
                         self?.link(after: search.currentItem.targetElement, search.searchDirection)
@@ -461,27 +464,33 @@
         /// From the row or link that VoiceOver is on, or from a button, the next or previous link.
         private func link(
             after current: (any NSObjectProtocol)?, _ direction: UIAccessibilityCustomRotor.Direction
-        ) -> DisplayAccessibilityRow? {
+        ) -> NSObject? {
             let elements = (accessibilityElements ?? []).compactMap { $0 as? NSObject }
                 .flatMap { [$0] + (($0 as? DisplayAccessibilityRow)?.links ?? []) }
-            let place = elements.firstIndex { $0 === current }
+            // It may be something inside a button's view, which isn't listed.
+            var (outer, place) = (current as? NSObject, Int?.none)
+            while place == nil, let inside = outer {
+                place = elements.firstIndex { $0 === inside }
+                outer = (inside as? UIView)?.superview ?? (inside as? UIAccessibilityElement)?.accessibilityContainer as? NSObject
+            }
             let isLink: (NSObject) -> Bool = { $0.accessibilityTraits.contains(.link) }
-            let found =
-                direction == .next
+            return direction == .next
                 ? elements[(place.map { $0 + 1 } ?? 0)...].first(where: isLink)
                 : elements[..<(place ?? elements.count)].last(where: isLink)
-            return found as? DisplayAccessibilityRow
         }
 
         private func links(
             of item: DisplayController.AccessibleItem, in element: DisplayAccessibilityRow
         ) -> [DisplayAccessibilityRow] {
             guard let controller else { return [] }
-            return controller.links(inItemAt: item.index).enumerated().map { place, link in
+            var old = element.links
+            return controller.links(inItemAt: item.index).map { link in
+                // VoiceOver may be on one, and must open the address it said, so each stays with its address.
                 let row =
-                    element.links.indices.contains(place)
-                    ? element.links[place] : DisplayAccessibilityRow(accessibilityContainer: self)
-                let rects = controller.linkRects(link.range, inItem: item.id, scrollX: scrollX)
+                    old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
+                    ?? DisplayAccessibilityRow(accessibilityContainer: self)
+                row.url = link.url
+                let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
                 let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
                 row.accessibilityFrameInContainerSpace = frame
                 row.accessibilityLabel = link.text

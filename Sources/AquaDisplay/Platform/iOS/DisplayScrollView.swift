@@ -516,8 +516,8 @@
             overlayHost.show(itemID: itemID, slots: slots, origin: origin)
         }
 
-        func moveOverlays(itemID: String, origin: CGPoint) {
-            overlayHost.move(itemID: itemID, origin: origin)
+        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
+            overlayHost.move(itemID: itemID, origin: origin, bottom: bottom)
         }
 
         func removeOverlays(itemID: String) {

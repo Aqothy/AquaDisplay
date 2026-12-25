@@ -170,10 +170,13 @@ extension DisplayController {
     @discardableResult
     func prepareItemsInView() -> Bool {
         guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return false }
-        let rect = CGRect(
+        return prepareNow(layout.indices(overlapping: viewRect(viewport)))
+    }
+
+    func viewRect(_ viewport: DisplayViewport) -> CGRect {
+        CGRect(
             x: 0, y: viewportTop - viewport.topInset, width: viewport.size.width,
             height: viewport.visibleHeight + viewport.topInset)
-        return prepareNow(layout.indices(overlapping: rect))
     }
 
     @discardableResult

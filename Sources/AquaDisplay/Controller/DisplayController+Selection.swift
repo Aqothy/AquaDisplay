@@ -996,7 +996,7 @@ extension DisplayController {
     /// The links in the text of the item at `index` in reading order, with their UTF-16 offsets in it. One with parts in
     /// other styles is one link.
     func links(inItemAt index: Int) -> [(range: Range<Int>, text: String, url: URL)] {
-        guard let item = preparedCache[items[index].id]?.content as? any SelectablePreparedItem else { return [] }
+        guard let item = currentSelectablePrepared(id: items[index].id, at: index) else { return [] }
         var found: [(range: Range<Int>, text: String, url: URL)] = []
         for segment in item.textSegments where !segment.layout.links.isEmpty {
             var ranges: [(link: Int, range: Range<Int>)] = []
@@ -1018,8 +1018,8 @@ extension DisplayController {
         return found
     }
 
-    /// The parts of its lines that a link covers, in document coordinates.
-    func linkRects(_ range: Range<Int>, inItem id: String, scrollX: (String) -> CGFloat) -> [CGRect] {
+    /// The parts of its lines that a link, or other text, covers, in document coordinates.
+    func textRects(_ range: Range<Int>, inItem id: String, scrollX: (String) -> CGFloat) -> [CGRect] {
         guard let index = itemIndex.index(for: id) else { return [] }
         return selectionRects(
             inItemAt: index, start: (index, range.lowerBound), end: (index, range.upperBound), scrollX: scrollX)

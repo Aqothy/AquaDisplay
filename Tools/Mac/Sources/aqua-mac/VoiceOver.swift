@@ -8,6 +8,7 @@ import SwiftUI
 /// Utility. Turns VoiceOver off again.
 @MainActor final class VoiceOver {
     private let buttons = Buttons()
+    private var signals: [any DispatchSourceSignal] = []
     private let window = NSWindow(
         contentRect: CGRect(x: 200, y: 200, width: 420, height: 240), styleMask: [.titled], backing: .buffered,
         defer: false)
@@ -22,7 +23,22 @@ import SwiftUI
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         let wasOn = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.VoiceOver").isEmpty
-        if !wasOn { await turn(on: true) }
+        if !wasOn {
+            // Stopped early, it must not leave VoiceOver on.
+            for name in [SIGINT, SIGTERM] {
+                signal(name, SIG_IGN)
+                let source = DispatchSource.makeSignalSource(signal: name, queue: .main)
+                source.setEventHandler { [self] in
+                    Task {
+                        await turn(on: false)
+                        exit(1)
+                    }
+                }
+                source.resume()
+                signals.append(source)
+            }
+            await turn(on: true)
+        }
         // It starts on a row, inside its text, or on something around the rows, and can't always tell at first.
         // So go into a row's text, and out again onto the row.
         await goInto("Row")
@@ -116,14 +132,15 @@ import SwiftUI
             said.append(phrases)
         }
         for step in ["right", "into item"] { await move(step) }
-        for (word, way) in [("guide", "right"), ("docs", "left")] {
+        // Several, as one lost now and then has gone unseen.
+        for (word, way) in Array(repeating: [("guide", "right"), ("docs", "left")], count: 6).joined() {
             for _ in 0..<8 where await lastPhrase() != word { await move(way) }
             await tell("tell vo cursor to perform action")
             await pause(500)
         }
-        let links = ["guide", "docs"].map { URL(string: "https://swift.org/\($0)") }
+        let links = Array(repeating: ["guide", "docs"], count: 6).joined().map { URL(string: "https://swift.org/\($0)") }
         return (said[0] == said[1] ? [] : ["VoiceOver says \(said[0]) for Apple's views, and \(said[1]) for ours"])
-            + (tapped == links ? [] : ["VoiceOver's presses on two links opened \(tapped)"])
+            + (tapped == links ? [] : ["VoiceOver's presses on two links, by turns, opened \(tapped)"])
     }
 
     /// Moves in until VoiceOver is on something that begins with `text`.

@@ -156,7 +156,9 @@
         }
         public var deliversFrameTicks: Bool { displayLink != nil }
         public var animatesJumps: Bool {
-            displayLink != nil && !isWindowOccluded && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            // The rows an animation passes would push out the one VoiceOver is on, and momentum would end the jump.
+            displayLink != nil && !isWindowOccluded && !isLiveScrolling && !overlayHost.isVoiceOverOn()
+                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         }
 
         public override func viewDidEndLiveResize() {
@@ -521,8 +523,8 @@
             overlayHost.show(itemID: itemID, slots: slots, origin: origin)
         }
 
-        func moveOverlays(itemID: String, origin: CGPoint) {
-            overlayHost.move(itemID: itemID, origin: origin)
+        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
+            overlayHost.move(itemID: itemID, origin: origin, bottom: bottom)
         }
 
         func removeOverlays(itemID: String) {
@@ -547,10 +549,15 @@
         var onScrollToVisible: (@MainActor () -> Void)?
         private(set) var links: [DisplayAccessibilityElement] = []
 
-        /// Those VoiceOver may be on stay.
-        func setLinks(_ count: Int) {
-            guard links.count != count else { return }
-            links = links.prefix(count) + (links.count..<max(count, links.count)).map { _ in DisplayAccessibilityElement() }
+        /// VoiceOver may be on one, and must open the address it said, so each stays with its address.
+        func setLinks(to urls: [URL]) {
+            guard links.map({ $0.accessibilityURL() }) != urls else { return }
+            links = urls.map { url in
+                if let old = links.firstIndex(where: { $0.accessibilityURL() == url }) { return links.remove(at: old) }
+                let link = DisplayAccessibilityElement()
+                link.setAccessibilityURL(url)
+                return link
+            }
             setAccessibilityChildren(links)
         }
 
@@ -563,6 +570,37 @@
             let marked = NSMutableAttributedString(string: text)
             for (link, place) in zip(links, linkPlaces) { marked.addAttribute(.accessibilityLink, value: link, range: place) }
             return marked.attributedSubstring(from: NSIntersectionRange(range, NSRange(location: 0, length: marked.length)))
+        }
+
+        /// Where characters of the value are on screen. Without this, and the answers below, all of which Apple's text gives,
+        /// VoiceOver doesn't always press the link it is on.
+        var frameOfRange: (@MainActor (NSRange) -> NSRect?)?
+
+        private var text: NSString { (accessibilityValue() as? String ?? "") as NSString }
+
+        override func accessibilityNumberOfCharacters() -> Int { text.length }
+
+        override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: text.length) }
+
+        override func accessibilityString(for range: NSRange) -> String? {
+            accessibilityAttributedString(for: range)?.string
+        }
+
+        override func accessibilityFrame(for range: NSRange) -> NSRect {
+            guard let frameOfRange else { return accessibilityFrame() }
+            return MainActor.assumeIsolated { frameOfRange(range) } ?? accessibilityFrame()
+        }
+
+        override func accessibilityRange(for index: Int) -> NSRange {
+            index < text.length ? text.rangeOfComposedCharacterSequence(at: index) : NSRange(location: index, length: 0)
+        }
+
+        override func accessibilityStyleRange(for index: Int) -> NSRange {
+            let all = NSRange(location: 0, length: text.length)
+            guard index < all.length, let marked = accessibilityAttributedString(for: all) else { return all }
+            var range = NSRange()
+            marked.attribute(.accessibilityLink, at: index, longestEffectiveRange: &range, in: all)
+            return range
         }
 
         static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
@@ -646,7 +684,7 @@
                     element.setAccessibilityValue(level)
                     element.onPress = nil
                 }
-                describeLinks(of: element, item)
+                describeText(of: element, item)
                 kept[item.id] = element
                 return (frameBesideOverlays(ofItemAt: item.index).origin, element)
             }
@@ -662,24 +700,30 @@
             return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
         }
 
-        /// As a text view does: inside the text, with the address.
-        private func describeLinks(of element: DisplayAccessibilityElement, _ item: DisplayController.AccessibleItem) {
+        /// As a text view does: inside the text, with the address. And where its characters are.
+        private func describeText(of element: DisplayAccessibilityElement, _ item: DisplayController.AccessibleItem) {
             let links = controller.links(inItemAt: item.index)
-            element.setLinks(links.count)
+            element.setLinks(to: links.map(\.url))
             element.linkPlaces = []
-            guard !links.isEmpty else { return }
+            element.frameOfRange = nil
             let text = (item.label as NSString).range(of: controller.selectableText(ofItemAt: item.index) ?? "")
             if text.length > 0 {
+                element.frameOfRange = { [weak self, id = item.id] range in
+                    guard let self, let window else { return nil }
+                    let start = max(0, range.location - text.location)
+                    let rects = controller.textRects(start..<start + range.length, inItem: id, scrollX: regionScrollX)
+                    return rects.isEmpty ? nil : window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
+                }
                 element.linkPlaces = links.map { NSRange(location: text.location + $0.range.lowerBound, length: $0.range.count) }
             }
             for (child, link) in zip(element.links, links) {
                 child.setAccessibilityParent(element)
                 child.setAccessibilityRole(.link)
+                child.setAccessibilitySubrole(.init(rawValue: "AXTextLink"))
                 child.setAccessibilityLabel(link.text)
-                child.setAccessibilityURL(link.url)
                 child.screenFrame = { [weak self, id = item.id] in
                     guard let self, let window else { return nil }
-                    let rects = controller.linkRects(link.range, inItem: id, scrollX: regionScrollX)
+                    let rects = controller.textRects(link.range, inItem: id, scrollX: regionScrollX)
                     return rects.isEmpty
                         ? screenFrame(ofItem: id)
                         : window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
@@ -687,7 +731,7 @@
                 child.onScrollToVisible = element.onScrollToVisible
                 child.onPress = { [weak self, id = item.id] in
                     guard let self else { return }
-                    let rects = controller.linkRects(link.range, inItem: id, scrollX: regionScrollX)
+                    let rects = controller.textRects(link.range, inItem: id, scrollX: regionScrollX)
                     openLink(link.url, at: rects.first.map { CGPoint(x: $0.midX, y: $0.midY) })
                 }
             }
