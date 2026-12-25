@@ -29,19 +29,23 @@ require_finished_tests() {
 }
 
 # Builds $2 and runs its tests, in a directory for each kind so that every build stays incremental, without
-# the index and debug data that nothing here reads. HostHistoryTests keeps one thread busy for longer than
-# all others take, so two processes share its $3 seeds. Each run takes other seeds, to try
-# other histories; a failure names the seed that replays it.
+# the index and debug data that nothing here reads. HostHistoryTests is @MainActor/.serialized so each
+# shard uses only 1 thread; splitting its $3 seeds across $4 shards keeps sanitizer threads bounded while
+# cutting wall time. Each run takes other seeds, to try other histories; a failure names the seed.
 swift_test() {
-  local kind=$1 target=$2 seeds=$3 first=$RANDOM part job jobs=() failed=0; shift 3
+  local kind=$1 target=$2 seeds=$3 shards=$4 first=$RANDOM part job jobs=() failed=0; shift 4
   local build=(-j "$JOBS" --scratch-path ".build/$kind" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
   [[ $kind == tsan ]] && build+=(--sanitize=thread) || build+=(--sanitize=address)
   swift build ${=target} $build
-  # 3 test processes run concurrently (main suite + 2 HostHistory splits), so width 2 keeps total
-  # sanitizer threads at <=6 instead of 12, reducing shadow-memory and lock contention.
-  test_process 2 $build "$@" --skip HostHistoryTests & jobs+=($!)
-  for part in 1 2; do
-    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) 2 $((first + seeds))) test_process 2 $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
+  if [[ $target == "--build-tests" ]]; then
+    # Run AquaTextTests and AquaDisplayTests in separate processes so @MainActor suites don't share one main thread.
+    test_process 2 $build --test-product AquaTextTests & jobs+=($!)
+    test_process 2 $build --test-product AquaDisplayTests "$@" --skip HostHistoryTests & jobs+=($!)
+  else
+    test_process 2 $build "$@" --skip HostHistoryTests & jobs+=($!)
+  fi
+  for part in {1..$shards}; do
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) "$shards" $((first + seeds))) test_process 1 $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
   done
   for job in $jobs; do wait $job || failed=1; done
   return $failed
@@ -56,12 +60,20 @@ test_process() {
 }
 
 # Fast macOS edit-loop check: unoptimized, no sanitizer, SCALE=1, separate scratch path.
+# Sharded across processes so @MainActor suites don't serialize onto a single main thread.
 fast_check() {
   unset AQUADISPLAY_OPTIMIZED
   export AQUADISPLAY_FUZZ_SCALE=${SCALE:-1}
   local build=(-j "$JOBS" --scratch-path ".build/fast" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
+  local seeds=$((10 * AQUADISPLAY_FUZZ_SCALE)) first=$RANDOM part job jobs=() failed=0
   swift build --build-tests $build
-  test_process "$JOBS" $build
+  test_process 3 $build --test-product AquaTextTests & jobs+=($!)
+  test_process 2 $build --test-product AquaDisplayTests --skip HostHistoryTests & jobs+=($!)
+  for part in 1 2; do
+    AQUADISPLAY_FUZZ_SEED=$(seq -s , $((first + part)) 2 $((first + seeds))) test_process 1 $build --test-product AquaDisplayTests --filter HostHistoryTests & jobs+=($!)
+  done
+  for job in $jobs; do wait $job || failed=1; done
+  return $failed
 }
 
 # The grep covers what a SwiftLint comment could silence, and tests that never run.
@@ -74,7 +86,7 @@ lint() {
 # Under Address Sanitizer, and optimized as apps get it. The random tests run longer here than elsewhere.
 mac_tests() {
   export AQUADISPLAY_OPTIMIZED=1 AQUADISPLAY_FUZZ_SCALE=${SCALE:-4}
-  swift_test mac --build-tests $((10 * AQUADISPLAY_FUZZ_SCALE))
+  swift_test mac --build-tests $((10 * AQUADISPLAY_FUZZ_SCALE)) 3
 }
 
 # The same tests in an app on a simulator, then real touches, without those that need a real device:
@@ -91,7 +103,7 @@ ios_tests() {
 
 # Not optimized: with array code inlined, TSan reports even `mutex.withLock { $0 }` as a race.
 tsan() {
-  swift_test tsan "--product AquaDisplayTests" 10 --test-product AquaDisplayTests --filter \
+  swift_test tsan "--product AquaDisplayTests" 10 2 --test-product AquaDisplayTests --filter \
     "LayoutQueueAndRenderTests|RegressionTests|DataStructureOracleTests|StateMachineFuzzTests"
 }
 
