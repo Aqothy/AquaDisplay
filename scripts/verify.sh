@@ -55,6 +55,15 @@ test_process() {
   require_finished_tests "$log"
 }
 
+# Fast macOS edit-loop check: unoptimized, no sanitizer, SCALE=1, separate scratch path.
+fast_check() {
+  unset AQUADISPLAY_OPTIMIZED
+  export AQUADISPLAY_FUZZ_SCALE=${SCALE:-1}
+  local build=(-j "$JOBS" --scratch-path ".build/fast" --disable-xctest --disable-index-store -debug-info-format none -Xswiftc -warnings-as-errors)
+  swift build --build-tests $build
+  test_process "$JOBS" $build
+}
+
 # The grep covers what a SwiftLint comment could silence, and tests that never run.
 lint() {
   swiftlint lint --strict --quiet Sources Tests

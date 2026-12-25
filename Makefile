@@ -1,10 +1,13 @@
-.PHONY: help verify hooks test ios device voiceover mac lint tsan bench document sim-down
+.PHONY: help check verify hooks test ios device voiceover mac lint tsan bench document sim-down
 
 export JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 SWIFT_FAST := -j $(JOBS) --disable-index-store -debug-info-format none
 
 help: ## Show these targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+check: ## Fast macOS edit-loop tests (unoptimized, no sanitizer, SCALE=1)
+	@nice ./scripts/verify.sh fast_check
 
 verify: ## Every check that needs only this Mac (skips unchanged checks; FORCE=1 reruns all)
 	@nice ./scripts/verify.sh
