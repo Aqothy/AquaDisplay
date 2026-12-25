@@ -100,7 +100,8 @@ private struct GrowingRow: DisplayItem, Equatable {
 /// An item that counts how often it is prepared and drawn. Each revision changes its last 10 points.
 private struct CountedItem: DisplayItem {
     final class Count: Sendable {
-        let prepared = Mutex(0)
+        /// How often each item was.
+        let prepared = Mutex<[String: Int]>([:])
         let drawn = Mutex(0)
     }
 
@@ -130,7 +131,7 @@ private struct CountedItem: DisplayItem {
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        count.prepared.withLock { $0 += 1 }
+        count.prepared.withLock { $0[id, default: 0] += 1 }
         return Prepared(size: CGSize(width: constraint.width, height: height), count: count, revision: revision)
     }
 }
@@ -1813,29 +1814,31 @@ struct ReaderInputTests {
         }
     }
 
-    /// Opening and jumping around a long document prepares only what is near the view, once, and a
-    /// document at rest does nothing. Counts, unlike times, don't depend on the machine.
+    /// Opening and jumping around a long document prepares only what is near the view, and a document at
+    /// rest does nothing. Which rows doesn't depend on the machine. How often does a little: the frame prepares
+    /// what is in view without waiting for the queue, and the queue what no frame has put in place yet.
     @Test
     func workStaysNearTheView() async {
         let count = CountedItem.Count()
         let rig = await Self.makeRig((0..<50_000).map { CountedItem(id: "r\($0)", count: count) })
         defer { rig.detach() }
-        func taken() -> Int { count.prepared.withLock { count in
-                defer { count = 0 }
-                return count
-            } }
+        func taken() -> [String: Int] { count.prepared.withLock { exchange(&$0, with: [:]) } }
         let rowsPerScreen = Int(rig.visibleRect.height / 20)
-        let limit = rowsPerScreen * 12
-        #expect((rowsPerScreen...limit).contains(taken()))
+        let limit = rowsPerScreen * 7 + 1
+        func check(_ taken: [String: Int]) {
+            #expect((rowsPerScreen...limit).contains(taken.count))
+            #expect(taken.values.reduce(0, +) <= limit * 3)
+        }
+        check(taken())
         for top in [500_000, 499_000, 200_000, 990_000] as [CGFloat] {
             rig.scroll(to: top)
             #expect(await rig.settle() == nil)
-            #expect(taken() <= limit)
+            check(taken())
         }
         #expect(!rig.controller.desiredFrameUpdates)
         rig.scroll(to: 989_990)
         #expect(await rig.settle() == nil)
-        #expect(taken() <= 2)
+        #expect(taken().values.reduce(0, +) <= 2)
     }
 
     /// Text streaming into a tall item draws the band it changes and leaves the others alone, also when
