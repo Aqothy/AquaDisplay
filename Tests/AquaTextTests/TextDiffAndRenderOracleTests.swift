@@ -430,4 +430,38 @@ struct TextDiffAndRenderOracleTests {
             }
         }
     }
+
+    /// Sizes no one means to pass, but a view being laid out can: nothing may crash.
+    @Test(arguments: 0..<UInt64(6))
+    func anySizeCanBeLaidOutAndDrawn(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0x517E_0000 ^ seed)
+        let widths: [CGFloat] = [
+            -1e9, -100, 0, .leastNonzeroMagnitude, 0.5, 7, 200, 1e18, .greatestFiniteMagnitude, .infinity, -.infinity, .nan,
+        ]
+        let clips = [
+            .infinite, .null, .zero, CGRect(x: CGFloat.nan, y: 0, width: 10, height: 10),
+            CGRect(x: -1e18, y: -1e18, width: 2e18, height: 2e18), CGRect(x: 0, y: 0, width: 200, height: CGFloat.infinity),
+        ]
+        let pieces = ["word ", "日本語", "\t", "\n", "\r\n", "👩‍👩‍👧", "שלום ", "e\u{301}", "\u{2028}", "\u{200B}", "\u{FFFC}"]
+        let context = try #require(
+            CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for _ in 0..<40 {
+            let text = (0..<rng.int(in: 0..<12)).map { _ in rng.pick(pieces) }.joined()
+            for prepared in [
+                PreparedText(StyledText(text, font: .system(size: 14))), PreparedText(code: text, font: .system(size: 12)),
+            ] {
+                var layout = prepared.fit(width: rng.pick(widths))
+                for _ in 0..<8 {
+                    layout = layout.resized(toWidth: rng.pick(widths))
+                    TextRenderer.draw(layout, at: .zero, clip: rng.pick(clips), colors: TextTestFonts.blackColors, in: context)
+                    for x in [CGFloat.nan, .infinity, 3] {
+                        let offset = layout.offset(closestTo: CGPoint(x: x, y: 5))
+                        #expect((0...layout.length).contains(offset))
+                    }
+                }
+            }
+        }
+    }
 }

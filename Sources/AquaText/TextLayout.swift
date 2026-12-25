@@ -131,7 +131,7 @@ public struct TextLayout: Sendable {
         if TextLayoutEngine.hasFiniteWidth(availableWidth), width > 0 {
             let scaled =
                 (Double(lines.count) * Double(availableWidth) / Double(width) * Self.lineCountHeadroom).rounded(.up)
-            expected = Int(min(scaled, Double(prepared.length + 1)))
+            expected = Int(max(0, min(scaled, Double(prepared.length + 1))))
         } else {
             expected = lines.count
         }
