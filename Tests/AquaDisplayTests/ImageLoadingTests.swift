@@ -111,8 +111,9 @@ struct ImageLoadingTests {
         let above = Album(id: "above", keys: Array(repeating: "missing", count: 9))
         let list = try await List([above, Album(id: "a", keys: ["small"])], provider)
         list.place()
-        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { provider.count("small") == 1 }
-        try await Task.sleep(for: .milliseconds(50))
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            provider.count("small") == 1 && list.mounter.imageHost.loads.isEmpty
+        }
         list.place(at: 600)
         #expect(list.images(in: "a").first?.currentCGImage != nil)
         #expect(provider.count("small") == 1)
