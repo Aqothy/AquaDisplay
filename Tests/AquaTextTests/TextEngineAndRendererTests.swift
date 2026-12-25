@@ -5,7 +5,6 @@ import Testing
 
 @testable import AquaText
 
-@MainActor
 struct TextEngineAndRendererTests {
 
     @Test(arguments: [

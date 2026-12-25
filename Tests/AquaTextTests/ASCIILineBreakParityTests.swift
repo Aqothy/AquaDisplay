@@ -4,9 +4,9 @@ import Testing
 
 @testable import AquaText
 
-@MainActor
 struct ASCIILineBreakParityTests {
     private static let classSamples = Array("\n ()}\"!/.-|$%1a".utf16)
+    private static let pairContexts = Array("a1 (".utf16)
     private static let alphabet = [UInt16(0x0A), UInt16(0x0D)] + Array(UInt16(0x20)...UInt16(0x7E))
 
     private static func expectSystemBreaks(_ units: [UInt16]) {
@@ -28,32 +28,32 @@ struct ASCIILineBreakParityTests {
     }
 
     // A newline resets line-break state, so many sequences are checked as lines of one text.
-    @Test func everyFiveClassSequenceBreaksLikeTheSystem() {
+    @Test(arguments: classSamples)
+    func everyFiveClassSequenceBreaksLikeTheSystem(first a: UInt16) {
         let samples = Self.classSamples
-        for a in samples {
-            var units: [UInt16] = []
-            for b in samples {
-                for c in samples {
-                    for d in samples {
-                        for e in samples { units += [a, b, c, d, e, 0x0A] }
-                    }
+        var units: [UInt16] = []
+        units.reserveCapacity(samples.count * samples.count * samples.count * samples.count * 6)
+        for b in samples {
+            for c in samples {
+                for d in samples {
+                    for e in samples { units += [a, b, c, d, e, 0x0A] }
                 }
             }
-            Self.expectSystemBreaks(units)
         }
+        Self.expectSystemBreaks(units)
     }
 
-    @Test func everyCharacterPairBreaksLikeTheSystem() {
-        let contexts = Array("a1 (".utf16)
-        for before in contexts {
-            var units: [UInt16] = []
-            for x in Self.alphabet {
-                for y in Self.alphabet {
-                    for after in contexts { units += [before, x, y, after, 0x0A] }
-                }
+    @Test(arguments: pairContexts)
+    func everyCharacterPairBreaksLikeTheSystem(before: UInt16) {
+        let contexts = Self.pairContexts
+        var units: [UInt16] = []
+        units.reserveCapacity(Self.alphabet.count * Self.alphabet.count * contexts.count * 5)
+        for x in Self.alphabet {
+            for y in Self.alphabet {
+                for after in contexts { units += [before, x, y, after, 0x0A] }
             }
-            Self.expectSystemBreaks(units)
         }
+        Self.expectSystemBreaks(units)
     }
 
     @Test(arguments: 0..<4) func randomTextBreaksLikeTheSystem(seed: UInt64) {
