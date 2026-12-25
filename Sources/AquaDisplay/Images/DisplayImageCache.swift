@@ -141,25 +141,27 @@ public final class DisplayImageCache: @unchecked Sendable {
     }
 
     private func insert(_ image: SharedCGImage, for asset: DisplayImageAsset) {
-        let replaced = state.withLock { st -> SharedCGImage? in
+        let released = state.withLock { st -> [SharedCGImage] in
             // One image over the whole budget would only push out all others.
-            guard Self.byteCost(of: image.cgImage) <= st.maxBytes else { return nil }
-            guard let node = st.nodes[asset] else {
+            guard Self.byteCost(of: image.cgImage) <= st.maxBytes else { return [] }
+            var released: [SharedCGImage] = []
+            if let node = st.nodes[asset] {
+                let old = node.image
+                st.totalBytes -= node.bytes
+                node.image = old.merged(with: image)
+                st.totalBytes += node.bytes
+                Self.moveToHead(node, in: &st)
+                if old.cgImage !== node.image.cgImage { released.append(old) }
+            } else {
                 let node = Node(asset: asset, image: image)
                 st.nodes[asset] = node
                 st.totalBytes += node.bytes
                 Self.insertAtHead(node, in: &st)
-                return nil
             }
-            let old = node.image
-            st.totalBytes -= node.bytes
-            node.image = old.merged(with: image)
-            st.totalBytes += node.bytes
-            Self.moveToHead(node, in: &st)
-            return old
+            Self.evict(to: st.maxBytes, in: &st, into: &released)
+            return released
         }
-        if let replaced { releaseOffMain([replaced]) }
-        trim(to: maxBytes)
+        releaseOffMain(consume released)
     }
 
     /// Removes any cached entries for `key` across all dynamic ranges.
@@ -184,10 +186,14 @@ public final class DisplayImageCache: @unchecked Sendable {
     private func trim(to limit: Int) {
         let evicted = state.withLock { st in
             var evicted: [SharedCGImage] = []
-            while st.totalBytes > limit, let tail = st.tail { evicted.append(Self.remove(tail, from: &st)) }
+            Self.evict(to: limit, in: &st, into: &evicted)
             return evicted
         }
         releaseOffMain(consume evicted)
+    }
+
+    private static func evict(to limit: Int, in st: inout State, into evicted: inout [SharedCGImage]) {
+        while st.totalBytes > limit, let tail = st.tail { evicted.append(Self.remove(tail, from: &st)) }
     }
 
     private static func remove(_ node: Node, from st: inout State) -> SharedCGImage {

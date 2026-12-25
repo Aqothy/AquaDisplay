@@ -274,7 +274,7 @@ final class DisplayItemMounter {
             }
         }
 
-        if !controller.isResizing, imageHost.provider != nil {
+        if !controller.drawsOnlyVisible, imageHost.provider != nil {
             let preload = CGRect(
                 x: 0,
                 y: visible.minY
