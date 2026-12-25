@@ -13,10 +13,8 @@ Accessibility must be what Apple's own views give, on both platforms. UI tests a
 - VoiceOver keeps its place by the element object. Reuse a row's and a link's element by ID, and never give a view to another item while VoiceOver is on (macOS).
 - Animate only if `animatesJumps` allows it, as Reduce Motion and VoiceOver may not.
 
-Rules the compiler and SwiftLint only partly check:
+Rules that no check fully covers:
 
 - After changing `viewportTop`, call `viewportDidMove()` and `requestPlacement()`.
-- Take run positions from `TextLayoutEngine.visualStartX`, never `CTRunGetPositions`.
 - Paragraphs end at `\r\n`, `\r`, `\n`, U+2028, and U+2029.
-- State of a mounted item lives in `DisplayItemLayer.MountedState`, so reuse resets it.
 - A caret is a selection too: `orderedSelection() != nil` isn't `hasNonEmptySelection`.
