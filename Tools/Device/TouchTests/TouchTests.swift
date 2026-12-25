@@ -66,7 +66,8 @@ import XCTest
         show("plain")
         let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row '"))
         XCTAssertGreaterThan(rows.count, 5)
-        point(0.3, 0.3).press(forDuration: 1)
+        // On its first line. Between rows, the last word and the space after it are selected, as in Apple's text view.
+        rows.element(boundBy: 3).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 80, dy: 16)).press(forDuration: 1)
         let selects = waits(5) { $0.range(of: "selected=(lorem|ipsum|Row|\\d+);", options: .regularExpression) != nil }
         XCTAssert(selects, state("selected"))
         let copy = app.menuItems["Copy"].firstMatch
@@ -143,7 +144,9 @@ import XCTest
         for _ in 0..<2 { app.swipeDown(velocity: .fast) }
         let read = state("focused").split(separator: ",").map(String.init)
         print("links read: \(read)")
-        XCTAssertEqual(read.filter { $0.hasPrefix("Link") }, ["Link 1", "Link 3", "Link 5"])
+        // VoiceOver starts on a row that depends on the screen. Every odd one has a link.
+        let first = read.first?.split(separator: " ").last.flatMap { Int($0) } ?? 0
+        XCTAssertEqual(read.filter { $0.hasPrefix("Link") }, (0..<3).map { "Link \((first | 1) + 2 * $0)" })
     }
 
     private func startVoiceOver(in mode: String) {
