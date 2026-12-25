@@ -68,7 +68,7 @@ import SwiftUI
         for _ in 0..<4 where await !textUnderCursor().hasPrefix("Copy") { await move("right") }
         let button = await textUnderCursor()
         guard button.hasPrefix("Copy") else { return ["VoiceOver got to no button"] }
-        controller.jumpToEnd(animated: false)
+        controller.jumpToEnd()
         var places: [String] = []
         for index in 60..<76 {
             for words in 1...30 {

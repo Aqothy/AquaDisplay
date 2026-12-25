@@ -1594,7 +1594,7 @@ struct DisplayControllerTests {
         }
     }
 
-    @Test func reattachBeforeLayoutRestartsBackfillAndDetachWithNilViewportClearsEndJump() async throws {
+    @Test func reattachBeforeLayoutRestartsBackfillAfterDetachWithNilViewport() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
@@ -1608,8 +1608,8 @@ struct DisplayControllerTests {
             try await Task.sleep(for: .milliseconds(5))
         }
 
-        // Start an animated jump, collapse hostA's viewport to nil, and detach.
-        controller.jumpToEnd(animated: true)
+        // Jump, collapse hostA's viewport to nil, and detach.
+        controller.jumpToEnd()
         hostA.viewport = nil
         controller.detach(hostA)
 
@@ -1617,7 +1617,7 @@ struct DisplayControllerTests {
         let hostB = FakeDisplayHost(viewport: nil)
         hostB.deliversFrameTicks = true
         controller.attach(hostB)
-        #expect(!hostB.needsFrameUpdates)  // jump was cleared on detach, not leaked onto hostB.
+        #expect(!hostB.needsFrameUpdates)  // Nothing hostA wanted leaks onto hostB.
         hostB.viewport = DisplayViewport(size: CGSize(width: 400, height: 300))
         controller.viewportDidChange()
         let settleDeadline = ContinuousClock.now + .seconds(60)

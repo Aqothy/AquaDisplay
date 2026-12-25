@@ -231,7 +231,7 @@ private struct SizedBlobPrepared: DisplayPreparedItem {
 }
 
 /// Random calls to `DisplayController` in every state a host can bring it to, also those a real view
-/// can't reach on purpose: no width, no viewport during a jump, and a touch that nothing reports.
+/// can't reach on purpose: no width, no viewport, and a touch that nothing reports.
 @Suite(.serialized)
 @MainActor
 struct StateMachineFuzzTests {
@@ -247,7 +247,7 @@ struct StateMachineFuzzTests {
         case selectCollapsedCaret(itemFrac: Int)
         case clearSelection
         case scroll(frac: Int)
-        case jumpToEnd(animated: Bool)
+        case jumpToEnd
         case scrollToItem(frac: Int)
         case resizeWidth(CGFloat)
         case liveResizeToggle
@@ -280,7 +280,7 @@ struct StateMachineFuzzTests {
                 case 38..<43: .selectCollapsedCaret(itemFrac: rng.int(in: 0..<100))
                 case 43..<47: .clearSelection
                 case 47..<54: .scroll(frac: rng.int(in: 0..<101))
-                case 54..<57: .jumpToEnd(animated: rng.chance(50))
+                case 54..<57: .jumpToEnd
                 case 57..<60: .scrollToItem(frac: rng.int(in: 0..<100))
                 case 60..<68:
                     // Explicitly includes narrow widths <= 2 * horizontalPadding (itemWidth == 0).
@@ -308,7 +308,6 @@ struct StateMachineFuzzTests {
     ) async -> String? {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         host.deliversFrameTicks = true
-        host.animatesJumps = true
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: ListLayout(horizontalPadding: 20),
@@ -338,7 +337,6 @@ struct StateMachineFuzzTests {
                 return "\(step): offscreen work started in an old generation"
             }
             if !new.isShown, new.state != .idle { return "\(step): offscreen work before the first screen" }
-            if host.viewport == nil, controller.jump != nil { return "\(step): jump without a viewport" }
             return nil
         }
         let mounter = DisplayItemMounter(container: CALayer())
@@ -438,13 +436,13 @@ struct StateMachineFuzzTests {
                 let maxTop = max(0, host.documentHeight - vp.visibleHeight)
                 host.simulateReaderScroll(to: maxTop * CGFloat(frac) / 100, controller: controller)
 
-            case .jumpToEnd(let animated):
+            case .jumpToEnd:
                 let beforePlacement = host.placementRequests
-                controller.jumpToEnd(animated: animated)
-                if !animated, !controller.isAwaitingInitialAlignment, host.viewport != nil,
+                controller.jumpToEnd()
+                if !controller.isAwaitingInitialAlignment, host.viewport != nil,
                     host.placementRequests <= beforePlacement
                 {
-                    return "step \(step) (\(action)): non-animated jumpToEnd skipped requestPlacement"
+                    return "step \(step) (\(action)): jumpToEnd skipped requestPlacement"
                 }
 
             case .scrollToItem(let frac):
@@ -622,7 +620,7 @@ struct StateMachineFuzzTests {
             let inboxEmpty = controller.layoutInbox.state.withLock { $0.items.isEmpty && !$0.isDrainScheduled }
             let quiet =
                 inboxEmpty && !controller.hasPendingInboxDrain && controller.activity == .idle
-                && !host.needsFrameUpdates && controller.jump == nil
+                && !host.needsFrameUpdates
                 && controller.backfill == .idle && controller.deferredBackfillResults.isEmpty
                 && (controller.items.isEmpty || !controller.isAwaitingInitialAlignment)
             if quiet {

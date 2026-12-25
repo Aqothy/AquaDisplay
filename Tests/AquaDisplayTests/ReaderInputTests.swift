@@ -665,7 +665,6 @@ struct ReaderInputTests {
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
             rig.view.overlayHost.isVoiceOverOn = { true }
-            #expect(!rig.view.animatesJumps)
             rig.view.overlayProvider = Buttons()
             rig.scroll(to: CGFloat(rng.int(in: 0..<3_000)))
             _ = await rig.settle()
@@ -687,7 +686,7 @@ struct ReaderInputTests {
                     rows[index] = row(index)
                     rig.controller.setItems(rows)
                 case 4: rig.resize(to: CGSize(width: CGFloat(rng.int(in: 200..<400)), height: 300))
-                case 1: rig.controller.jumpToEnd(animated: false)
+                case 1: rig.controller.jumpToEnd()
                 case 2: rig.view.releaseOffscreenMemory()
                 default: rig.scroll(to: CGFloat(rng.int(in: 0..<8_000)))
                 }
@@ -1295,7 +1294,7 @@ struct ReaderInputTests {
             let folds = rng.int(in: 0..<4)
             if folds == 0 { rig.resize(to: CGSize(width: 220, height: 0)) }
             if let target, target != first { controller.scrollToItem("\(target)", offset: 7) }
-            if target == nil { controller.jumpToEnd(animated: rng.chance(50)) }
+            if target == nil { controller.jumpToEnd() }
             if folds == 1 { rig.resize(to: CGSize(width: 220, height: 0)) }
             if folds < 2 { rig.resize(to: CGSize(width: 220, height: 300)) }
             #expect(await rig.settle() == nil)
@@ -1314,7 +1313,7 @@ struct ReaderInputTests {
     func aJumpBeforeTheFirstScreenHappensOnce(target: String?, behavior: ScrollBehavior) async throws {
         let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: behavior))
         controller.setItems((0..<200).map { GrowingRow(id: "\($0)", estimate: 50) })
-        if let target { controller.scrollToItem(target) } else { controller.jumpToEnd(animated: false) }
+        if let target { controller.scrollToItem(target) } else { controller.jumpToEnd() }
         let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
         defer { rig.detach() }
         #expect(await rig.settle() == nil)

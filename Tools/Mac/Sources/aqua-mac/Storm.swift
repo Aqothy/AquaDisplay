@@ -110,7 +110,7 @@ import UniformTypeIdentifiers
             if controller.selection == nil { document.selectAll(nil) } else { controller.setSelection(nil) }
             return "select all or none"
         case 7:
-            controller.jumpToEnd(animated: pick(2) == 0)
+            controller.jumpToEnd()
             return "jump to end"
         case 8, 9:
             // Up to 200,000 points a second, turning around on the way.
@@ -174,7 +174,7 @@ import UniformTypeIdentifiers
             if controller.desiredFrameUpdates {
                 pending.append(
                     "frames (\(controller.activity), scrolling \(controller.isLiveScrolling), resizing \(controller.isLiveWidthResizing), "
-                        + "jumping \(controller.jump != nil), results \(controller.hasPendingInboxDrain))")
+                        + "results \(controller.hasPendingInboxDrain))")
             }
             if controller.isAwaitingInitialAlignment { pending.append("first alignment") }
             if controller.selection == nil, controller.queue.isBackfillPaused || controller.backfill != .idle {

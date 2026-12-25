@@ -17,7 +17,6 @@ import QuartzCore
     var inLiveResize = false
     var isLiveScrolling = false
     var deliversFrameTicks = true
-    var animatesJumps = false
     let container = CALayer()
     lazy var mounter = DisplayItemMounter(container: container)
 

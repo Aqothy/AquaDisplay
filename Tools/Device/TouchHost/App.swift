@@ -64,7 +64,7 @@ final class ListController: UIViewController {
         }
         controller.onDidShow = { [weak self] in
             guard let self, ["rest", "drag"].contains(mode) else { return }
-            controller.jumpToEnd(animated: false)
+            controller.jumpToEnd()
         }
         for (index, name) in Self.modes.enumerated() {
             let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))

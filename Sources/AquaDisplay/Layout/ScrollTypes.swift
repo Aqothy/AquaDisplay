@@ -43,7 +43,7 @@ public protocol DisplayViewportHost: AnyObject {
     /// Marks mounted items and bands as needing a placement pass on the next layout cycle.
     func setNeedsItemPlacement()
     /// Enables or disables per-frame ``DisplayController/frameDidTick()`` callbacks (used for
-    /// animated end-jumps and custom frame hooks).
+    /// custom frame hooks).
     func setNeedsFrameUpdates(_ needed: Bool)
     /// Refreshes visible selection highlights after a selection change.
     func setNeedsSelectionDisplay()
@@ -52,8 +52,6 @@ public protocol DisplayViewportHost: AnyObject {
     func selectedTextWillChange()
     /// Called after the selected text changed, once the selection and prepared items are current.
     func selectedTextDidChange()
-    /// Whether jumps such as ``DisplayController/jumpToEnd(animated:)`` may animate via frame ticks.
-    var animatesJumps: Bool { get }
     /// Cancels any active scroll deceleration before starting a programmatic jump.
     func stopDeceleration()
     /// Whether the user is resizing the window, as `NSView.inLiveResize` and, from iPadOS 26,
@@ -76,7 +74,6 @@ extension DisplayViewportHost {
     public func setNeedsSelectionDisplay() {}
     public func selectedTextWillChange() {}
     public func selectedTextDidChange() {}
-    public var animatesJumps: Bool { false }
     public func stopDeceleration() {}
     public var inLiveResize: Bool { false }
     public var isLiveScrolling: Bool { false }

@@ -85,7 +85,6 @@ final class FakeDisplayHost: DisplayViewportHost {
     var selectedTextWillChangeCount = 0
     var selectedTextDidChangeCount = 0
     var needsFrameUpdates = false
-    var animatesJumps = false
     var stopDecelerationCount = 0
     var onDocumentHeightChange: ((CGFloat) -> Void)?
 

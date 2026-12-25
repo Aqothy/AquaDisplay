@@ -322,11 +322,11 @@
         public override func scrollPageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
         public override func scrollToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
         public override func scrollToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd(animated: false)
+            controller.jumpToEnd()
         }
         public override func moveToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
         public override func moveToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd(animated: false)
+            controller.jumpToEnd()
         }
 
         public override func cancelOperation(_ sender: Any?) {

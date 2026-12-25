@@ -264,8 +264,7 @@ struct HostHistoryTests {
             case .scrollCode(let percent): rig.scrollCode(to: CGFloat(percent * 6))
             case .releaseMemory: rig.releaseMemory()
             case .comeBack(let absence, let reloads):
-                // A jump goes on to the end.
-                let place = controller.jump == nil ? controller.savedPlace() : nil
+                let place = controller.savedPlace()
                 // Rows without their real heights aren't drawn yet, so a reader has no place in them to lose.
                 let isDrawn = place.map { controller.measuredItemSizes[$0.anchorID] != nil } ?? true
                 /// Clears the list and fills it again, with a new row at the start, as an app that reloads does.
@@ -299,7 +298,7 @@ struct HostHistoryTests {
                     if controller.desiredFrameUpdates { controller.frameDidTick() }
                     try? await Task.sleep(for: .milliseconds(1))
                 }
-            case .jump(nil): controller.jumpToEnd(animated: true)
+            case .jump(nil): controller.jumpToEnd()
             case .jump(let percent?):
                 guard !items.isEmpty else { break }
                 controller.scrollToItem(items[min(items.count - 1, position(percent))].id)
@@ -325,7 +324,7 @@ struct HostHistoryTests {
         if let error = await rig.settle() { return error }
         // Reopening this close to the end follows it, even if a selection had stopped this host.
         if program.pinsToEnd, old.isEndVisible {
-            old.jumpToEnd(animated: false)
+            old.jumpToEnd()
             if let error = await rig.settle() { return error }
         }
         guard !old.items.isEmpty else { return nil }

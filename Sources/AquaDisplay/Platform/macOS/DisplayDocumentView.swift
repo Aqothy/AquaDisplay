@@ -161,11 +161,6 @@
             DisplayRasterizer.colorSpace(isWideGamut: window?.colorSpace?.cgColorSpace?.isWideGamutRGB == true)
         }
         public var deliversFrameTicks: Bool { displayLink != nil }
-        public var animatesJumps: Bool {
-            // The rows an animation passes would push out the one VoiceOver is on, and momentum would end the jump.
-            displayLink != nil && !isWindowOccluded && !isLiveScrolling && !overlayHost.isVoiceOverOn()
-                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        }
 
         public override func viewDidEndLiveResize() {
             super.viewDidEndLiveResize()
