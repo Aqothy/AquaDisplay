@@ -90,16 +90,26 @@ lint() {
     fail "a check is silenced"
 }
 
-# The same tests in an app on a simulator, then real touches, without those that need a real device:
-# how smoothly it scrolls, and Siri. The simulator stays up, as booting takes longer than the tests.
+# The same tests in an app on a simulator, then real touches, without those that need a real device: how smoothly it
+# scrolls, and Siri. The touch test that takes as long as all others has a second simulator. Both stay up, as booting
+# takes longer than the tests.
 ios_tests() {
-  local simulator=$({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
-    awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
-  xcrun simctl bootstatus "$simulator" -b
-  local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies HandleAtTheEdgeScrolls) log="$WORK/ios.log"
-  DEVICE=$simulator TEAM=none WIDTH=8 Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
+  local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
+  local simulator job failed=0 log="$WORK/ios.log"
+  local simulators=($({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
+    awk '/iPhone/ && match($0, /[0-9A-F-]{36}/) && !seen[$0 = substr($0, RSTART, RLENGTH)]++ && ++found <= 2'))
+  (( $#simulators == 2 )) || fail "it takes two iPhone simulators"
+  for simulator in $simulators; do xcrun simctl bootstatus $simulator -b; done
+  export TEAM=none WIDTH=8
+  ACTION=build-for-testing DEVICE=$simulators[1] Tools/Device/run.sh
+  export ACTION=test-without-building
+  DEVICE=$simulators[1] Tools/Device/run.sh PackageTests $touches[1,-2] > "$WORK/ios.1" & job=$!
+  DEVICE=$simulators[2] Tools/Device/run.sh $touches[-1] > "$WORK/ios.2" || failed=1
+  wait $job || failed=1
+  cat "$WORK"/ios.[12] | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
+  return $failed
 }
 
 # As apps compile the package: without DEBUG.
