@@ -450,7 +450,7 @@ struct BandPlacementTests {
             showOverlayCalls += 1
             overlayOrigins[itemID] = origin
         }
-        func moveOverlays(itemID: String, origin: CGPoint) {
+        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
             moveOverlayCalls += 1
             overlayOrigins[itemID] = origin
         }

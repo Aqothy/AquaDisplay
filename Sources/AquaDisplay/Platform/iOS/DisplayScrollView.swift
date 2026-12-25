@@ -56,6 +56,7 @@
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
+        private var edgeScroller: SelectionEdgeScroller?
 
         private struct KeyboardTransition {
             let end: CFTimeInterval
@@ -84,6 +85,7 @@
             contentView.controller = controller
             contentView.overlaysView = overlaysView
             tapDelegate.overlaysView = overlaysView
+            contentView.onOpenLink = { [weak self] in self?.openLink($0, at: $1) }
             contentView.scrollX = { [weak self] itemID in
                 self?.scrollableRegions[itemID]?.scrollX ?? 0
             }
@@ -357,7 +359,7 @@
             contentView.selectionGeometryDidChange()
         }
 
-        public var animatesJumps: Bool { window != nil }
+        public var animatesJumps: Bool { window != nil && !UIAccessibility.isReduceMotionEnabled }
 
         public func stopDeceleration() {
             guard !isTracking else { return }
@@ -515,8 +517,8 @@
             overlayHost.show(itemID: itemID, slots: slots, origin: origin)
         }
 
-        func moveOverlays(itemID: String, origin: CGPoint) {
-            overlayHost.move(itemID: itemID, origin: origin)
+        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
+            overlayHost.move(itemID: itemID, origin: origin, bottom: bottom)
         }
 
         func removeOverlays(itemID: String) {
@@ -552,6 +554,7 @@
             selection.textInput = contentView
             selection.delegate = contentView
             addInteraction(selection)
+            edgeScroller = SelectionEdgeScroller(self, following: selection)
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = tapDelegate
@@ -559,6 +562,12 @@
                 tap.require(toFail: gesture)
             }
             addGestureRecognizer(tap)
+        }
+
+        /// As a tap there would: the app may take it.
+        private func openLink(_ url: URL, at point: CGPoint) {
+            if let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
+            UIApplication.shared.open(url)
         }
 
         @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {

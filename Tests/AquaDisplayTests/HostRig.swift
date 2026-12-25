@@ -44,6 +44,7 @@ final class HostRig {
         }
         #if os(macOS)
             view = DisplayDocumentView(controller: controller)
+            view.overlayHost.isVoiceOverOn = { false }
             window = Self.makeWindow(size)
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.automaticallyAdjustsContentInsets = false
@@ -244,6 +245,15 @@ final class HostRig {
         return pending.joined(separator: ", ")
     }
 
+    /// Where the drawings of items are, in the document.
+    var bandFrames: [CGRect] { bands.map { $0.convert($0.bounds, to: view.mounter.container) } }
+
+    /// The items that show anything, and where.
+    var shownItemFrames: [(id: String, frame: CGRect)] {
+        (view.mounter.container.sublayers ?? []).compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
+            .compactMap { layer in layer.itemID.map { ($0, layer.frame) } }
+    }
+
     private var bands: [DisplayBandLayer] {
         Self.descendants(of: view.mounter.container).compactMap { $0 as? DisplayBandLayer }
     }
@@ -347,6 +357,19 @@ final class HostRig {
 
         override func nextEvent(matching mask: NSEvent.EventTypeMask) -> NSEvent? {
             events.isEmpty ? nil : events.removeFirst()
+        }
+
+        /// `NSTextView` asks this way, and keeps asking until the mouse is up.
+        override func nextEvent(
+            matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue: Bool
+        ) -> NSEvent? {
+            guard let event = events.first, mask.contains(NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue))
+            else { return nil }
+            return dequeue ? events.removeFirst() : event
+        }
+
+        override func postEvent(_ event: NSEvent, atStart: Bool) {
+            events.insert(event, at: atStart ? 0 : events.count)
         }
     }
 #endif

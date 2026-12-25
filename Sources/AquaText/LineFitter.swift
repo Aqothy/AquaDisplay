@@ -496,11 +496,17 @@ struct LineFitter {
             let table = FontWidthTable.table(for: runs[run].font)
             let low = max(base, start - 1)
             let high = min(base + paragraphLength, start + 1_024)
+            // Runs in other colors or links are measured alike.
+            var lastRun = run
+            while runs[lastRun].range.upperBound < high, runs[lastRun + 1].font == runs[run].font { lastRun += 1 }
             var units = [UInt16](repeating: 0, count: high - low)
             ns.getCharacters(&units, range: NSRange(location: low, length: units.count))
+            func kerned(_ run: Int) -> Range<Int> {
+                StyledRun.kerningRange(ofRunAt: run, in: runs, from: low, count: units.count, table: table)
+            }
             characters = Characters(
-                range: start..<min(high, runs[run].range.upperBound), table: table, units: units, unitsStart: low,
-                kerned: StyledRun.kerningRange(ofRunAt: run, in: runs, from: low, count: units.count, table: table))
+                range: start..<min(high, runs[lastRun].range.upperBound), table: table, units: units, unitsStart: low,
+                kerned: kerned(run).lowerBound..<kerned(lastRun).upperBound)
         }
         guard let characters, !characters.table.hasASCIILigatures, characters.range.upperBound >= base + range.upperBound
         else { return nil }

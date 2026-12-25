@@ -141,6 +141,7 @@ struct ParagraphMeasurer {
         widths.start(pos..<pieceEnd, with: 0)
         metrics.start(pos..<pieceEnd, with: .zero)
 
+        var asciiStart: Int?
         while pos < pieceEnd {
             let tokStart = pos
             var isASCII = true
@@ -165,8 +166,12 @@ struct ParagraphMeasurer {
             widths.extend(to: tokEnd, with: 0)
             metrics.extend(to: tokEnd, with: .zero)
             if isASCII {
-                measureASCII(tokStart..<tokEnd)
+                if asciiStart == nil { asciiStart = tokStart }
                 continue
+            }
+            if let pending = asciiStart {
+                measureASCII(pending..<tokStart)
+                asciiStart = nil
             }
 
             let tokLen = tokEnd - tokStart
@@ -223,6 +228,7 @@ struct ParagraphMeasurer {
             batch.append(SparseToken(span: tokStart..<tokEnd, shapedEnd: shapedEnd, tableIndex: tblIdx, cacheKey: cacheKey))
             batchLen += shapedEnd - tokStart
         }
+        if let pending = asciiStart { measureASCII(pending..<pos) }
         flushSparseBatch(&batch, &batchLen)
     }
 

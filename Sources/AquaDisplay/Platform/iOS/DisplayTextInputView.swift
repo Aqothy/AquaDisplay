@@ -43,6 +43,9 @@
 
     final class DisplayAccessibilityRow: UIAccessibilityElement {
         var onActivate: (() -> Void)?
+        var links: [DisplayAccessibilityRow] = []
+        /// Of a link.
+        var url: URL?
 
         override func accessibilityActivate() -> Bool {
             guard let onActivate else { return false }
@@ -57,6 +60,7 @@
         var scrollX: (String) -> CGFloat = { _ in 0 }
         var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         var onTapItem: ((String, CGPoint) -> Bool)?
+        var onOpenLink: ((URL, CGPoint) -> Void)?
 
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
@@ -266,7 +270,8 @@
             switch action {
             case #selector(copy(_:)): controller?.hasNonEmptySelection == true
             case #selector(selectAll(_:)): hasText
-            default: false
+            // Look Up, Translate, and Share, which UIKit does itself.
+            default: super.canPerformAction(action, withSender: sender)
             }
         }
 
@@ -442,6 +447,63 @@
             set {}
         }
 
+        /// VoiceOver's rotor for links, which UIKit gives a label and a text view that have some.
+        override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
+            get {
+                let rows = (accessibilityElements ?? []).lazy.compactMap { $0 as? DisplayAccessibilityRow }
+                guard rows.contains(where: { !$0.links.isEmpty }) else { return nil }
+                return [
+                    UIAccessibilityCustomRotor(systemType: .link) { [weak self] search in
+                        self?.link(after: search.currentItem.targetElement, search.searchDirection)
+                            .map { UIAccessibilityCustomRotorItemResult(targetElement: $0, targetRange: nil) }
+                    }
+                ]
+            }
+            set {}
+        }
+
+        /// From the row or link that VoiceOver is on, or from a button, the next or previous link.
+        private func link(
+            after current: (any NSObjectProtocol)?, _ direction: UIAccessibilityCustomRotor.Direction
+        ) -> NSObject? {
+            let elements = (accessibilityElements ?? []).compactMap { $0 as? NSObject }
+                .flatMap { [$0] + (($0 as? DisplayAccessibilityRow)?.links ?? []) }
+            // It may be something inside a button's view, which isn't listed.
+            var (outer, place) = (current as? NSObject, Int?.none)
+            while place == nil, let inside = outer {
+                place = elements.firstIndex { $0 === inside }
+                outer = (inside as? UIView)?.superview ?? (inside as? UIAccessibilityElement)?.accessibilityContainer as? NSObject
+            }
+            let isLink: (NSObject) -> Bool = { $0.accessibilityTraits.contains(.link) }
+            return direction == .next
+                ? elements[(place.map { $0 + 1 } ?? 0)...].first(where: isLink)
+                : elements[..<(place ?? elements.count)].last(where: isLink)
+        }
+
+        private func links(
+            of item: DisplayController.AccessibleItem, in element: DisplayAccessibilityRow
+        ) -> [DisplayAccessibilityRow] {
+            guard let controller else { return [] }
+            var old = element.links
+            return controller.links(inItemAt: item.index).map { link in
+                // VoiceOver may be on one, and must open the address it said, so each stays with its address.
+                let row =
+                    old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
+                    ?? DisplayAccessibilityRow(accessibilityContainer: self)
+                row.url = link.url
+                let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
+                let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
+                row.accessibilityFrameInContainerSpace = frame
+                row.accessibilityLabel = link.text
+                row.accessibilityTraits = .link
+                let point = rects.first ?? frame
+                row.onActivate = { [weak self] in
+                    self?.onOpenLink?(link.url, CGPoint(x: point.midX, y: point.midY))
+                }
+                return row
+            }
+        }
+
         private func accessibleItemElements() -> [Any] {
             guard let controller, let scrollView = superview as? UIScrollView else { return [] }
             let items = controller.accessibleItems(
@@ -454,7 +516,10 @@
                 let element =
                     itemElements[item.id] ?? DisplayAccessibilityRow(accessibilityContainer: self)
                 element.accessibilityFrameInContainerSpace = item.frame
+                element.accessibilityIdentifier = item.id
                 element.accessibilityLabel = item.label
+                element.accessibilityValue = nil
+                element.onActivate = nil
                 switch item.role {
                 case .disclosure(let isExpanded):
                     element.accessibilityTraits = .button
@@ -462,12 +527,14 @@
                     element.onActivate = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.accessibilityTraits = .staticText
-                    element.accessibilityValue = nil
-                    element.onActivate = nil
                 case .image:
                     element.accessibilityTraits = .image
-                    element.accessibilityValue = nil
-                    element.onActivate = nil
+                case .heading:
+                    element.accessibilityTraits = [.header, .staticText]
+                }
+                element.links = links(of: item, in: element)
+                if element.onActivate == nil, element.links.count == 1 {
+                    element.onActivate = element.links[0].onActivate
                 }
                 kept[item.id] = element
                 ordered.append((item.frame.origin, element))

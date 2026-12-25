@@ -87,7 +87,9 @@ public final class DisplayController {
     @ObservationIgnored public private(set) var lastViewport: DisplayViewport?
     /// `nil` once the first screen is shown.
     @ObservationIgnored var reveal: RevealState? = RevealState()
-    @ObservationIgnored private(set) var endJump: (start: ContinuousClock.Instant, distance: CGFloat)?
+    @ObservationIgnored private(set) var jump: Jump?
+    /// One made without a viewport, to be made again in the next, where the rows it goes to get their real heights.
+    @ObservationIgnored private var unseenJump: Jump?
     @ObservationIgnored private var externalNeedsFrameUpdates = false
     /// How often ``reloadFailedImages()`` was called.
     @ObservationIgnored private(set) var failedImageReloads = 0
@@ -123,7 +125,6 @@ public final class DisplayController {
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4
     static let maxExpandedItemsPerFrame = 32
-    static let endJumpDuration: Duration = .milliseconds(300)
     static let leadingEdgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
@@ -358,7 +359,7 @@ public final class DisplayController {
         let needsActivityTicks =
             activity != .idle || hasPendingInboxDrain
             || (!isAwaitingInitialAlignment && (isLiveWidthResizing || isLiveScrolling || isBackfillHeldForNothing))
-        return endJump != nil || externalNeedsFrameUpdates || needsActivityTicks
+        return jump != nil || externalNeedsFrameUpdates || needsActivityTicks
     }
 
     func updateFrameUpdates() {
@@ -371,12 +372,12 @@ public final class DisplayController {
         if desiredFrameUpdates != lastRequestedFrameUpdates { updateFrameUpdates() }
     }
 
-    /// Advances active animated end-jumps, invokes ``onFrameTick``, drains any remaining batched
+    /// Advances an animated jump, invokes ``onFrameTick``, drains any remaining batched
     /// layout results, and tracks quiet frames so offscreen work resumes once motion and updates
     /// stop. Called by the platform host on each display link tick.
     public func frameDidTick() {
-        if endJump != nil {
-            stepEndJump()
+        if let jump {
+            if jump.progress < 1 { stepJump() } else { finishJump() }
             viewportDidMove()
             requestPlacement()
         }
@@ -421,10 +422,7 @@ public final class DisplayController {
     /// queued background work.
     public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
-        if endJump != nil {
-            endJump = nil
-            if let viewport = host.viewport { move(to: endTop(viewport)) }
-        }
+        finishJump()
         baselineTop = viewportTop
         onDetach?(isAwaitingInitialAlignment ? nil : savedPlace())
         let stale = deferredBackfillResults
@@ -465,10 +463,7 @@ public final class DisplayController {
         guard let host, !isAdjusting else { return }
         guard let viewport = host.viewport else {
             lastViewport?.size.height = 0  // However tall it opens again, that is a new height.
-            if endJump != nil {
-                endJump = nil
-                updateFrameUpdates()
-            }
+            finishJump()
             return
         }
         let top = host.viewportTop
@@ -487,10 +482,12 @@ public final class DisplayController {
                     widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
                     ? ResizeAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
                 if widthChanged { setViewportWidth(viewport.size.width) }
-                if endJump != nil {
-                    stepEndJump()
+                if jump != nil {
+                    stepJump()
                 } else if isAwaitingInitialAlignment {
                     move(to: initialTargetTop(viewport).top)
+                } else if let jump = takeUnseenJump() {
+                    finish(jump)
                 } else if isFollowingEnd
                     || (configuration.scrollBehavior.pinsToEnd
                         && viewport.bottomInset != last.bottomInset
@@ -525,8 +522,8 @@ public final class DisplayController {
                 isNearBottom: isNearEnd(top: top, viewport))
         {
             if configuration.scrollBehavior.pinsToEnd { follow.note(scroll) }
-            if endJump != nil {
-                endJump = nil
+            if jump != nil {
+                jump = nil
                 updateFrameUpdates()
             }
             onReaderScroll?(scroll)
@@ -546,7 +543,9 @@ public final class DisplayController {
                 ? ResizeAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
             if widthChanged { setViewportWidth(viewport.size.width) }
             if !isAwaitingInitialAlignment {
-                if !wasAwaiting {
+                if let jump = takeUnseenJump() {
+                    finish(jump)
+                } else if !wasAwaiting {
                     move(
                         to: isFollowingEnd
                             ? endTop(viewport)
@@ -679,7 +678,7 @@ public final class DisplayController {
     }
 
     private func keptBandBottom() -> CGFloat? {
-        guard !isAwaitingInitialAlignment, !isFollowingEnd, endJump == nil,
+        guard !isAwaitingInitialAlignment, !isFollowingEnd, jump == nil,
             let viewport = host?.viewport,
             layout is ListLayout || layout is WaterfallLayout
         else { return nil }
@@ -969,8 +968,8 @@ public final class DisplayController {
         change()
         adjusting { host?.setDocumentHeight(layout.totalHeight) }
         if let viewport = host?.viewport {
-            if endJump != nil {
-                stepEndJump()
+            if jump != nil {
+                stepJump()
             } else if isAwaitingInitialAlignment {
                 move(to: initialTargetTop(viewport).top)
             } else if stretch != 0 {
@@ -1001,10 +1000,11 @@ public final class DisplayController {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
-        endJump = nil
+        (jump, unseenJump) = (nil, nil)
         guard let host, let viewport = host.viewport else {
             // In the last point of the last item, the end of a view of any height.
             baselineTop = max(0, layout.totalHeight - 1)
+            if !isAwaitingInitialAlignment { unseenJump = Jump(distance: 0) }
             updateFrameUpdates()
             return
         }
@@ -1018,6 +1018,9 @@ public final class DisplayController {
         let distance = endTop(viewport) - host.viewportTop
         guard animated, host.animatesJumps, abs(distance) > ScrollFollowPolicy.minimumMovement
         else {
+            // The real heights of the items there decide where the end is, once those that expand have.
+            move(to: endTop(viewport))
+            ensureVisibleItemsReady(in: viewRect(viewport))
             move(to: endTop(viewport))
             requestPlacement()
             viewportDidMove()
@@ -1025,7 +1028,7 @@ public final class DisplayController {
             return
         }
         host.stopDeceleration()
-        endJump = (.now, distance)
+        jump = Jump(distance: distance)
         updateFrameUpdates()
     }
 
@@ -1033,20 +1036,28 @@ public final class DisplayController {
     /// `offset` points further into the item. Does nothing if no item has that `id`.
     ///
     /// It stays there while the items around it get their real heights. Before the first screen is shown, that screen
-    /// opens there.
-    public func scrollToItem(_ id: String, offset: CGFloat = 0) {
+    /// opens there. When `animated`, it scrolls there in 0.3 seconds, unless the reader has Reduce Motion on.
+    public func scrollToItem(_ id: String, offset: CGFloat = 0, animated: Bool = false) {
         guard let index = itemIndex.index(for: id) else { return }
         reveal?.opensAtEnd = false
         reveal?.pendingRestore = DisplaySavedPlace(
             anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
-        endJump = nil
+        (jump, unseenJump) = (nil, nil)
         var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
         guard let host, let viewport = host.viewport else {
             baselineTop = top
+            if !isAwaitingInitialAlignment { unseenJump = Jump(itemID: id, offset: offset, distance: 0) }
             updateFrameUpdates()
             return
         }
         host.stopDeceleration()
+        let distance = min(top, endTop(viewport)) - host.viewportTop
+        if animated, host.animatesJumps, !isAwaitingInitialAlignment, abs(distance) > ScrollFollowPolicy.minimumMovement {
+            if configuration.scrollBehavior.pinsToEnd { follow.note(.awayFromEnd) }
+            jump = Jump(itemID: id, offset: offset, distance: distance)
+            updateFrameUpdates()
+            return
+        }
         move(to: min(top, endTop(viewport)))
         // Close to the end, the heights of the items below decide how far up this one can go.
         while !isAwaitingInitialAlignment, prepareItemsInView() { move(to: min(top, endTop(viewport))) }
@@ -1061,18 +1072,50 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    func stepEndJump() {
-        guard let jump = endJump, let viewport = host?.viewport else {
-            endJump = nil
-            updateFrameUpdates()
+    /// An animated scroll to an item, or to the end. Where that is can change on the way, as rows get their real heights.
+    struct Jump {
+        var itemID: String?
+        var offset: CGFloat = 0
+        let distance: CGFloat
+        private let start = ContinuousClock.now
+
+        var progress: Double { min(1, start.duration(to: .now) / .milliseconds(300)) }
+    }
+
+    /// `nil` once its item is gone.
+    private func top(of jump: Jump, _ viewport: DisplayViewport) -> CGFloat? {
+        guard let id = jump.itemID else { return endTop(viewport) }
+        return itemIndex.index(for: id).map {
+            min(max(0, layout.frame(forItemAt: $0).minY + jump.offset), endTop(viewport))
+        }
+    }
+
+    /// On whole points, where a reader may stop it and text is sharp on any display.
+    private func stepJump() {
+        guard let jump, let viewport = host?.viewport, let top = top(of: jump, viewport) else {
+            finishJump()
             return
         }
-        let progress = min(1, jump.start.duration(to: .now) / Self.endJumpDuration)
-        move(to: endTop(viewport) - jump.distance * pow(1 - progress, 3))
-        if progress >= 1 {
-            endJump = nil
-            updateFrameUpdates()
-        }
+        let left = jump.distance * pow(1 - jump.progress, 3)
+        move(to: left == 0 ? top : (top - left).rounded())
+    }
+
+    /// Goes the rest of the way at once.
+    private func finishJump() {
+        guard let jump else { return }
+        self.jump = nil
+        finish(jump)
+        updateFrameUpdates()
+    }
+
+    private func finish(_ jump: Jump) {
+        if let id = jump.itemID { scrollToItem(id, offset: jump.offset) } else { jumpToEnd(animated: false) }
+    }
+
+    /// `nil` too once its item is gone.
+    private func takeUnseenJump() -> Jump? {
+        defer { unseenJump = nil }
+        return unseenJump.flatMap { jump in jump.itemID.map { itemIndex.index(for: $0) != nil } == false ? nil : jump }
     }
 
     /// Temporarily pauses end-following while an item expands in place, automatically resuming once

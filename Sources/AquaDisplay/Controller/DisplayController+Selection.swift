@@ -155,6 +155,10 @@ extension DisplayController {
             .last { $0.frame.contains(point) }
     }
 
+    var orderedSelectionEnds: (start: TextPosition, end: TextPosition)? {
+        selection.map { isBefore($0.focus, $0.anchor) == true ? ($0.focus, $0.anchor) : ($0.anchor, $0.focus) }
+    }
+
     /// Returns the active selection's endpoints sorted in document order as `(index, utf16Offset)`
     /// pairs, or `nil` if there is no selection or either endpoint no longer exists in ``layout``.
     public func orderedSelection() -> (
@@ -909,18 +913,20 @@ extension DisplayController {
         rangeAround(position) { TextLayoutEngine.clusterRange(in: $0, at: $1) }
     }
 
-    func paragraphRange(around position: TextPosition) -> DisplaySelection? {
+    /// With `includingBreak`, it goes on to the item's next paragraph, as a triple-click in a text view does.
+    func paragraphRange(around position: TextPosition, includingBreak: Bool = false) -> DisplaySelection? {
         guard let i = itemIndex.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
         let ns = text as NSString
         var start = 0
+        var end = 0
         var contentsEnd = 0
         ns.getParagraphStart(
-            &start, end: nil, contentsEnd: &contentsEnd,
+            &start, end: &end, contentsEnd: &contentsEnd,
             for: NSRange(location: min(max(0, position.offset), ns.length), length: 0))
         return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: start),
-            focus: .init(itemID: position.itemID, offset: contentsEnd))
+            focus: .init(itemID: position.itemID, offset: includingBreak ? end : contentsEnd))
     }
 
     private func rangeAround(_ position: TextPosition, range: (NSString, Int) -> NSRange)
@@ -971,22 +977,58 @@ extension DisplayController {
         public let role: DisplayAccessibilityDescriptor.Role
     }
 
-    /// VoiceOver's items: those in `visible` and a screen beyond either edge, and the nearest one
-    /// past each end however tall the items are, so moving to the next or previous element always
-    /// finds one. Reaching an element scrolls it into view, which moves this window along.
-    func accessibleItems(around visible: CGRect) -> [AccessibleItem] {
-        let indices = layout.indices(overlapping: visible.insetBy(dx: 0, dy: -visible.height))
-        var found = indices.compactMap(accessibleItem(at:))
-        guard let first = indices.min(), let last = indices.max() else { return found }
-        if let before = nearestAccessibleItem(from: first - 1, step: -1) { found.insert(before, at: 0) }
-        if let after = nearestAccessibleItem(from: last + 1, step: 1) { found.append(after) }
-        return found
+    /// VoiceOver's items: those with `ids`, those in `visible` and a screen beyond either edge, and the nearest one
+    /// before and after each however tall the items are, so moving to the next or previous element always
+    /// finds the right one. Reaching an element scrolls it into view, which moves this window along.
+    func accessibleItems(around visible: CGRect, and ids: [String] = []) -> [AccessibleItem] {
+        let listed = Set(layout.indices(overlapping: visible.insetBy(dx: 0, dy: -visible.height)))
+            .union(ids.compactMap { itemIndex.index(for: $0) })
+        var found: [Int: AccessibleItem] = [:]
+        for index in listed {
+            found[index] = accessibleItem(at: index)
+            for step in [-1, 1] where !listed.contains(index + step) {
+                if let item = nearestAccessibleItem(from: index + step, step: step) { found[item.index] = item }
+            }
+        }
+        return found.values.sorted { $0.index < $1.index }
     }
 
     /// Returns VoiceOver accessibility descriptors for items overlapping `rect` in document
     /// coordinates.
     public func accessibleItems(in rect: CGRect) -> [AccessibleItem] {
         layout.indices(overlapping: rect).compactMap(accessibleItem(at:))
+    }
+
+    /// The links in the text of the item at `index` in reading order, with their UTF-16 offsets in it. One with parts in
+    /// other styles is one link.
+    func links(inItemAt index: Int) -> [(range: Range<Int>, text: String, url: URL)] {
+        guard let item = currentSelectablePrepared(id: items[index].id, at: index) else { return [] }
+        var found: [(range: Range<Int>, text: String, url: URL)] = []
+        for segment in item.textSegments where !segment.layout.links.isEmpty {
+            var ranges: [(link: Int, range: Range<Int>)] = []
+            for run in segment.layout.prepared.runs {
+                guard let link = run.style.linkIndex, segment.layout.links.indices.contains(link) else { continue }
+                if let last = ranges.last, last.link == link, last.range.upperBound == run.range.lowerBound {
+                    ranges[ranges.count - 1].range = last.range.lowerBound..<run.range.upperBound
+                } else {
+                    ranges.append((link, run.range))
+                }
+            }
+            let string = segment.layout.string as NSString
+            for (link, range) in ranges {
+                found.append(
+                    (range.lowerBound + segment.start..<range.upperBound + segment.start,
+                        string.substring(with: NSRange(range)), segment.layout.links[link]))
+            }
+        }
+        return found
+    }
+
+    /// The parts of its lines that a link, or other text, covers, in document coordinates.
+    func textRects(_ range: Range<Int>, inItem id: String, scrollX: (String) -> CGFloat) -> [CGRect] {
+        guard let index = itemIndex.index(for: id) else { return [] }
+        return selectionRects(
+            inItemAt: index, start: (index, range.lowerBound), end: (index, range.upperBound), scrollX: scrollX)
     }
 
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {

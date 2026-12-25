@@ -264,10 +264,15 @@ struct HostHistoryTests {
             case .scrollCode(let percent): rig.scrollCode(to: CGFloat(percent * 6))
             case .releaseMemory: rig.releaseMemory()
             case .comeBack(let absence, let reloads):
-                let place = controller.savedPlace()
+                var place = controller.savedPlace()
+                // One on the way of a jump leaves from where that goes.
+                let jump = controller.jump
+                controller.onDetach = { if jump != nil { place = $0 } }
+                defer { controller.onDetach = nil }
                 /// Clears the list and fills it again, with a new row at the start, as an app that reloads does.
                 func reload() {
                     guard reloads else { return }
+                    let items = controller.items
                     let sizes = items.indices.map { (items[$0].id, controller.layout.size(at: $0)) }
                     controller.setItems([])
                     controller.setItems(make([.text]) + items, measuredSizes: Dictionary(sizes) { first, _ in first })
@@ -279,16 +284,20 @@ struct HostHistoryTests {
                     rig.attach()
                 case .folded:
                     rig.resize(to: CGSize(width: size.width, height: 0))
+                    if jump != nil { place = controller.savedPlace() }
                     reload()
                     rig.resize(to: size)
                 case .otherWindow: rig.moveToNewWindow()
                 }
-                let top = place.map { controller.offset(for: $0) ?? -.infinity }
+                var tops = place.map { [controller.offset(for: $0) ?? -.infinity] } ?? []
+                if let jump, let index = jump.itemID.flatMap(controller.index(forItemID:)) {
+                    tops.append(controller.layout.frame(forItemAt: index).minY + jump.offset)
+                }
                 // Items measured shorter than their estimates can bring the end up to the view.
-                if top.map({ abs($0 - controller.viewportTop) > 0.5 }) ?? (controller.savedPlace() != nil),
+                if tops.isEmpty ? jump == nil && controller.savedPlace() != nil : !tops.contains(where: { abs($0 - controller.viewportTop) <= 0.5 }),
                     !controller.isEndVisible
                 {
-                    return "step \(number): lost its place while \(absence)"
+                    return "step \(number): lost its place while \(absence), at \(controller.viewportTop) not \(tops)"
                 }
             case .frames(let count):
                 for _ in 0..<count {
@@ -298,7 +307,7 @@ struct HostHistoryTests {
             case .jump(nil): controller.jumpToEnd(animated: true)
             case .jump(let percent?):
                 guard !items.isEmpty else { break }
-                controller.scrollToItem(items[min(items.count - 1, position(percent))].id)
+                controller.scrollToItem(items[min(items.count - 1, position(percent))].id, animated: percent.isMultiple(of: 2))
             case .check:
                 if let error = await compare(rig, size: size, insets: insets, program) {
                     return "step \(number): \(error)"

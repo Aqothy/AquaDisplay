@@ -248,6 +248,7 @@ struct StateMachineFuzzTests {
         case clearSelection
         case scroll(frac: Int)
         case jumpToEnd(animated: Bool)
+        case scrollToItem(frac: Int, animated: Bool)
         case resizeWidth(CGFloat)
         case liveResizeToggle
         case liveScrollToggle
@@ -279,7 +280,8 @@ struct StateMachineFuzzTests {
                 case 38..<43: .selectCollapsedCaret(itemFrac: rng.int(in: 0..<100))
                 case 43..<47: .clearSelection
                 case 47..<54: .scroll(frac: rng.int(in: 0..<101))
-                case 54..<60: .jumpToEnd(animated: rng.chance(50))
+                case 54..<57: .jumpToEnd(animated: rng.chance(50))
+                case 57..<60: .scrollToItem(frac: rng.int(in: 0..<100), animated: rng.chance(70))
                 case 60..<68:
                     // Explicitly includes narrow widths <= 2 * horizontalPadding (itemWidth == 0).
                     .resizeWidth(rng.pick([20, 36, 260, 380, 520, 720]))
@@ -336,7 +338,7 @@ struct StateMachineFuzzTests {
                 return "\(step): offscreen work started in an old generation"
             }
             if !new.isShown, new.state != .idle { return "\(step): offscreen work before the first screen" }
-            if host.viewport == nil, controller.endJump != nil { return "\(step): jump without a viewport" }
+            if host.viewport == nil, controller.jump != nil { return "\(step): jump without a viewport" }
             return nil
         }
         let mounter = DisplayItemMounter(container: CALayer())
@@ -444,6 +446,10 @@ struct StateMachineFuzzTests {
                 {
                     return "step \(step) (\(action)): non-animated jumpToEnd skipped requestPlacement"
                 }
+
+            case .scrollToItem(let frac, let animated):
+                guard !controller.items.isEmpty else { break }
+                controller.scrollToItem(controller.items[controller.items.count * frac / 100].id, animated: animated)
 
             case .resizeWidth(let newWidth):
                 savedViewport.size.width = newWidth
@@ -616,7 +622,7 @@ struct StateMachineFuzzTests {
             let inboxEmpty = controller.layoutInbox.state.withLock { $0.items.isEmpty && !$0.isDrainScheduled }
             let quiet =
                 inboxEmpty && !controller.hasPendingInboxDrain && controller.activity == .idle
-                && !host.needsFrameUpdates && controller.endJump == nil
+                && !host.needsFrameUpdates && controller.jump == nil
                 && controller.backfill == .idle && controller.deferredBackfillResults.isEmpty
                 && (controller.items.isEmpty || !controller.isAwaitingInitialAlignment)
             if quiet {

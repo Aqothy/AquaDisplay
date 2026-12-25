@@ -46,7 +46,7 @@ private final class DisplayImageExecutor: TaskExecutor {
 /// Finds the images for the slots near the view: shown ones, those in the provider's cache, or loaded ones.
 @MainActor
 final class DisplayImageHost {
-    private struct WeakImage {
+    struct WeakImage {
         weak var image: SharedCGImage?
     }
 
@@ -61,7 +61,8 @@ final class DisplayImageHost {
     /// The images that arrived for the preload window, as a provider may not cache them.
     private var prefetched: [DisplayImageRequest: SharedCGImage] = [:]
     /// The images in use, for other slots that want the same.
-    private var liveImages: [DisplayImageAsset: WeakImage] = [:]
+    private(set) var liveImages: [DisplayImageAsset: WeakImage] = [:]
+    private var liveImagesPruneAt = 256
 
     // Returns true when the provider actually changed so the caller resets mounted layers and re-places.
     func setProvider(_ newProvider: (any DisplayImageProvider)?) -> Bool {
@@ -164,7 +165,7 @@ final class DisplayImageHost {
     func releaseOffscreen() {
         prefetch([:])
         updateLoads()
-        liveImages = liveImages.filter { $0.value.image != nil }
+        pruneLiveImages()
         DisplayImageLayer.discardRetiredImages()
     }
 
@@ -239,9 +240,15 @@ final class DisplayImageHost {
     }
 
     private func keepLive(_ image: SharedCGImage, for request: DisplayImageRequest) {
+        if liveImages.count >= liveImagesPruneAt { pruneLiveImages() }
         if liveImages[request.asset]?.image?.covers(request) != true {
             liveImages[request.asset] = WeakImage(image: image)
         }
+    }
+
+    private func pruneLiveImages() {
+        liveImages = liveImages.filter { $0.value.image != nil }
+        liveImagesPruneAt = max(256, liveImages.count * 2)
     }
 }
 

@@ -184,6 +184,72 @@ struct ImageLoadingTests {
         #expect(cache.image(for: large)?.height == 2796)
     }
 
+    /// Shown in a wide and in a tall slot, neither of which its few pixels fill, a picture is good for both once decoded for both.
+    @Test func aBannerInSlotsOfTwoShapesIsDecodedOncePerSlot() throws {
+        let cache = DisplayImageCache()
+        let banner = try TestImageHelpers.makeSolidImage(width: 700, height: 100)
+        let slots = [CGSize(width: 500, height: 300), CGSize(width: 300, height: 500)].map {
+            DisplayImageRequest(key: "b", targetPixelSize: $0, scale: 2)
+        }
+        for slot in slots {
+            #expect(cache.image(for: slot) == nil)
+            cache.insert(banner, for: slot)
+        }
+        for slot in slots { #expect(cache.image(for: slot) != nil) }
+    }
+
+    /// While the width changes or the reader jumps far, nothing new is loaded ahead, and what is being loaded goes on.
+    @Test(arguments: [true, false])
+    func resizingAndJumpingLeaveTheLoadsAheadAlone(resizes: Bool) async throws {
+        let list = try await List(
+            (0..<100).map { ImageItem(id: "i\($0)", key: DisplayImageKey("k\($0)"), aspectRatio: 1) }, HeldProvider())
+        defer { list.mounter.imageHost.tearDown() }
+        var ahead: Set<DisplayImageRequest> {
+            Set(list.mounter.imageHost.loads.values.filter { $0.prefetchDistance != nil }.map(\.request))
+        }
+        list.place()
+        let before = ahead
+        #expect(!before.isEmpty)
+        list.host.deliversFrameTicks = true
+        if resizes {
+            list.host.inLiveResize = true
+            list.host.viewport = DisplayViewport(size: CGSize(width: 140, height: 300))
+            list.controller.viewportDidChange()
+            list.place()
+        } else {
+            list.host.viewportTop = 5000
+            list.controller.viewportDidChange()
+            #expect(list.controller.drawsOnlyVisible)
+            list.place(at: 5000)
+        }
+        #expect(ahead == before)
+        list.host.inLiveResize = false
+        list.controller.liveResizeDidEnd()
+        while list.controller.drawsOnlyVisible { list.controller.frameDidTick() }
+        list.place(at: list.host.viewportTop)
+        #expect(!ahead.isEmpty && ahead != before)
+    }
+
+    @Test func imagesScrolledPastAreForgotten() async throws {
+        final class Cached: DisplayImageProvider {
+            let image: CGImage
+            init(_ image: CGImage) { self.image = image }
+            @MainActor func cachedImage(for request: DisplayImageRequest) -> CGImage? { image }
+        }
+        let list = try await List(
+            (0..<600).map { ImageItem(id: "i\($0)", key: DisplayImageKey("k\($0)"), aspectRatio: 1) },
+            Cached(try TestImageHelpers.makeSolidImage(width: 20, height: 20)))
+        for row in stride(from: 0, to: 600, by: 3) {
+            list.place(at: CGFloat(row) * 100)
+            DisplayImageLayer.discardRetiredImages()
+            // They are let go of on another thread, which can be late on a busy machine.
+            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+                list.mounter.imageHost.liveImages.values.count { $0.image != nil } < 100
+            }
+        }
+        #expect(list.mounter.imageHost.liveImages.count < 300)
+    }
+
     /// An image that failed out of view is tried again in view, and one in view when the app asks.
     @Test func failedImagesAreTriedAgainInViewAndWhenAsked() async throws {
         let provider = HeldProvider()

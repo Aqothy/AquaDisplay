@@ -66,7 +66,8 @@
                 controller.setSelection(nil)
                 return
             }
-            let granularity: Granularity =
+            let extends = event.modifierFlags.contains(.shift)
+            var granularity: Granularity =
                 switch event.clickCount {
                 case 2: .word
                 case 3...: .paragraph
@@ -77,17 +78,31 @@
                 anchor = word
             }
             if granularity == .paragraph,
-                let paragraph = controller.paragraphRange(around: position)
+                let paragraph = controller.paragraphRange(around: position, includingBreak: true)
             {
                 anchor = paragraph
             }
-            if event.modifierFlags.contains(.shift), let current = controller.selection {
-                anchor = DisplaySelection(caret: current.anchor)
+            if extends, let ends = selectionToExtend() {
+                // Clicking on by whole words or paragraphs, if that is how the selection was made.
+                if event.clickCount == 1, controller.selection == lastClick?.selection { granularity = lastClick?.granularity ?? .character }
+                let clicked = granularity == .character ? position : characterPosition(at: point) ?? position
+                anchor = DisplaySelection(caret: isNearerStart(clicked, of: ends) ? ends.end : ends.start)
                 extend(anchor, granularity: granularity, to: point)
             } else if granularity != .character {
                 controller.setSelection(anchor)
             }
             trackMouse(from: event, anchor: anchor, granularity: granularity)
+            lastClick = (position, controller.selection, granularity)
+        }
+
+        /// The ends of the selection, or where the last click was if it left none.
+        private func selectionToExtend() -> (start: TextPosition, end: TextPosition)? {
+            controller.orderedSelectionEnds ?? lastClick.map { ($0.position, $0.position) }
+        }
+
+        /// Whether `position` moves the start of a selection, and not its end.
+        private func isNearerStart(_ position: TextPosition, of ends: (start: TextPosition, end: TextPosition)) -> Bool {
+            controller.offset(from: ends.start, to: position) <= controller.offset(from: position, to: ends.end)
         }
 
         private func trackMouse(
@@ -152,7 +167,7 @@
         }
 
         private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint) {
-            guard let position = granularity == .word ? characterPosition(at: point) : textPosition(at: point)
+            guard let position = granularity == .character ? textPosition(at: point) : characterPosition(at: point)
             else { return }
             var focus = position
             var fixed = anchor.anchor
@@ -160,7 +175,7 @@
                 switch granularity {
                 case .character: nil
                 case .word: controller.wordRange(around: position)
-                case .paragraph: controller.paragraphRange(around: position)
+                case .paragraph: controller.paragraphRange(around: position, includingBreak: true)
                 }
             let anchorStart =
                 controller.isBefore(anchor.anchor, anchor.focus) == false
@@ -350,7 +365,20 @@
             updateCursor(at: convert(event.locationInWindow, from: nil))
         }
 
+        /// As a click there would: the app may take it.
+        func openLink(_ url: URL, at point: CGPoint?) {
+            if let point, let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
+            NSWorkspace.shared.open(url)
+        }
+
         private func updateCursor(at point: CGPoint) {
+            // The address of a link, as a text view shows it. AppKit asks for a new tool tip only once the last was removed. One the app has set stays.
+            let address = controller.link(atDocumentPoint: point, scrollX: regionScrollX)?.absoluteString
+            if toolTip == nil || toolTip == linkToolTip, toolTip != address {
+                linkToolTip = toolTip == nil ? address : nil
+                toolTip = linkToolTip
+            }
+
             guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
                 let entry = controller.preparedEntry(forItemAt: index),
                 let selectable = entry.content as? any SelectablePreparedItem,
@@ -409,7 +437,7 @@
 
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
-        private func regionScrollX(_ itemID: String) -> CGFloat {
+        func regionScrollX(_ itemID: String) -> CGFloat {
             scrollableRegions[itemID]?.scrollX ?? 0
         }
 

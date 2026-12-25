@@ -88,10 +88,11 @@ final class DisplayOverlayHost {
         configure(next, ofItem: itemID)
     }
 
-    func move(itemID: String, origin: CGPoint) {
+    func move(itemID: String, origin: CGPoint, bottom: CGFloat) {
         guard let entries = mounted[itemID] else { return }
         for entry in entries {
-            let frame = entry.slot.frame.offsetBy(dx: origin.x, dy: origin.y)
+            var frame = entry.slot.frame.offsetBy(dx: origin.x, dy: origin.y)
+            frame.origin.y = min(frame.minY, max(origin.y, bottom - frame.height))
             if entry.view.frame != frame { entry.view.frame = frame }
         }
     }

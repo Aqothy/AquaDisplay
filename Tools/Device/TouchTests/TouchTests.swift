@@ -66,13 +66,40 @@ import XCTest
         show("plain")
         let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row '"))
         XCTAssertGreaterThan(rows.count, 5)
-        point(0.3, 0.3).press(forDuration: 1)
+        // On its first line. Between rows, the last word and the space after it are selected, as in Apple's text view.
+        rows.element(boundBy: 3).coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 80, dy: 16)).press(forDuration: 1)
         let selects = waits(5) { $0.range(of: "selected=(lorem|ipsum|Row|\\d+);", options: .regularExpression) != nil }
         XCTAssert(selects, state("selected"))
         let copy = app.menuItems["Copy"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        // The system's own actions are there too, as in Apple's text view.
+        XCTAssert(app.menuItems["Look Up"].firstMatch.exists)
         copy.tap()
         XCTAssertFalse(state("selected").isEmpty)
+    }
+
+    /// As in Apple's text view: held at the bottom or top, a handle selects on past the screen, from the other handle.
+    func testHandleAtTheEdgeScrolls() {
+        for goesDown in [true, false] {
+            show("plain")
+            app.swipeUp(velocity: .fast)
+            wait(for: "moving=false")
+            point(0.5, 0.5).press(forDuration: 1)
+            XCTAssert(waits(5) { !$0.contains("handles=;") })
+            let handles = state("handles").split(separator: ",").compactMap { Double($0) }
+            XCTAssertEqual(handles.count, 4)
+            let word = state("selected")
+            let (x, y) = goesDown ? (handles[2], handles[3] + 12) : (handles[0], handles[1] - 12)
+            let height = app.windows.firstMatch.frame.height
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).press(
+                forDuration: 0.1, thenDragTo: point(0.4, (goesDown ? height - 12 : 12) / height), withVelocity: .slow,
+                thenHoldForDuration: 1.5)
+            // The rest of a screen from its middle has about 600 characters.
+            XCTAssert(waits(5) { _ in state("selected").count > 1_200 }, state("selected"))
+            let selected = state("selected")
+            XCTAssert(goesDown ? selected.hasPrefix(word) : selected.hasSuffix(word))
+            XCTAssert(app.menuItems["Copy"].firstMatch.waitForExistence(timeout: 5))
+        }
     }
 
     func testFlingsDropNoFrames() {
@@ -124,9 +151,34 @@ import XCTest
     /// VoiceOver must read the rows and their buttons in order, also those below the screen. Siri turns it on, unless
     /// `run.sh` already has, on a simulator.
     func testVoiceOverReadsRowsInOrder() {
-        app.launchArguments = ["-mode", "voiceover"]
+        startVoiceOver(in: "voiceover")
+        // Until the buttons of the first rows are used again for later ones.
+        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
+        let read = state("focused").split(separator: ",").map(String.init)
+        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
+        let first = read.first.flatMap(all.firstIndex) ?? 0
+        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
+    }
+
+    /// Two fingers turn to what VoiceOver's swipes down go to next. As in Apple's text views, links must be there.
+    func testVoiceOverGoesToLinks() {
+        startVoiceOver(in: "links")
+        for _ in 0..<12 where !state("focused").contains("Link") {
+            app.rotate(.pi / 4, withVelocity: 2)
+            app.swipeDown(velocity: .fast)
+        }
+        for _ in 0..<2 { app.swipeDown(velocity: .fast) }
+        let read = state("focused").split(separator: ",").map(String.init)
+        print("links read: \(read)")
+        // VoiceOver starts on a row that depends on the screen. Every odd one has a link.
+        let first = read.first?.split(separator: " ").last.flatMap { Int($0) } ?? 0
+        XCTAssertEqual(read.filter { $0.hasPrefix("Link") }, (0..<3).map { "Link \((first | 1) + 2 * $0)" })
+    }
+
+    private func startVoiceOver(in mode: String) {
+        app.launchArguments = ["-mode", mode]
         app.launch()
-        wait(for: "ready=voiceover")
+        wait(for: "ready=\(mode)")
         if state("voiceover") == "false" {
             let siri = XCUIDevice.shared.siriService
             siri.activate(voiceRecognitionText: "Turn on VoiceOver")
@@ -140,11 +192,5 @@ import XCTest
         // Shown the first time.
         let welcome = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts["VoiceOver Gestures"]
         if welcome.waitForExistence(timeout: 2) { welcome.buttons.firstMatch.doubleTap() }
-        // Until the buttons of the first rows are used again for later ones.
-        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
-        let read = state("focused").split(separator: ",").map(String.init)
-        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
-        let first = read.first.flatMap(all.firstIndex) ?? 0
-        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
     }
 }

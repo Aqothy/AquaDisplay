@@ -6,7 +6,7 @@ import UIKit
 /// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
 /// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "photos", "storm"]
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm"]
     private let mode: String
     private lazy var controller = DisplayController(
         configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
@@ -52,6 +52,8 @@ final class ListController: UIViewController {
                     [photo, Storm.row(index)]
                 })
             storm = Storm(scrollView, controller)
+        } else if mode == "links" {
+            controller.setItems((0..<8).map(Self.rowWithLink))
         } else {
             let rows = (0..<(mode == "scroll" ? 2_000 : 80)).map {
                 Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
@@ -67,7 +69,7 @@ final class ListController: UIViewController {
         for (index, name) in Self.modes.enumerated() {
             let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))
             button.accessibilityIdentifier = name
-            button.isAccessibilityElement = mode != "voiceover"
+            button.isAccessibilityElement = !["voiceover", "links"].contains(mode)
             button.addAction(
                 UIAction { [weak self] _ in
                     self?.link?.invalidate()
@@ -107,6 +109,16 @@ final class ListController: UIViewController {
         }
     }
 
+    /// Every other row has a link.
+    private static func rowWithLink(_ index: Int) -> TextItem {
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let text = NSMutableAttributedString(string: "Row \(index) is about ", attributes: [.font: font])
+        let url = "https://example.com/\(index)"
+        text.append(NSAttributedString(string: "Link \(index)", attributes: index % 2 == 1 ? [.font: font, .link: url] : [.font: font]))
+        let styled = StyledText(attributedString: text, defaultFont: .system(size: font.pointSize))
+        return TextItem(id: "r\(index)", styledText: styled, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
+    }
+
     static func row(_ index: Int, _ text: String) -> TextItem {
         TextItem(id: "r\(index)", text: "Row \(index) \(text)", insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
@@ -115,6 +127,13 @@ final class ListController: UIViewController {
         let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject
         guard let label = element?.accessibilityLabel else { return }  // Focus leaves an element first.
         focused.append(label.split(separator: " ").prefix(2).joined(separator: " "))
+    }
+
+    /// Where on the screen the ends of the selection are.
+    private func handles() -> String {
+        guard let selection = controller.selection else { return "" }
+        return [selection.anchor, selection.focus].compactMap { controller.caretRect(for: $0) }
+            .map { "\(Int($0.midX)),\(Int($0.midY - scrollView.contentOffset.y))" }.joined(separator: ",")
     }
 
     @objc private func frame(_ link: CADisplayLink) {
@@ -147,7 +166,7 @@ final class ListController: UIViewController {
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
-            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())",
+            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "handles=\(handles())",
             "focused=\(focused.joined(separator: ","))",
         ].joined(separator: ";")
         // Setting it during a scroll would itself cost frames.

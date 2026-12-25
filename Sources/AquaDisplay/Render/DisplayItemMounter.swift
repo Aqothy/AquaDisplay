@@ -9,7 +9,8 @@ protocol DisplayItemMounterDelegate: AnyObject {
     func removeScrollableRegion(itemID: String)
     func showScrollableRegionSelection(itemID: String, range: Range<Int>?, color: CGColor)
     func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint)
-    func moveOverlays(itemID: String, origin: CGPoint)
+    /// Those that would reach below `bottom` end there.
+    func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat)
     func removeOverlays(itemID: String)
 }
 
@@ -26,6 +27,7 @@ final class DisplayItemMounter {
     private static let preparedDrawScreens: CGFloat = 3
     private static let preparedPlacementScreens: CGFloat = 2
     private static let keptScreensBeyondDrawn: CGFloat = 1
+    private static let keptForVoiceOver = 256
     private static let placementStepScreens: CGFloat = 1.0 / 8
     private static let maxPooledLayers = 48
 
@@ -46,6 +48,10 @@ final class DisplayItemMounter {
     private var placedOnlyVisible = false
     var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
     var drawsSelection = true
+    /// Whether VoiceOver may rest on an item that scrolled away. It keeps its place there only while the item's views
+    /// exist, so the last items that were near the view stay mounted, without their drawings.
+    var keepsPlaceForVoiceOver = false
+    var mountedIDs: some Collection<String> { mounted.keys }
     var tracksPlacementMetrics = false
     private(set) var placementMetrics = DisplayPlacementMetrics()
     // Shared parallel visible-band draw batch active during `place(...)` so scrollable regions
@@ -87,7 +93,7 @@ final class DisplayItemMounter {
     func releaseOffscreen(keeping visible: CGRect) {
         for (id, layer) in mounted {
             if !layer.mounted.placedFrame.intersects(visible) {
-                unmount(id, layer)
+                if keepsPlaceForVoiceOver, !visible.isNull { releaseDrawings(id, layer) } else { unmount(id, layer) }
             } else {
                 let local = visible.offsetBy(
                     dx: -layer.mounted.placedFrame.minX, dy: -layer.mounted.placedFrame.minY)
@@ -220,40 +226,55 @@ final class DisplayItemMounter {
         }
         if !missingLayouts.isEmpty { controller.prefetch(missingLayouts) }
 
+        var oldestKept = Int.max
+        if keepsPlaceForVoiceOver {
+            let stamps = mounted.values.map(\.placementStamp).sorted(by: >)
+            oldestKept = stamps.count > Self.keptForVoiceOver ? stamps[Self.keptForVoiceOver] + 1 : 0
+        }
         for (id, layer) in mounted where layer.placementStamp != stamp {
-            if let index = controller.itemIndex.index(for: id) {
-                let frame = geometry.frame(forItemAt: index)
-                // Moving keeps the size the layer was drawn at. An item whose size changed
-                // outside the drawn rect (re-prepared after a width change) would cover or
-                // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
-                if frame.intersects(kept), layer.mounted.placedFrame.size == frame.size {
-                    for image in layer.imageLayers { image.distance = .infinity }
-                    if layer.mounted.placedFrame.origin != frame.origin {
-                        layer.mounted.placedFrame.origin = frame.origin
-                        layer.frame = layer.mounted.placedFrame
-                        let origin = layer.mounted.placedFrame.origin
-                        if layer.mounted.hasOverlays {
-                            layer.mounted.overlaysOrigin = origin
-                            delegate?.moveOverlays(itemID: id, origin: origin)
-                        }
-                        if layer.mounted.hasScrollableRegion,
-                            let entry = controller.preparedEntry(forItemID: id),
-                            let region = (entry.content as? any ScrollableRegionPreparedItem)?
-                                .scrollableRegion
-                        {
-                            delegate?.showScrollableRegion(
-                                itemID: id, region: region, key: entry.key, origin: origin,
-                                drawn: drawn,
-                                visible: visible)
-                        }
-                    }
-                    continue
+            guard let index = controller.itemIndex.index(for: id) else {
+                unmount(id, layer)
+                continue
+            }
+            let frame = geometry.frame(forItemAt: index)
+            // Moving keeps the size the layer was drawn at. An item whose size changed
+            // outside the drawn rect (re-prepared after a width change) would cover or
+            // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
+            if frame.intersects(kept), layer.mounted.placedFrame.size == frame.size {
+                for image in layer.imageLayers { image.distance = .infinity }
+            } else if layer.placementStamp >= oldestKept,
+                layer.mounted.overlaysKey?.contentVersion == controller.currentKey(forItemAt: index).contentVersion
+            {
+                releaseDrawings(id, layer)
+            } else {
+                unmount(id, layer)
+                continue
+            }
+            // Only one kept for VoiceOver can be. Its overlays get their new places when it is drawn again, and until
+            // then none may be among the next items.
+            let isResized = layer.mounted.placedFrame.size != frame.size
+            if isResized || layer.mounted.placedFrame.origin != frame.origin {
+                layer.mounted.placedFrame.origin = frame.origin
+                layer.frame = layer.mounted.placedFrame
+                let origin = layer.mounted.placedFrame.origin
+                if layer.mounted.hasOverlays {
+                    layer.mounted.overlaysOrigin = isResized ? nil : origin
+                    delegate?.moveOverlays(itemID: id, origin: origin, bottom: isResized ? frame.maxY : .infinity)
+                }
+                if layer.mounted.hasScrollableRegion,
+                    let entry = controller.preparedEntry(forItemID: id),
+                    let region = (entry.content as? any ScrollableRegionPreparedItem)?
+                        .scrollableRegion
+                {
+                    delegate?.showScrollableRegion(
+                        itemID: id, region: region, key: entry.key, origin: origin,
+                        drawn: drawn,
+                        visible: visible)
                 }
             }
-            unmount(id, layer)
         }
 
-        if !controller.isResizing, imageHost.provider != nil {
+        if !controller.drawsOnlyVisible, imageHost.provider != nil {
             let preload = CGRect(
                 x: 0,
                 y: visible.minY
@@ -318,6 +339,7 @@ final class DisplayItemMounter {
             mounted[item.id] = layer
         }
         layer.placementStamp = stamp
+        layer.isHidden = false
         let target = CGRect(
             x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
         if layer.mounted.placedFrame != target {
@@ -365,7 +387,7 @@ final class DisplayItemMounter {
         } else if layer.mounted.overlaysOrigin != origin {
             layer.mounted.overlaysOrigin = origin
             if layer.mounted.hasOverlays {
-                delegate?.moveOverlays(itemID: item.id, origin: origin)
+                delegate?.moveOverlays(itemID: item.id, origin: origin, bottom: .infinity)
             }
         }
         if let region {
@@ -383,6 +405,14 @@ final class DisplayItemMounter {
             layer.mounted.hasScrollableRegion = false
             delegate?.removeScrollableRegion(itemID: item.id)
         }
+    }
+
+    private func releaseDrawings(_ id: String, _ layer: DisplayItemLayer) {
+        layer.isHidden = true
+        layer.releaseBands(outside: .null)
+        layer.syncImageLayers(for: [])
+        if layer.mounted.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
+        layer.mounted.hasScrollableRegion = false
     }
 
     private func unmount(_ id: String, _ layer: DisplayItemLayer) {

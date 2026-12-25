@@ -8,13 +8,20 @@ final class SharedCGImage: @unchecked Sendable {
     private static let sufficientSize: CGFloat = 0.85
 
     let cgImage: CGImage
-    private let request: DisplayImageRequest?
+    /// What it was decoded for, as its source may have had fewer pixels to give than were asked for.
+    private let requests: [DisplayImageRequest]
     private let isFullResolution: Bool
 
-    init(_ cgImage: CGImage, for request: DisplayImageRequest? = nil, isFullResolution: Bool = false) {
+    convenience init(_ cgImage: CGImage, for request: DisplayImageRequest? = nil, isFullResolution: Bool = false) {
+        self.init(
+            cgImage, for: request.map { [$0] } ?? [],
+            isFullResolution: isFullResolution || request?.contentMode == .center)
+    }
+
+    private init(_ cgImage: CGImage, for requests: [DisplayImageRequest], isFullResolution: Bool) {
         self.cgImage = cgImage
-        self.request = request
-        self.isFullResolution = isFullResolution || request?.contentMode == .center
+        self.requests = requests
+        self.isFullResolution = isFullResolution
     }
 
     /// Whether decoding the same source for `other` wouldn't look better.
@@ -22,10 +29,9 @@ final class SharedCGImage: @unchecked Sendable {
         let width = other.targetPixelSize.width * Self.sufficientSize
         let height = other.targetPixelSize.height * Self.sufficientSize
         if isFullResolution { return true }
-        // The source may have had fewer pixels to give than were asked for.
-        if let request, request.contentMode == other.contentMode, request.targetPixelSize.width >= width,
-            request.targetPixelSize.height >= height
-        {
+        if requests.contains(where: {
+            $0.contentMode == other.contentMode && $0.targetPixelSize.width >= width && $0.targetPixelSize.height >= height
+        }) {
             return true
         }
         let (isWide, isTall) = (CGFloat(cgImage.width) >= width, CGFloat(cgImage.height) >= height)
@@ -39,8 +45,10 @@ final class SharedCGImage: @unchecked Sendable {
     /// Of two images decoded from one source the one with more pixels, which is good for what either was decoded for.
     func merged(with newer: SharedCGImage) -> SharedCGImage {
         let hasMorePixels = cgImage.width * cgImage.height > newer.cgImage.width * newer.cgImage.height
-        guard !newer.isFullResolution, isFullResolution || hasMorePixels else { return newer }
-        return SharedCGImage(cgImage, for: newer.request ?? request, isFullResolution: isFullResolution)
+        let (best, other) = !newer.isFullResolution && (isFullResolution || hasMorePixels) ? (self, newer) : (newer, self)
+        return SharedCGImage(
+            best.cgImage, for: best.requests + other.requests.filter { !best.covers($0) },
+            isFullResolution: best.isFullResolution)
     }
 }
 
