@@ -6,7 +6,7 @@ SWIFT_FAST := -j $(JOBS) --disable-index-store -debug-info-format none
 help: ## Show these targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
-verify: ## Every check that needs only this Mac
+verify: ## Every check that needs only this Mac (skips unchanged checks; FORCE=1 reruns all)
 	@nice ./scripts/verify.sh
 
 hooks: ## Run `make verify` before every git push

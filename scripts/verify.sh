@@ -4,15 +4,18 @@ set -euo pipefail
 # Every check, or only those named, which are the functions below:
 #   scripts/verify.sh
 #   scripts/verify.sh lint tsan
+#   FORCE=1 scripts/verify.sh        # bypass cached check stamps (fresh random seeds)
 #
 # Few run at once, bounded by JOBS (default: half the cores) and at low priority, so the machine
-# stays usable alongside other work.
+# stays usable alongside other work. Passing steps are stamped in .build/checked/ until a file
+# they read changes.
 
 cd "${0:A:h:h}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 unset AQUADISPLAY_FUZZ_SEED  # replays only the seeds it lists
 JOBS=${JOBS:-$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))}
+CHECKED=".build/checked"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -89,6 +92,32 @@ bench_build() {
     -Xswiftc -enable-testing -Xswiftc -Onone
 }
 
+# Content hash of the exact files a check depends on. Platform/macOS/* and Platform/iOS/* are
+# unconditionally #if-guarded, so edits to one platform's host don't invalidate the other.
+step_hash() {
+  local files=()
+  case "$1" in
+    lint)
+      files=(.swiftlint.yml Sources Tests)
+      find "${files[@]}" -type f ! -name '.DS_Store' -print0
+      ;;
+    mac_tests|tsan)
+      find Package.swift scripts/verify.sh Sources Tests \
+        -type f ! -path 'Sources/AquaDisplay/Platform/iOS/*' ! -name '.DS_Store' -print0
+      ;;
+    ios_tests)
+      find Package.swift scripts/verify.sh Sources Tests Tools/Device \
+        -type f ! -path 'Sources/AquaDisplay/Platform/macOS/*' ! -path 'Tests/AquaDisplayTests/MacDocumentHostTests.swift' \
+        ! -path '*/xcuserdata/*' ! -name '.DS_Store' -print0
+      ;;
+    bench_build)
+      find Package.swift scripts/verify.sh Sources Tools/Bench \
+        -type f ! -path 'Sources/AquaDisplay/Platform/iOS/*' ! -path 'Tools/Bench/.build/*' ! -name '.DS_Store' -print0
+      ;;
+    *) return 1 ;;
+  esac | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
+}
+
 # Runs each argument's checks one after another, beside those of the other arguments.
 run() {
   local checks job jobs=() failed=0
@@ -101,9 +130,19 @@ run() {
 }
 
 report() {
-  local start=$SECONDS out="$WORK/$1.out"
+  local start=$SECONDS out="$WORK/$1.out" hash="" stamp="$CHECKED/$1.sha"
+  if [[ -z ${SCALE:-} ]] && hash=$(step_hash "$1" 2>/dev/null); then
+    if [[ -z ${FORCE:-} && -f "$stamp" && "$(cat "$stamp")" == "$hash" ]]; then
+      echo "  OK    ${(r:12:)1} 0s  (cached)"
+      return 0
+    fi
+  fi
   $1 > "$out" 2>&1 &
   if wait $!; then
+    if [[ -n "$hash" ]]; then
+      mkdir -p "$CHECKED"
+      print -r -- "$hash" > "$stamp"
+    fi
     echo "  OK    ${(r:12:)1} $((SECONDS - start))s  $(grep -hoE '[0-9]+ tests? in [0-9]+ suites? passed' "$out" | sort -u | paste -sd+ - || true)"
   else
     failed=1
