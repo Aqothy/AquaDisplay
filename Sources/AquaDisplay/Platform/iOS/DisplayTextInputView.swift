@@ -270,7 +270,8 @@
             switch action {
             case #selector(copy(_:)): controller?.hasNonEmptySelection == true
             case #selector(selectAll(_:)): hasText
-            default: false
+            // Look Up, Translate, and Share, which UIKit does itself.
+            default: super.canPerformAction(action, withSender: sender)
             }
         }
 

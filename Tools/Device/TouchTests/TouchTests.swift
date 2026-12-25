@@ -72,6 +72,8 @@ import XCTest
         XCTAssert(selects, state("selected"))
         let copy = app.menuItems["Copy"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        // The system's own actions are there too, as in Apple's text view.
+        XCTAssert(app.menuItems["Look Up"].firstMatch.exists)
         copy.tap()
         XCTAssertFalse(state("selected").isEmpty)
     }
