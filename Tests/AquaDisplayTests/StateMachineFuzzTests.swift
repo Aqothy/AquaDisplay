@@ -248,7 +248,7 @@ struct StateMachineFuzzTests {
         case clearSelection
         case scroll(frac: Int)
         case jumpToEnd(animated: Bool)
-        case scrollToItem(frac: Int, animated: Bool)
+        case scrollToItem(frac: Int)
         case resizeWidth(CGFloat)
         case liveResizeToggle
         case liveScrollToggle
@@ -281,7 +281,7 @@ struct StateMachineFuzzTests {
                 case 43..<47: .clearSelection
                 case 47..<54: .scroll(frac: rng.int(in: 0..<101))
                 case 54..<57: .jumpToEnd(animated: rng.chance(50))
-                case 57..<60: .scrollToItem(frac: rng.int(in: 0..<100), animated: rng.chance(70))
+                case 57..<60: .scrollToItem(frac: rng.int(in: 0..<100))
                 case 60..<68:
                     // Explicitly includes narrow widths <= 2 * horizontalPadding (itemWidth == 0).
                     .resizeWidth(rng.pick([20, 36, 260, 380, 520, 720]))
@@ -447,9 +447,9 @@ struct StateMachineFuzzTests {
                     return "step \(step) (\(action)): non-animated jumpToEnd skipped requestPlacement"
                 }
 
-            case .scrollToItem(let frac, let animated):
+            case .scrollToItem(let frac):
                 guard !controller.items.isEmpty else { break }
-                controller.scrollToItem(controller.items[controller.items.count * frac / 100].id, animated: animated)
+                controller.scrollToItem(controller.items[controller.items.count * frac / 100].id)
 
             case .resizeWidth(let newWidth):
                 savedViewport.size.width = newWidth

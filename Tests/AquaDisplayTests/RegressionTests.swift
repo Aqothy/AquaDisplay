@@ -595,39 +595,34 @@ final class RegressionTests {
         #expect(host.viewportTop == 1_340)
     }
 
-    /// It goes one way, and arrives. A reader's scroll ends it, and so does
-    /// its item going.
-    @Test func anAnimatedJumpGoesToItsItem() async {
+    /// It goes one way, and arrives, unless the reader scrolls. A fold or leaving the window doesn't stop it halfway.
+    @Test func anAnimatedJumpArrives() async {
         let controller = makeController()
         host.animatesJumps = true
         controller.setItems((0..<400).map { GatedItem(id: "\($0)", height: 60) })
         await settle(controller)
-        func jump(to id: String) -> [CGFloat] {
-            var tops = [host.viewportTop]
-            controller.scrollToItem(id, animated: true)
-            #expect(controller.jump != nil && host.viewportTop == tops[0])
-            // Without letting other tests in between, which could take all of its time.
-            while controller.jump != nil, tops.count < 10_000 {
-                usleep(1_000)
-                controller.frameDidTick()
-                tops.append(host.viewportTop)
-            }
-            return tops
+        func start() {
+            host.simulateReaderScroll(to: 1_000, controller: controller)
+            controller.jumpToEnd(animated: true)
+            #expect(controller.jump != nil && host.viewportTop == 1_000)
         }
-        let down = jump(to: "300")
-        #expect(down.count > 3 && down == down.sorted())
-        #expect(host.viewportTop == controller.layout.frame(forItemAt: 300).minY)
-        let up = jump(to: "20")
-        #expect(up.count > 3 && up == up.sorted(by: >))
-        #expect(host.viewportTop == controller.layout.frame(forItemAt: 20).minY)
+        start()
+        var tops = [host.viewportTop]
+        // Without letting other tests in between, which could take all of its time.
+        while controller.jump != nil, tops.count < 10_000 {
+            usleep(1_000)
+            controller.frameDidTick()
+            tops.append(host.viewportTop)
+        }
+        let end = controller.layout.totalHeight - 300
+        #expect(tops.count > 3 && tops == tops.sorted() && tops.last == end)
 
-        controller.scrollToItem("200", animated: true)
-        host.simulateReaderScroll(to: 1_000, controller: controller)
+        start()
+        host.simulateReaderScroll(to: 2_000, controller: controller)
         controller.frameDidTick()
-        #expect(controller.jump == nil && host.viewportTop == 1_000)
+        #expect(controller.jump == nil && host.viewportTop == 2_000)
 
-        // A fold on the way doesn't stop it halfway.
-        controller.scrollToItem("200", animated: true)
+        start()
         controller.frameDidTick()
         let viewport = host.viewport
         host.viewport = nil
@@ -635,21 +630,39 @@ final class RegressionTests {
         #expect(controller.jump == nil)
         host.viewport = viewport
         controller.viewportDidChange()
-        #expect(host.viewportTop == controller.layout.frame(forItemAt: 200).minY)
+        #expect(host.viewportTop == end)
 
-        // Nor does leaving the window.
-        controller.scrollToItem("100", animated: true)
+        start()
         controller.frameDidTick()
         controller.detach(host)
-        #expect(controller.savedPlace()?.anchorID == "100")
+        #expect(controller.savedPlace().flatMap(controller.offset(for:)) == end)
         controller.attach(host)
-        #expect(host.viewportTop == controller.layout.frame(forItemAt: 100).minY)
+        #expect(host.viewportTop == end)
+    }
 
-        controller.scrollToItem("399", animated: true)
-        controller.replaceItems(390..<400, with: [])
-        let top = host.viewportTop
-        controller.frameDidTick()
-        #expect(controller.jump == nil && host.viewportTop == top)
+    /// It arrives at a row that isn't expanded yet too, also when the view is folded meanwhile.
+    @Test(arguments: [false, true], [100, 300])
+    func aJumpArrivesAtAnUnexpandedRow(isFolded: Bool, index: Int) async {
+        let controller = makeController()
+        controller.setItems(
+            (0..<400).map { i -> any DisplayItem in
+                i == index
+                    ? LazyPlaceholderItem(id: "p", groupID: "g", sourceText: "a b", expandedParts: ["a", "b"], estimated: 60)
+                    : GatedItem(id: "\(i)", height: 60)
+            })
+        await settle(controller)
+        host.simulateReaderScroll(to: 12_000, controller: controller)
+        let viewport = host.viewport
+        if isFolded {
+            host.viewport = nil
+            controller.viewportDidChange()
+        }
+        controller.scrollToItem("p")
+        host.viewport = viewport
+        controller.viewportDidChange()
+        await settle(controller)
+        #expect(await eventually { controller.items.count == 401 })
+        #expect(host.viewportTop == controller.layout.frame(forItemAt: index).minY)
     }
 
     /// A jump that a fold cuts short, or that comes while the view is folded, arrives when it opens again.

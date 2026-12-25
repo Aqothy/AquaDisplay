@@ -1249,9 +1249,8 @@ struct ReaderInputTests {
         for target in [first, rng.int(in: 0..<400), nil, rng.int(in: 390..<400), 0, 399, 0, nil] {
             let folds = rng.int(in: 0..<4)
             if folds == 0 { rig.resize(to: CGSize(width: 220, height: 0)) }
-            let animated = target == 399 || rng.chance(50)
-            if let target, target != first { controller.scrollToItem("\(target)", offset: 7, animated: animated) }
-            if target == nil { controller.jumpToEnd(animated: animated) }
+            if let target, target != first { controller.scrollToItem("\(target)", offset: 7) }
+            if target == nil { controller.jumpToEnd(animated: rng.chance(50)) }
             if folds == 1 { rig.resize(to: CGSize(width: 220, height: 0)) }
             if folds < 2 { rig.resize(to: CGSize(width: 220, height: 300)) }
             #expect(await rig.settle() == nil)
