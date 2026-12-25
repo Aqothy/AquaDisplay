@@ -92,6 +92,8 @@
         let mounter: DisplayItemMounter
         var scrollableRegions: [String: DisplayScrollableRegionView] = [:]
         private var scrollableRegionPool: [DisplayScrollableRegionView] = []
+        /// The address of the link under the mouse, while that is the tool tip.
+        var linkToolTip: String?
         private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
         private var memoryPressureSource: (any DispatchSourceMemoryPressure)?
@@ -592,12 +594,15 @@
         }
 
         override func accessibilityRange(for index: Int) -> NSRange {
-            index < text.length ? text.rangeOfComposedCharacterSequence(at: index) : NSRange(location: index, length: 0)
+            (0..<text.length).contains(index)
+                ? text.rangeOfComposedCharacterSequence(at: index) : NSRange(location: index, length: 0)
         }
 
         override func accessibilityStyleRange(for index: Int) -> NSRange {
             let all = NSRange(location: 0, length: text.length)
-            guard index < all.length, let marked = accessibilityAttributedString(for: all) else { return all }
+            guard (0..<all.length).contains(index), let marked = accessibilityAttributedString(for: all) else {
+                return NSRange(location: index, length: 0)
+            }
             var range = NSRange()
             marked.attribute(.accessibilityLink, at: index, longestEffectiveRange: &range, in: all)
             return range
@@ -618,6 +623,12 @@
             guard let onPress else { return false }
             MainActor.assumeIsolated { onPress() }
             return true
+        }
+
+        /// Text offers no press, as Apple's doesn't.
+        override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+            if selector == #selector(accessibilityPerformPress) { return onPress != nil }
+            return super.isAccessibilitySelectorAllowed(selector)
         }
 
         // AppKit routes AXScrollToVisible only through these older action methods.
@@ -644,6 +655,9 @@
 
         public override func accessibilityLabel() -> String? { displayAccessibilityLabel }
 
+        /// The tool tip, by default, but a link's is not about the whole list.
+        public override func accessibilityHelp() -> String? { linkToolTip == nil ? super.accessibilityHelp() : nil }
+
         /// The items near the visible rect and their overlays in reading order, as the UIKit host lists them. VoiceOver
         /// scrolls each element into view as it reaches it, which moves this window along. VoiceOver stays on an item that
         /// scrolls away, as in a table view, and goes on from there, so for it those lately near the view are listed too.
@@ -658,31 +672,28 @@
             var ordered: [(origin: CGPoint, element: Any)] = items.map { item in
                 let element = accessibilityElementsByID[item.id] ?? DisplayAccessibilityElement()
                 element.setAccessibilityParent(self)
+                element.setAccessibilityIdentifier(item.id)
                 element.screenFrame = { [weak self, id = item.id] in self?.screenFrame(ofItem: id) }
                 element.onScrollToVisible = { [weak self, id = item.id] in
                     self?.scrollItemToVisible(id)
                 }
+                element.setAccessibilityLabel(item.label)
+                element.setAccessibilityValue(nil)
+                element.onPress = nil
                 switch item.role {
                 case .disclosure(let isExpanded):
                     element.setAccessibilityRole(.disclosureTriangle)
-                    element.setAccessibilityLabel(item.label)
                     element.setAccessibilityValue(isExpanded ? 1 : 0)
                     element.onPress = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.setAccessibilityRole(.staticText)
                     element.setAccessibilityLabel(nil)
                     element.setAccessibilityValue(item.label)
-                    element.onPress = nil
                 case .image:
                     element.setAccessibilityRole(.image)
-                    element.setAccessibilityLabel(item.label)
-                    element.setAccessibilityValue(nil)
-                    element.onPress = nil
                 case .heading(let level):
                     element.setAccessibilityRole(.init(rawValue: "AXHeading"))
-                    element.setAccessibilityLabel(item.label)
                     element.setAccessibilityValue(level)
-                    element.onPress = nil
                 }
                 describeText(of: element, item)
                 kept[item.id] = element
@@ -709,10 +720,10 @@
             let text = (item.label as NSString).range(of: controller.selectableText(ofItemAt: item.index) ?? "")
             if text.length > 0 {
                 element.frameOfRange = { [weak self, id = item.id] range in
-                    guard let self, let window else { return nil }
-                    let start = max(0, range.location - text.location)
-                    let rects = controller.textRects(start..<start + range.length, inItem: id, scrollX: regionScrollX)
-                    return rects.isEmpty ? nil : window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
+                    let shown = NSIntersectionRange(range, text)
+                    guard shown.length > 0 else { return .zero }
+                    let start = shown.location - text.location
+                    return self?.screenFrame(ofText: start..<start + shown.length, inItem: id)
                 }
                 element.linkPlaces = links.map { NSRange(location: text.location + $0.range.lowerBound, length: $0.range.count) }
             }
@@ -722,11 +733,7 @@
                 child.setAccessibilitySubrole(.init(rawValue: "AXTextLink"))
                 child.setAccessibilityLabel(link.text)
                 child.screenFrame = { [weak self, id = item.id] in
-                    guard let self, let window else { return nil }
-                    let rects = controller.textRects(link.range, inItem: id, scrollX: regionScrollX)
-                    return rects.isEmpty
-                        ? screenFrame(ofItem: id)
-                        : window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
+                    self?.screenFrame(ofText: link.range, inItem: id) ?? self?.screenFrame(ofItem: id)
                 }
                 child.onScrollToVisible = element.onScrollToVisible
                 child.onPress = { [weak self, id = item.id] in
@@ -735,6 +742,12 @@
                     openLink(link.url, at: rects.first.map { CGPoint(x: $0.midX, y: $0.midY) })
                 }
             }
+        }
+
+        private func screenFrame(ofText range: Range<Int>, inItem id: String) -> NSRect? {
+            let rects = controller.textRects(range, inItem: id, scrollX: regionScrollX)
+            guard let window, !rects.isEmpty else { return nil }
+            return window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
         }
 
         private func screenFrame(ofItem id: String) -> NSRect? {

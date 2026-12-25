@@ -626,20 +626,56 @@ struct ReaderInputTests {
                 TextItem(id: "0", styledText: StyledText(attributedString: text, defaultFont: .system(size: 10)))
             ])
             defer { rig.detach() }
+            func move(to point: CGPoint) throws {
+                let event = try #require(
+                    NSEvent.mouseEvent(
+                        with: .mouseMoved, location: rig.view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                        windowNumber: rig.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                rig.view.mouseMoved(with: event)
+            }
             var seen: Set<String> = []
             for x in 1..<210 {
                 let point = CGPoint(x: CGFloat(x), y: 6)
-                for _ in 0..<2 {
-                    let event = try #require(
-                        NSEvent.mouseEvent(
-                            with: .mouseMoved, location: rig.view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-                            windowNumber: rig.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
-                    rig.view.mouseMoved(with: event)
-                }
+                for _ in 0..<2 { try move(to: point) }
                 #expect(rig.view.toolTip == rig.controller.link(atDocumentPoint: point)?.absoluteString)
-                if let shown = rig.view.toolTip { seen.insert(shown) }
+                if let shown = rig.view.toolTip {
+                    seen.insert(shown)
+                    #expect(rig.view.accessibilityHelp() == nil)
+                }
             }
             #expect(seen == ["https://a.b/docs", "https://a.b/guide"])
+            // An app's own stays.
+            rig.view.toolTip = "Help"
+            for x in 1..<210 { try move(to: CGPoint(x: CGFloat(x), y: 6)) }
+            #expect(rig.view.toolTip == "Help" && rig.view.accessibilityHelp() == "Help")
+        }
+
+        /// An app's label can say more than the text, and a client can ask for any range: only what is shown has a frame of its own.
+        @Test func onlyShownCharactersHaveAFrame() async throws {
+            let rig = await Self.makeRig([
+                TextItem(id: "0", text: "hello world"),
+                TextItem(id: "1", text: "hello world", accessibilityLabel: "Assistant: hello world"),
+            ])
+            defer { rig.detach() }
+            let rows = Self.elements(rig)
+            let (plain, labeled) = (try #require(rows.first), try #require(rows.last))
+            let prefix = 11
+            for location in 0..<30 {
+                for length in 0..<30 {
+                    let frame = labeled.accessibilityFrame(for: NSRange(location: location, length: length))
+                    let shown = NSIntersectionRange(
+                        NSRange(location: location, length: length), NSRange(location: prefix, length: 11))
+                    let expected =
+                        shown.length == 0
+                        ? .zero : plain.accessibilityFrame(for: NSRange(location: shown.location - prefix, length: shown.length))
+                    #expect(frame.width == expected.width && frame.minX == expected.minX, "\(location), \(length)")
+                }
+            }
+            for index in [-1, 22, .max] {
+                #expect(labeled.accessibilityRange(for: index).length == 0)
+                #expect(labeled.accessibilityStyleRange(for: index).length == 0)
+            }
+            #expect(labeled.accessibilityFrame(for: NSRange(location: .max, length: 1)) == .zero)
         }
 
         private static func elements(_ rig: HostRig) -> [DisplayAccessibilityElement] {
@@ -1177,6 +1213,9 @@ struct ReaderInputTests {
         #if os(macOS)
             for (row, text) in zip(Self.elements(rig), texts) {
                 #expect(Self.marks(row) == Self.marks(Self.textView(text)))
+                let press = #selector((any NSAccessibilityProtocol).accessibilityPerformPress)
+                #expect(!row.isAccessibilitySelectorAllowed(press))
+                #expect(row.links.allSatisfy { $0.isAccessibilitySelectorAllowed(press) })
                 // What else VoiceOver asks a text, which the row must answer to have its links pressed.
                 #expect(row.accessibilityNumberOfCharacters() == text.length)
                 for (link, place) in zip(row.links, row.linkPlaces) {
@@ -1236,6 +1275,18 @@ struct ReaderInputTests {
                 for (link, address) in old { #expect(Self.address(ofLink: link) == address) }
             }
         }
+    }
+
+    /// By its ID, a program that drives the app, such as a UI test, finds a row.
+    @Test func aRowIsFoundByItsID() async {
+        let rig = await Self.makeRig([TextItem(id: "a", text: "first"), TextItem(id: "b", text: "second")])
+        defer { rig.detach() }
+        #if os(macOS)
+            let ids = Self.elementsForVoiceOver(rig).map { ($0 as? any NSAccessibilityProtocol)?.accessibilityIdentifier() }
+        #else
+            let ids = Self.elementsForVoiceOver(rig).map { ($0 as? any UIAccessibilityIdentification)?.accessibilityIdentifier }
+        #endif
+        #expect(ids == ["a", "b"])
     }
 
     private static func elementsForVoiceOver(_ rig: HostRig) -> [NSObject] {

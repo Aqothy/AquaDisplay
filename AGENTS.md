@@ -5,13 +5,13 @@
 - Test new behavior with random input against Apple's result or a simple slow version. If a function breaks twice, redesign it.
 - `make bench` before removing or rewriting a fast path.
 
-Accessibility must be what Apple's own views give, on both platforms:
+Accessibility must be what Apple's own views give, on both platforms. UI tests and agents drive apps through it too.
 
 - `make mac` and `make voiceover` use the real VoiceOver. Run them after a change to rows, overlays, scrolling, or what they tell it.
 - What a row shows, it must also tell VoiceOver, as `NSTextField` or `UILabel` would: text, links, headings, images. Compare with those in a test.
 - Controls are real views in overlays. Never draw one.
 - VoiceOver keeps its place by the element object. Reuse a row's and a link's element by ID, and never give a view to another item while VoiceOver is on (macOS).
-- Animate only if `animatesJumps`, which is off with Reduce Motion, and on the Mac with VoiceOver.
+- Animate only if `animatesJumps` allows it, as Reduce Motion and VoiceOver may not.
 
 Rules the compiler and SwiftLint only partly check:
 

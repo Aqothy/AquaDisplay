@@ -515,7 +515,10 @@
                 let element =
                     itemElements[item.id] ?? DisplayAccessibilityRow(accessibilityContainer: self)
                 element.accessibilityFrameInContainerSpace = item.frame
+                element.accessibilityIdentifier = item.id
                 element.accessibilityLabel = item.label
+                element.accessibilityValue = nil
+                element.onActivate = nil
                 switch item.role {
                 case .disclosure(let isExpanded):
                     element.accessibilityTraits = .button
@@ -523,16 +526,10 @@
                     element.onActivate = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.accessibilityTraits = .staticText
-                    element.accessibilityValue = nil
-                    element.onActivate = nil
                 case .image:
                     element.accessibilityTraits = .image
-                    element.accessibilityValue = nil
-                    element.onActivate = nil
                 case .heading:
                     element.accessibilityTraits = [.header, .staticText]
-                    element.accessibilityValue = nil
-                    element.onActivate = nil
                 }
                 element.links = links(of: item, in: element)
                 if element.onActivate == nil, element.links.count == 1 {

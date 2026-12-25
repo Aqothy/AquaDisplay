@@ -357,9 +357,12 @@
         }
 
         private func updateCursor(at point: CGPoint) {
-            // The address of a link, as a text view shows it. AppKit asks for a new tool tip only once the last was removed.
+            // The address of a link, as a text view shows it. AppKit asks for a new tool tip only once the last was removed. One the app has set stays.
             let address = controller.link(atDocumentPoint: point, scrollX: regionScrollX)?.absoluteString
-            if toolTip != address { toolTip = toolTip == nil ? address : nil }
+            if toolTip == nil || toolTip == linkToolTip, toolTip != address {
+                linkToolTip = toolTip == nil ? address : nil
+                toolTip = linkToolTip
+            }
 
             guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
                 let entry = controller.preparedEntry(forItemAt: index),
