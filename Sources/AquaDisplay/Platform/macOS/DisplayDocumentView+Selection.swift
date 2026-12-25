@@ -85,7 +85,7 @@
             if extends, let ends = selectionToExtend() {
                 // Clicking on by whole words or paragraphs, if that is how the selection was made.
                 if event.clickCount == 1, controller.selection == lastClick?.selection { granularity = lastClick?.granularity ?? .character }
-                let clicked = granularity == .word ? characterPosition(at: point) ?? position : position
+                let clicked = granularity == .character ? position : characterPosition(at: point) ?? position
                 anchor = DisplaySelection(caret: isNearerStart(clicked, of: ends) ? ends.end : ends.start)
                 extend(anchor, granularity: granularity, to: point)
             } else if granularity != .character {
@@ -97,9 +97,7 @@
 
         /// The ends of the selection, or where the last click was if it left none.
         private func selectionToExtend() -> (start: TextPosition, end: TextPosition)? {
-            guard let selection = controller.selection else { return lastClick.map { ($0.position, $0.position) } }
-            return controller.isBefore(selection.focus, selection.anchor) == true
-                ? (selection.focus, selection.anchor) : (selection.anchor, selection.focus)
+            controller.orderedSelectionEnds ?? lastClick.map { ($0.position, $0.position) }
         }
 
         /// Whether `position` moves the start of a selection, and not its end.
@@ -169,7 +167,7 @@
         }
 
         private func extend(_ anchor: DisplaySelection, granularity: Granularity, to point: CGPoint) {
-            guard let position = granularity == .word ? characterPosition(at: point) : textPosition(at: point)
+            guard let position = granularity == .character ? textPosition(at: point) : characterPosition(at: point)
             else { return }
             var focus = position
             var fixed = anchor.anchor

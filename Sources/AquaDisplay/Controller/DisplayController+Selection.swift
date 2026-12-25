@@ -155,6 +155,10 @@ extension DisplayController {
             .last { $0.frame.contains(point) }
     }
 
+    var orderedSelectionEnds: (start: TextPosition, end: TextPosition)? {
+        selection.map { isBefore($0.focus, $0.anchor) == true ? ($0.focus, $0.anchor) : ($0.anchor, $0.focus) }
+    }
+
     /// Returns the active selection's endpoints sorted in document order as `(index, utf16Offset)`
     /// pairs, or `nil` if there is no selection or either endpoint no longer exists in ``layout``.
     public func orderedSelection() -> (

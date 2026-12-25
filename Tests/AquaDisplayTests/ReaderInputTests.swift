@@ -309,8 +309,10 @@ struct ReaderInputTests {
             }
         }
 
-        /// Random clicks, drags, and shift-clicks select what they select in an `NSTextView`.
-        @Test(arguments: 0..<UInt64(12))
+        /// Random clicks, drags, and shift-clicks select what they select in an `NSTextView`, but for one thing: right of a
+        /// paragraph's end, a text view takes the paragraph's break too. This view stops at the text, so that pasting a
+        /// copied line, a command for one, doesn't add a line.
+        @Test(arguments: 0..<UInt64(40))
         func clicksAndDragsSelectWhatATextViewDoes(seed: UInt64) async throws {
             var rng = TestRNG(seed: 0xC11C_0000 ^ seed)
             // The end nearer to a shift-click moves, which a text view finds by characters and this view by UTF-16
@@ -318,9 +320,9 @@ struct ReaderInputTests {
             let hasEmoji = seed.isMultiple(of: 3)
             let words = ["word", "two words.", "Hi! Yes", "日本語を勉強", "it's", hasEmoji ? "é👩‍👩‍👧" : "é", "3.14", "a-b", "(paren)"]
             let paragraphs = (0..<rng.int(in: 2..<5)).map { _ in
-                (0..<rng.int(in: 0..<14)).map { _ in rng.pick(words) }.joined(separator: " ")
+                (0..<rng.int(in: 0..<rng.pick([1, 3, 14]))).map { _ in rng.pick(words) }.joined(separator: " ")
             }
-            let (text, font) = (paragraphs.joined(separator: "\n") + ".", NSFont.systemFont(ofSize: 16))
+            let (text, font) = (paragraphs.joined(separator: "\n") + "!", NSFont.systemFont(ofSize: 16))
             let rig = await Self.makeRig([TextItem(id: "a", styledText: StyledText(text, font: TextFont(font: font)))])
             defer { rig.detach() }
             let entry = try #require(rig.controller.preparedEntry(forItemID: "a")?.content as? TextItem.Prepared)
@@ -370,16 +372,18 @@ struct ReaderInputTests {
                 while true {
                     let index = rng.int(in: 0..<lines.count)
                     let line = lines[index]
-                    let x = CGFloat(rng.int(in: 0..<max(1, Int(line.width * 10)))) / 10
+                    let x = CGFloat(rng.int(in: 0..<1990)) / 10
                     let carets = [-0.5, 0.5].map { entry.layout.offset(closestTo: CGPoint(x: x + $0, y: line.top + line.height / 2)) }
-                    // Halfway through a letter, the views round differently. A drag that ends on an empty line takes
-                    // its break only in a text view.
-                    if carets[0] == carets[1], !line.range.isEmpty, line.width > 0 { return (index, x) }
+                    // Halfway through a letter, the views round differently.
+                    if carets[0] == carets[1] { return (index, x) }
                 }
             }
             for _ in 0..<40 {
                 let count = rng.int(in: 1..<4)
-                var made = [(count, (0...rng.int(in: 0..<3)).map { _ in place() }, NSEvent.ModifierFlags())]
+                let down = place()
+                // This view takes a drag shorter than three points for a click.
+                let drags = (0..<rng.int(in: 0..<3)).map { _ in place() }.filter { $0.line != down.line || abs($0.x - down.x) >= 3 }
+                var made = [(count, [down] + drags, NSEvent.ModifierFlags())]
                 for _ in 0..<(hasEmoji ? 0 : rng.int(in: 0..<3)) { made.append((1, [place()], .shift)) }
                 // A text view waits to see if a click on selected text drags it away, which takes a real mouse.
                 reference.setSelectedRange(NSRange(location: 0, length: 0))
@@ -388,9 +392,14 @@ struct ReaderInputTests {
                     try click(places, count: count, modifiers: modifiers)
                     let range = rig.controller.selectedRange(inItemAt: 0) ?? 0..<0
                     let expected = reference.selectedRange()
+                    if range.isEmpty && expected.length == 0 || NSRange(range) == expected { continue }
+                    let takesBreak = NSMaxRange(expected) > 0 && (text as NSString).character(at: NSMaxRange(expected) - 1) == 0x0A
+                    let isBreakAlone = range.isEmpty && expected.length == 1
                     #expect(
-                        range.isEmpty && expected.length == 0 || NSRange(range) == expected,
+                        takesBreak && (isBreakAlone || NSRange(location: range.lowerBound, length: range.count + 1) == expected),
                         "\(made) in \(text.debugDescription)")
+                    // They now differ, and so would what a shift-click makes of it.
+                    break
                 }
             }
         }
