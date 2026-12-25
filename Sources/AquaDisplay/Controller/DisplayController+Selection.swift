@@ -909,18 +909,20 @@ extension DisplayController {
         rangeAround(position) { TextLayoutEngine.clusterRange(in: $0, at: $1) }
     }
 
-    func paragraphRange(around position: TextPosition) -> DisplaySelection? {
+    /// With `includingBreak`, it goes on to the item's next paragraph, as a triple-click in a text view does.
+    func paragraphRange(around position: TextPosition, includingBreak: Bool = false) -> DisplaySelection? {
         guard let i = itemIndex.index(for: position.itemID), let text = selectableText(ofItemAt: i)
         else { return nil }
         let ns = text as NSString
         var start = 0
+        var end = 0
         var contentsEnd = 0
         ns.getParagraphStart(
-            &start, end: nil, contentsEnd: &contentsEnd,
+            &start, end: &end, contentsEnd: &contentsEnd,
             for: NSRange(location: min(max(0, position.offset), ns.length), length: 0))
         return DisplaySelection(
             anchor: .init(itemID: position.itemID, offset: start),
-            focus: .init(itemID: position.itemID, offset: contentsEnd))
+            focus: .init(itemID: position.itemID, offset: includingBreak ? end : contentsEnd))
     }
 
     private func rangeAround(_ position: TextPosition, range: (NSString, Int) -> NSRange)

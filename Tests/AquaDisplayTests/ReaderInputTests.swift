@@ -236,12 +236,6 @@ struct ReaderInputTests {
                 #expect(controller.selection == DisplaySelection(anchor: from, focus: to))
                 #expect(controller.dragAnchor == nil)
 
-                // Shift extends from the same anchor.
-                let c = try Self.point(rig, Self.randomPosition(&rng))
-                let end = try #require(controller.textPosition(atDocumentPoint: c))
-                try Self.press(rig, from: c, modifiers: .shift)
-                #expect(controller.selection == (end == from ? nil : DisplaySelection(anchor: from, focus: end)))
-
                 // Double-clicking and dragging covers whole words from either side.
                 try Self.press(rig, from: a, to: b, clicks: 2)
                 let first = try #require(controller.wordRange(around: from))
@@ -313,6 +307,102 @@ struct ReaderInputTests {
                 _ = rig.view.menu(for: try Self.event(.rightMouseDown, at: CGPoint(x: caret.x + 15, y: caret.y), in: rig))
                 #expect(rig.controller.selectedText() == word)
             }
+        }
+
+        /// Random clicks, drags, and shift-clicks select what they select in an `NSTextView`.
+        @Test(arguments: 0..<UInt64(12))
+        func clicksAndDragsSelectWhatATextViewDoes(seed: UInt64) async throws {
+            var rng = TestRNG(seed: 0xC11C_0000 ^ seed)
+            // The end nearer to a shift-click moves, which a text view finds by characters and this view by UTF-16
+            // units. So emoji are only in the texts without one.
+            let hasEmoji = seed.isMultiple(of: 3)
+            let words = ["word", "two words.", "Hi! Yes", "日本語を勉強", "it's", hasEmoji ? "é👩‍👩‍👧" : "é", "3.14", "a-b", "(paren)"]
+            let paragraphs = (0..<rng.int(in: 2..<5)).map { _ in
+                (0..<rng.int(in: 0..<14)).map { _ in rng.pick(words) }.joined(separator: " ")
+            }
+            let (text, font) = (paragraphs.joined(separator: "\n") + ".", NSFont.systemFont(ofSize: 16))
+            let rig = await Self.makeRig([TextItem(id: "a", styledText: StyledText(text, font: TextFont(font: font)))])
+            defer { rig.detach() }
+            let entry = try #require(rig.controller.preparedEntry(forItemID: "a")?.content as? TextItem.Prepared)
+            let lines = entry.layout.lines
+            let origin = rig.controller.layout.frame(forItemAt: 0).origin
+
+            let window = ScriptedWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 900), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let reference = NSTextView(frame: window.frame)
+            reference.isEditable = false
+            reference.textContainerInset = .zero
+            reference.textContainer?.lineFragmentPadding = 0
+            reference.string = text
+            reference.font = font
+            window.contentView?.addSubview(reference)
+            let manager = try #require(reference.layoutManager)
+            var starts: [Int] = []
+            var middles: [CGFloat] = []
+            manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, glyphs, _ in
+                starts.append(manager.characterIndexForGlyph(at: glyphs.location))
+                middles.append(rect.midY)
+            }
+            try #require(starts == lines.map(\.range.lowerBound))
+
+            /// Clicks at places on lines: the middle of the line in either view, as their heights can differ.
+            func click(_ places: [(line: Int, x: CGFloat)], count: Int, modifiers: NSEvent.ModifierFlags = []) throws {
+                for isReference in [true, false] {
+                    let (view, target): (NSView, ScriptedWindow) = isReference ? (reference, window) : (rig.view, rig.window)
+                    let events = try (places + [places[places.count - 1]]).enumerated().map { index, place in
+                        let line = lines[place.line]
+                        let point = isReference
+                            ? CGPoint(x: place.x, y: middles[place.line])
+                            : CGPoint(x: origin.x + place.x, y: origin.y + line.top + line.height / 2)
+                        let type: NSEvent.EventType =
+                            index == 0 ? .leftMouseDown : index == places.count ? .leftMouseUp : .leftMouseDragged
+                        return try #require(
+                            NSEvent.mouseEvent(
+                                with: type, location: view.convert(point, to: nil), modifierFlags: modifiers, timestamp: 0,
+                                windowNumber: target.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+                    }
+                    target.events = Array(events.dropFirst())
+                    if isReference { Self.pressAlone(view, with: events[0]) } else { view.mouseDown(with: events[0]) }
+                }
+            }
+            func place() -> (line: Int, x: CGFloat) {
+                while true {
+                    let index = rng.int(in: 0..<lines.count)
+                    let line = lines[index]
+                    let x = CGFloat(rng.int(in: 0..<max(1, Int(line.width * 10)))) / 10
+                    let carets = [-0.5, 0.5].map { entry.layout.offset(closestTo: CGPoint(x: x + $0, y: line.top + line.height / 2)) }
+                    // Halfway through a letter, the views round differently. A drag that ends on an empty line takes
+                    // its break only in a text view.
+                    if carets[0] == carets[1], !line.range.isEmpty, line.width > 0 { return (index, x) }
+                }
+            }
+            for _ in 0..<40 {
+                let count = rng.int(in: 1..<4)
+                var made = [(count, (0...rng.int(in: 0..<3)).map { _ in place() }, NSEvent.ModifierFlags())]
+                for _ in 0..<(hasEmoji ? 0 : rng.int(in: 0..<3)) { made.append((1, [place()], .shift)) }
+                // A text view waits to see if a click on selected text drags it away, which takes a real mouse.
+                reference.setSelectedRange(NSRange(location: 0, length: 0))
+                rig.controller.setSelection(nil)
+                for (count, places, modifiers) in made {
+                    try click(places, count: count, modifiers: modifiers)
+                    let range = rig.controller.selectedRange(inItemAt: 0) ?? 0..<0
+                    let expected = reference.selectedRange()
+                    #expect(
+                        range.isEmpty && expected.length == 0 || NSRange(range) == expected,
+                        "\(made) in \(text.debugDescription)")
+                }
+            }
+        }
+
+        /// Clicks in a run loop of its own: `NSTextView` stops the one it is in, and the main one's end is the tests' end.
+        private static func pressAlone(_ view: NSView, with event: NSEvent) {
+            nonisolated(unsafe) let event = event
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+                MainActor.assumeIsolated { view.mouseDown(with: event) }
+                CFRunLoopStop(CFRunLoopGetMain())
+            }
+            _ = CFRunLoopRunInMode(.defaultMode, 5, false)
         }
 
         /// A double-click takes the word under it, on either half of a letter and beside invisible characters.

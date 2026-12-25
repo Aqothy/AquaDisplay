@@ -358,6 +358,19 @@ final class HostRig {
         override func nextEvent(matching mask: NSEvent.EventTypeMask) -> NSEvent? {
             events.isEmpty ? nil : events.removeFirst()
         }
+
+        /// `NSTextView` asks this way, and keeps asking until the mouse is up.
+        override func nextEvent(
+            matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue: Bool
+        ) -> NSEvent? {
+            guard let event = events.first, mask.contains(NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue))
+            else { return nil }
+            return dequeue ? events.removeFirst() : event
+        }
+
+        override func postEvent(_ event: NSEvent, atStart: Bool) {
+            events.insert(event, at: atStart ? 0 : events.count)
+        }
     }
 #endif
 

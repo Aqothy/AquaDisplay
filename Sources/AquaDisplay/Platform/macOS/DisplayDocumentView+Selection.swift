@@ -66,7 +66,8 @@
                 controller.setSelection(nil)
                 return
             }
-            let granularity: Granularity =
+            let extends = event.modifierFlags.contains(.shift)
+            var granularity: Granularity =
                 switch event.clickCount {
                 case 2: .word
                 case 3...: .paragraph
@@ -77,17 +78,33 @@
                 anchor = word
             }
             if granularity == .paragraph,
-                let paragraph = controller.paragraphRange(around: position)
+                let paragraph = controller.paragraphRange(around: position, includingBreak: true)
             {
                 anchor = paragraph
             }
-            if event.modifierFlags.contains(.shift), let current = controller.selection {
-                anchor = DisplaySelection(caret: current.anchor)
+            if extends, let ends = selectionToExtend() {
+                // Clicking on by whole words or paragraphs, if that is how the selection was made.
+                if event.clickCount == 1, controller.selection == lastClick?.selection { granularity = lastClick?.granularity ?? .character }
+                let clicked = granularity == .word ? characterPosition(at: point) ?? position : position
+                anchor = DisplaySelection(caret: isNearerStart(clicked, of: ends) ? ends.end : ends.start)
                 extend(anchor, granularity: granularity, to: point)
             } else if granularity != .character {
                 controller.setSelection(anchor)
             }
             trackMouse(from: event, anchor: anchor, granularity: granularity)
+            lastClick = (position, controller.selection, granularity)
+        }
+
+        /// The ends of the selection, or where the last click was if it left none.
+        private func selectionToExtend() -> (start: TextPosition, end: TextPosition)? {
+            guard let selection = controller.selection else { return lastClick.map { ($0.position, $0.position) } }
+            return controller.isBefore(selection.focus, selection.anchor) == true
+                ? (selection.focus, selection.anchor) : (selection.anchor, selection.focus)
+        }
+
+        /// Whether `position` moves the start of a selection, and not its end.
+        private func isNearerStart(_ position: TextPosition, of ends: (start: TextPosition, end: TextPosition)) -> Bool {
+            controller.offset(from: ends.start, to: position) <= controller.offset(from: position, to: ends.end)
         }
 
         private func trackMouse(
@@ -160,7 +177,7 @@
                 switch granularity {
                 case .character: nil
                 case .word: controller.wordRange(around: position)
-                case .paragraph: controller.paragraphRange(around: position)
+                case .paragraph: controller.paragraphRange(around: position, includingBreak: true)
                 }
             let anchorStart =
                 controller.isBefore(anchor.anchor, anchor.focus) == false
