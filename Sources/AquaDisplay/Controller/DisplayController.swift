@@ -543,7 +543,7 @@ public final class DisplayController {
                 ? ResizeAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
             if widthChanged { setViewportWidth(viewport.size.width) }
             if !isAwaitingInitialAlignment {
-                if let jump = takeUnseenJump(), !wasAwaiting {
+                if let jump = takeUnseenJump() {
                     finish(jump)
                 } else if !wasAwaiting {
                     move(
@@ -1004,7 +1004,7 @@ public final class DisplayController {
         guard let host, let viewport = host.viewport else {
             // In the last point of the last item, the end of a view of any height.
             baselineTop = max(0, layout.totalHeight - 1)
-            unseenJump = Jump(distance: 0)
+            if !isAwaitingInitialAlignment { unseenJump = Jump(distance: 0) }
             updateFrameUpdates()
             return
         }
@@ -1046,7 +1046,7 @@ public final class DisplayController {
         var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
         guard let host, let viewport = host.viewport else {
             baselineTop = top
-            unseenJump = Jump(itemID: id, offset: offset, distance: 0)
+            if !isAwaitingInitialAlignment { unseenJump = Jump(itemID: id, offset: offset, distance: 0) }
             updateFrameUpdates()
             return
         }

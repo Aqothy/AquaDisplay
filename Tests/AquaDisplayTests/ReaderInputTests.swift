@@ -1043,6 +1043,24 @@ struct ReaderInputTests {
         #expect(controller.viewportTop == place)
     }
 
+    /// A jump made before the first screen decides where that opens, and moves the reader no more after that.
+    @Test(arguments: [nil, "100"], [ScrollBehavior.default, .bottomPinned])
+    func aJumpBeforeTheFirstScreenHappensOnce(target: String?, behavior: ScrollBehavior) async throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: behavior))
+        controller.setItems((0..<200).map { GrowingRow(id: "\($0)", estimate: 50) })
+        if let target { controller.scrollToItem(target) } else { controller.jumpToEnd(animated: false) }
+        let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+        defer { rig.detach() }
+        #expect(await rig.settle() == nil)
+        #expect(controller.viewportTop > 1000)
+        rig.scroll(to: 40)
+        let place = controller.savedPlace()
+        rig.resize(to: CGSize(width: 220, height: 280))
+        #expect(await rig.settle() == nil)
+        #expect(controller.savedPlace() == place)
+        #expect(!controller.isFollowing)
+    }
+
     /// The image a reader sees at a point is the last one drawn there.
     @Test(arguments: 0..<20)
     func findsTheImageUnderAPoint(seed: UInt64) async throws {
