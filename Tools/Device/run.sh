@@ -21,10 +21,7 @@ if [[ -n ${VOICEOVER:-} ]]; then
   trap 'voiceover false "kill TERM"' EXIT
   voiceover true kickstart
 fi
-JOBS=${JOBS:-$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))}
-ACTION=test
-[[ -n ${NO_BUILD:-} ]] && ACTION=test-without-building
-TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${WIDTH:-1} xcodebuild "$ACTION" -jobs "$JOBS" -project Device.xcodeproj -scheme Device -destination "id=$DEVICE" -derivedDataPath ../../.build/device \
+TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${WIDTH:-1} xcodebuild test -project Device.xcodeproj -scheme Device -destination "id=$DEVICE" -derivedDataPath ../../.build/device \
   -allowProvisioningUpdates -collect-test-diagnostics never DEVELOPMENT_TEAM="$TEAM" \
   OTHER_SWIFT_FLAGS='$(inherited) -warnings-as-errors' COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO ENABLE_PREVIEWS=NO \
   ${@/#/-only-testing:} 2>&1 |

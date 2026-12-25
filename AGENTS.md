@@ -1,8 +1,11 @@
 # AquaDisplay
 
-- Iterate with `make check` (fast, unoptimized, `SCALE=1`); `make verify` must pass before a change is done (skips unchanged checks; `FORCE=1 make verify` forces fresh seeds). `make help` lists single checks.
-- For ad-hoc `swift build`/`swift test`, bound cores and skip index/DWARF (`-j 4 --disable-index-store -debug-info-format none`) and use a dedicated `--scratch-path` (never toggle `AQUADISPLAY_OPTIMIZED` in a shared `.build`). For repeated iOS test runs without code changes, pass `NO_BUILD=1` to `Tools/Device/run.sh`.
-- Don't copy the repo into fresh `/tmp/*` dirs for read-only reviews or builds (SwiftPM has no global build cache); reuse one fixed worktree slot if an isolated copy is needed. Run `make sim-down` when done with iOS work to free ~2.7 GB RAM.
+- `make check` (about 20 s) while you edit, and `make only ARGS=<name>` for one test. `make verify` (about 1 min) must pass before a change is done. Each skips checks that passed on the same files. `make help` lists single checks.
+- Slow tests are bugs, as most of the time here goes into builds and tests. If a check prints `SLOW`, or your tests add over 2 s, make them faster in the same change, and say how long the check took before and after. Never raise the limit.
+- Tests wait for a condition, never for a fixed time, and never load the CPU to provoke a race: do the racy thing many times instead. Those that must take long get a process of their own in `all_tests`.
+- A new build directory builds everything again. Use those of `make`, and for an older version one worktree that you keep, never copies in `/tmp`.
+- Write long output to a file and search that. Don't run a check again to see more of it.
+- Shut down only a simulator that you booted: others may be using theirs.
 - A bug fix starts with a test that fails without it. Never weaken a check to make it pass.
 - Test new behavior with random input against Apple's result or a simple slow version. If a function breaks twice, redesign it.
 - `make bench` before removing or rewriting a fast path.
