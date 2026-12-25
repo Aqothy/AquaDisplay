@@ -1694,6 +1694,29 @@ struct DisplayControllerTests {
         }
         #expect(controller.measuredItemSizes["m249"] != nil)
     }
+
+    /// A page that loads takes the top away from the reader, who can be back there in one jump.
+    @Test func theLeadingEdgeFiresAgainAfterEachPage() {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
+        func load(page: Int) {
+            let items = (0..<40).map { TestTextItem(id: "\(page).\($0)", text: "Item") }
+            controller.replaceItems(
+                0..<0, with: items,
+                sizes: Dictionary(uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
+        }
+        load(page: 0)
+        controller.attach(host)
+        host.simulateReaderScroll(to: 850, controller: controller)
+        var hits = 0
+        controller.onNearLeadingEdge = { hits += 1 }
+        for page in 1...3 {
+            host.simulateReaderScroll(to: 0, controller: controller)
+            #expect(hits == page)
+            load(page: page)
+        }
+    }
 }
 
 private struct LinelessItem: SelectableDisplayItem, Equatable {

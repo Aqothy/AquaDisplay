@@ -969,6 +969,7 @@ public final class DisplayController {
             baselineTop = target ?? top
             if target == nil { lostPlace = place }
         }
+        forgetLeadingEdgeIfLeft()
         alignInitialIfPossible()
         if !skipsPlacement { requestPlacement() }
     }
@@ -1097,15 +1098,21 @@ public final class DisplayController {
     }
 
     func notifyEdgeProximityIfNeeded() {
-        guard !isAwaitingInitialAlignment, let viewport = lastViewport else { return }
-        if viewportTop < max(Self.leadingEdgeMinimumDistance, viewport.visibleHeight) {
-            if !didNotifyLeadingEdge {
-                didNotifyLeadingEdge = true
-                onNearLeadingEdge?()
-            }
-        } else {
-            didNotifyLeadingEdge = false
+        forgetLeadingEdgeIfLeft()
+        if !didNotifyLeadingEdge, isNearLeadingEdge {
+            didNotifyLeadingEdge = true
+            onNearLeadingEdge?()
         }
+    }
+
+    /// A page that loads at the top moves that away from the reader, who may be back there in one jump.
+    private func forgetLeadingEdgeIfLeft() {
+        if didNotifyLeadingEdge, !isNearLeadingEdge { didNotifyLeadingEdge = false }
+    }
+
+    private var isNearLeadingEdge: Bool {
+        guard !isAwaitingInitialAlignment, let viewport = lastViewport else { return false }
+        return viewportTop < max(Self.leadingEdgeMinimumDistance, viewport.visibleHeight)
     }
 
     /// Captures the current scroll anchor for persistence across view teardown or app restarts.
