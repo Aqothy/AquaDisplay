@@ -66,7 +66,7 @@ ios_tests() {
   local simulator=$({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
     awk '/iPhone/ && !found++ && match($0, /[0-9A-F-]{36}/) { print substr($0, RSTART, RLENGTH) }')
   xcrun simctl bootstatus "$simulator" -b
-  local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies) log="$WORK/ios.log"
+  local touches=(ListShrinksUnderAFinger StreamedReplyStaysInPlace LongPressSelectsAndCopies HandleAtTheEdgeScrolls) log="$WORK/ios.log"
   DEVICE=$simulator TEAM=none WIDTH=3 Tools/Device/run.sh PackageTests TouchTests/TouchTests/test$^touches | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"

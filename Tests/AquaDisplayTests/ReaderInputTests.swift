@@ -1004,6 +1004,94 @@ struct ReaderInputTests {
             func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {}
         }
 
+        /// A handle that UIKit moves, at a place in the list.
+        private final class Handle: UIGestureRecognizer {
+            var place = CGPoint.zero
+            private var phase = UIGestureRecognizer.State.possible
+            private var action: (target: NSObject, selector: Selector)?
+
+            override var state: UIGestureRecognizer.State {
+                get { phase }
+                set { phase = newValue }
+            }
+
+            override func addTarget(_ target: Any, action: Selector) {
+                self.action = (target as? NSObject).map { ($0, action) }
+            }
+
+            override func location(in view: UIView?) -> CGPoint {
+                guard let view, let list = self.view else { return place }
+                return list.convert(CGPoint(x: place.x, y: list.bounds.minY + place.y), to: view)
+            }
+
+            func send(_ state: UIGestureRecognizer.State) {
+                phase = state
+                if let action { action.target.perform(action.selector, with: self) }
+            }
+        }
+
+        private final class HandleInteraction: UITextInteraction {
+            let handle = Handle()
+            override var gesturesForFailureRequirements: [UIGestureRecognizer] { [handle] }
+        }
+
+        /// Held at an edge, either handle selects from the other one to the finger, as far as the list goes and no
+        /// farther, also while a reply streams in and the list follows it.
+        @Test(arguments: [true, false], [true, false])
+        func heldHandleScrolls(goesDown: Bool, isPinned: Bool) async throws {
+            let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: isPinned ? .bottomPinned : .default))
+            func row(_ index: Int) -> TextItem { TextItem(id: "r\(index)", text: "Row \(index) of the list") }
+            controller.setItems((0..<60).map(row))
+            let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+            defer { rig.detach() }
+            rig.setInsets((top: 30, bottom: 20))
+            #expect(await rig.settle() == nil)
+            if !isPinned { rig.scroll(to: goesDown ? 100 : 700) }
+
+            let interaction = HandleInteraction()
+            interaction.handle.name = "UITextInteractionNameRangeAdjustment"
+            rig.view.addGestureRecognizer(interaction.handle)
+            let scroller = SelectionEdgeScroller(rig.view, following: interaction)
+            let shown = try #require(controller.strictTextPosition(atDocumentPoint: CGPoint(x: 20, y: rig.view.contentOffset.y + 150)))
+            let (start, end) = (TextPosition(itemID: shown.itemID, offset: 0), TextPosition(itemID: shown.itemID, offset: 5))
+            controller.setSelection(DisplaySelection(anchor: start, focus: end))
+            let caret = try #require(controller.caretRect(for: goesDown ? end : start))
+            interaction.handle.place = CGPoint(x: caret.midX, y: caret.midY - rig.view.contentOffset.y)
+            interaction.handle.send(.began)
+
+            // Away from the edges it stays.
+            let top = rig.view.contentOffset.y
+            interaction.handle.place.y = 150
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(rig.view.contentOffset.y == top)
+
+            interaction.handle.place.y = goesDown ? 290 : 10
+            for index in 60..<90 {
+                controller.replaceItems(index..<index, with: [row(index)])
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            func isAtLimit() -> Bool {
+                let insets = rig.view.adjustedContentInset
+                let limit = goesDown ? rig.view.contentSize.height + insets.bottom - rig.view.bounds.height : -insets.top
+                return abs(rig.view.contentOffset.y - limit) < 1
+            }
+            for _ in 0..<500 where !isAtLimit() { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(isAtLimit())
+            let selection = try #require(controller.selection)
+            #expect(selection.anchor == (goesDown ? start : end))
+            let finger = controller.textPosition(atDocumentPoint: interaction.handle.location(in: rig.view.contentView))
+            #expect(selection.focus == finger)
+
+            interaction.handle.send(.cancelled)
+            #expect(controller.dragAnchor == nil)
+            rig.scroll(to: 200)
+            let rested = rig.view.contentOffset.y
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(rig.view.contentOffset.y == rested)
+            withExtendedLifetime(scroller) {}
+        }
+
         /// VoiceOver doesn't look inside an element.
         private static func elements(_ rig: HostRig) -> [DisplayAccessibilityRow] {
             guard !rig.view.contentView.isAccessibilityElement else { return [] }

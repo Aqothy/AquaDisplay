@@ -56,6 +56,7 @@
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
+        private var edgeScroller: SelectionEdgeScroller?
 
         private struct KeyboardTransition {
             let end: CFTimeInterval
@@ -553,6 +554,7 @@
             selection.textInput = contentView
             selection.delegate = contentView
             addInteraction(selection)
+            edgeScroller = SelectionEdgeScroller(self, following: selection)
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = tapDelegate

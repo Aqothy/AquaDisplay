@@ -129,6 +129,13 @@ final class ListController: UIViewController {
         focused.append(label.split(separator: " ").prefix(2).joined(separator: " "))
     }
 
+    /// Where on the screen the ends of the selection are.
+    private func handles() -> String {
+        guard let selection = controller.selection else { return "" }
+        return [selection.anchor, selection.focus].compactMap { controller.caretRect(for: $0) }
+            .map { "\(Int($0.midX)),\(Int($0.midY - scrollView.contentOffset.y))" }.joined(separator: ",")
+    }
+
     @objc private func frame(_ link: CADisplayLink) {
         if lastFrame > 0, scrollView.isDecelerating || scrollView.isDragging,
             link.timestamp - lastFrame > 1.5 * link.duration { lateFrames += 1 }
@@ -159,7 +166,7 @@ final class ListController: UIViewController {
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
-            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())",
+            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "handles=\(handles())",
             "focused=\(focused.joined(separator: ","))",
         ].joined(separator: ";")
         // Setting it during a scroll would itself cost frames.

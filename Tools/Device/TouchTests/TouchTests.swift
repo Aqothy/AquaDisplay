@@ -78,6 +78,30 @@ import XCTest
         XCTAssertFalse(state("selected").isEmpty)
     }
 
+    /// As in Apple's text view: held at the bottom or top, a handle selects on past the screen, from the other handle.
+    func testHandleAtTheEdgeScrolls() {
+        for goesDown in [true, false] {
+            show("plain")
+            app.swipeUp(velocity: .fast)
+            wait(for: "moving=false")
+            point(0.5, 0.5).press(forDuration: 1)
+            XCTAssert(waits(5) { !$0.contains("handles=;") })
+            let handles = state("handles").split(separator: ",").compactMap { Double($0) }
+            XCTAssertEqual(handles.count, 4)
+            let word = state("selected")
+            let (x, y) = goesDown ? (handles[2], handles[3] + 12) : (handles[0], handles[1] - 12)
+            let height = app.windows.firstMatch.frame.height
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).press(
+                forDuration: 0.1, thenDragTo: point(0.4, (goesDown ? height - 12 : 12) / height), withVelocity: .slow,
+                thenHoldForDuration: 1.5)
+            // The rest of a screen from its middle has about 600 characters.
+            XCTAssert(waits(5) { _ in state("selected").count > 1_200 }, state("selected"))
+            let selected = state("selected")
+            XCTAssert(goesDown ? selected.hasPrefix(word) : selected.hasSuffix(word))
+            XCTAssert(app.menuItems["Copy"].firstMatch.waitForExistence(timeout: 5))
+        }
+    }
+
     func testFlingsDropNoFrames() {
         show("scroll")
         for _ in 0..<8 { app.swipeUp(velocity: .fast) }
