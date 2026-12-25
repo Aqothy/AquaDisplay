@@ -92,10 +92,11 @@ lint() {
 
 # The same tests in an app on a simulator, then real touches, without those that need a real device: how smoothly it
 # scrolls, and Siri. The touch test that takes as long as all others has a second simulator. Both stay up, as booting
-# takes longer than the tests.
+# takes longer than the tests. Touches run again only if what they touch changed, not for a change to the package's tests.
 ios_tests() {
   local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
-  local simulator job failed=0 log="$WORK/ios.log"
+  local simulator job=() failed=0 log="$WORK/ios.log" touched=$(state touches)
+  if passed_before touches $touched; then touches=(); fi
   local simulators=($({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
     awk '/iPhone/ && match($0, /[0-9A-F-]{36}/) && !seen[$0 = substr($0, RSTART, RLENGTH)]++ && ++found <= 2'))
   (( $#simulators == 2 )) || fail "it takes two iPhone simulators"
@@ -103,12 +104,13 @@ ios_tests() {
   export TEAM=none WIDTH=8
   ACTION=build-for-testing DEVICE=$simulators[1] Tools/Device/run.sh
   export ACTION=test-without-building
-  DEVICE=$simulators[1] Tools/Device/run.sh PackageTests $touches[1,-2] > "$WORK/ios.1" & job=$!
-  DEVICE=$simulators[2] Tools/Device/run.sh $touches[-1] > "$WORK/ios.2" || failed=1
+  if (( $#touches )); then DEVICE=$simulators[2] Tools/Device/run.sh $touches[-1] > "$WORK/ios.2" & job=($!); fi
+  DEVICE=$simulators[1] Tools/Device/run.sh PackageTests $touches[1,-2] > "$WORK/ios.1" || failed=1
   wait $job || failed=1
-  cat "$WORK"/ios.[12] | tee "$log"
+  cat "$WORK"/ios.[12](N) | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"
   (( $(grep -c "Test Case.*passed" "$log") == $#touches )) || fail "not all touch tests ran"
+  (( failed || ! $#touches )) || passed touches $touched
   return $failed
 }
 
@@ -122,12 +124,21 @@ bench_build() {
 inputs() {
   case $1 in
     lint) git ls-files -coz --exclude-standard .swiftlint.yml Sources Tests ;;
+    touches) git ls-files -coz --exclude-standard Sources Tools/Device ':!*/macOS/*' ;;
     ios_tests) git ls-files -coz --exclude-standard Sources Tests Tools/Device ':!*/macOS/*' ;;
     bench_build) git ls-files -coz --exclude-standard Sources Tools/Bench ':!*/iOS/*' ;;
     *) git ls-files -coz --exclude-standard Sources Tests ':!*/iOS/*' ;;
   esac
   print -rN Package.swift scripts/verify.sh
 }
+
+# What check $1 depends on, in one line. shasum fails for a file that was deleted and is still in Git's index, which
+# changes the state too.
+state() {
+  { xcodebuild -version; swiftlint version; echo "${SCALE:-}"; inputs $1 | sort -zu | xargs -0 shasum 2>/dev/null || true } | shasum
+}
+passed() { mkdir -p .build/checked && print -r -- $2 > .build/checked/$1; }
+passed_before() { [[ -z ${FORCE:-} && $2 == "$(cat .build/checked/$1 2>/dev/null)" ]]; }
 
 # Runs each argument's checks one after another, beside those of the other arguments.
 run() {
@@ -141,16 +152,14 @@ run() {
 }
 
 report() {
-  local start=$SECONDS out="$WORK/$1.out" stamp=".build/checked/$1" state
-  # shasum fails for a file that was deleted and is still in Git's index, which changes the state too.
-  state=$({ xcodebuild -version; swiftlint version; echo "${SCALE:-}"; inputs $1 | sort -zu | xargs -0 shasum 2>/dev/null || true } | shasum)
-  if [[ -z ${FORCE:-} && $state == "$(cat "$stamp" 2>/dev/null)" ]]; then
+  local start=$SECONDS out="$WORK/$1.out" state=$(state $1)
+  if passed_before $1 $state; then
     echo "  OK    ${(r:12:)1} passed before"
     return
   fi
   $1 > "$out" 2>&1 &
   if wait $!; then
-    mkdir -p "${stamp:h}" && print -r -- "$state" > "$stamp"
+    passed $1 $state
     echo "  OK    ${(r:12:)1} $((SECONDS - start))s"
     grep '^  SLOW' "$out" || true
   else
