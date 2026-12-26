@@ -33,6 +33,18 @@ extension DisplayController {
         if (old != nil) != (selection != nil) { syncBackfillPause() }
     }
 
+    /// `selection` within its items' text as it is now, on whole characters.
+    func clamped(_ selection: DisplaySelection) -> DisplaySelection {
+        func clamped(_ position: TextPosition) -> TextPosition {
+            let position = clampedToText(position)
+            guard let index = itemIndex.index(for: position.itemID), let text = selectionSource(ofItemAt: index)?.text
+            else { return position }
+            let character = TextLayoutEngine.clusterRange(in: text as NSString, at: position.offset)
+            return TextPosition(itemID: position.itemID, offset: character.location)
+        }
+        return DisplaySelection(anchor: clamped(selection.anchor), focus: clamped(selection.focus))
+    }
+
     private func clampedToText(_ position: TextPosition) -> TextPosition {
         guard let index = itemIndex.index(for: position.itemID), let length = selectableLength(ofItemAt: index)
         else { return position }
@@ -965,7 +977,9 @@ extension DisplayController {
     }
 
     private func currentSelectablePrepared(id: String, at index: Int) -> (any SelectablePreparedItem)? {
-        guard let entry = preparedCache[id], entry.key.contentVersion == itemVersions[index] else { return nil }
+        guard let entry = preparedCache[id], entry.key.contentVersion == itemVersions[index],
+            entry.key.themeVersion == appearance.themeVersion
+        else { return nil }
         return entry.content as? any SelectablePreparedItem
     }
 

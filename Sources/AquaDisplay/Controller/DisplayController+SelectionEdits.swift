@@ -87,6 +87,25 @@ extension DisplayController {
         if touched { pendingSelectionEdit = edit }
     }
 
+    /// Keeps the selection in its text through a theme change, which can change the text of any item. The host
+    /// always hears of it: comparing all the selected text would mean making it twice.
+    func editSelection(changingTheme change: () -> Void) {
+        var edit = pendingSelectionEdit ?? SelectionEdit()
+        let hadText = hasNonEmptySelection
+        if hadText, !edit.changesText {
+            host?.selectedTextWillChange()
+            edit.changesText = true
+        }
+        change()
+        edit.landing = selection.map(clamped)
+        if hadText, edit.landing?.isEmpty == true { edit.landing = nil }
+        edit.lands = edit.landing != selection
+        edit.dragAnchor = dragAnchor.map(clamped)
+        edit.landsDragAnchor = true
+        pendingSelectionEdit = edit
+        finishSelectionEdit()
+    }
+
     /// Moves the selection and drag anchor to where the mutation landed them, so later mutations in
     /// a batch see them there. The host hears the outcome when the outermost ``updating(_:)`` batch
     /// ends.

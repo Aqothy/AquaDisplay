@@ -1,3 +1,4 @@
+import AquaText
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -658,6 +659,52 @@ final class RegressionTests {
         controller.setTheme(12, version: 2)
         #expect(controller.offset(from: start, to: end) == 26)
     }
+
+    @Test func aThemeChangeUpdatesPreparedSelectableTextLinksAndClampsSelection() {
+        let controller = makeController(laysOutItems: false)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 400)))
+        controller.setTheme(12, version: 1)
+        controller.setItems(["a", "b", "c"].map(ThemedText.init))
+        controller.attach(host)
+        for index in controller.items.indices {
+            controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare())
+        }
+        #expect(controller.selectableLength(ofItemAt: 0) == 12)
+        #expect(controller.links(inItemAt: 0).first?.url.absoluteString == "https://example.com/1")
+        controller.setSelection(
+            DisplaySelection(anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "a", offset: 12)))
+
+        // Shrinking text in a new theme must ignore the old theme's prepared entry, clamp selection, and notify the host.
+        controller.setTheme(3, version: 2)
+        #expect(controller.selectableText(ofItemAt: 0) == "aaa")
+        #expect(controller.selectableLength(ofItemAt: 0) == 3)
+        #expect(controller.offset(from: TextPosition(itemID: "a", offset: 0), to: TextPosition(itemID: "c", offset: 0)) == 8)
+        #expect(controller.selectedText() == "aaa")
+        #expect(controller.links(inItemAt: 0).isEmpty)
+        #expect(host.selectedTextWillChangeCount == 1)
+        #expect(host.selectedTextDidChangeCount == 1)
+        #expect(controller.checkInvariants(checkFullIndex: true).isEmpty)
+
+        // A selection entirely beyond the new length clears rather than leaving an invalid range.
+        controller.setSelection(
+            DisplaySelection(anchor: TextPosition(itemID: "a", offset: 2), focus: TextPosition(itemID: "a", offset: 3)))
+        controller.setTheme(1, version: 3)
+        #expect(controller.selection == nil)
+        #expect(host.selectedTextWillChangeCount == 2)
+        #expect(host.selectedTextDidChangeCount == 2)
+        #expect(controller.checkInvariants(checkFullIndex: true).isEmpty)
+
+        // In a batch with an edit, the host hears of both once.
+        controller.setSelection(
+            DisplaySelection(anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "c", offset: 1)))
+        controller.updating {
+            controller.updateItems([(1, TestTextItem(id: "b", text: "b"))])
+            controller.setTheme(2, version: 4)
+        }
+        #expect(controller.selectedText() == "aa\nb\na")
+        #expect(host.selectedTextWillChangeCount == 3)
+        #expect(host.selectedTextDidChangeCount == 3)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
@@ -696,21 +743,27 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
     func selectableText(context: DisplayContext) -> String? { source }
 }
 
-/// Text whose length depends on the theme, as when it shows more in a larger style.
+/// Text whose length and link depend on the theme, as when it shows more in a larger style.
 private struct ThemedText: SelectableDisplayItem, Equatable {
     let id: String
 
-    func selectableUTF16Length(context: DisplayContext) -> Int? { context.theme(as: Int.self) }
-    func selectableText(context: DisplayContext) -> String? {
-        context.theme(as: Int.self).map { String(repeating: "a", count: $0) }
+    private func text(_ context: DisplayContext) -> TextItem {
+        var styled = StyledText()
+        let link = URL(string: "https://example.com/\(context.themeVersion)").map { styled.link($0) }
+        styled.append(
+            String(repeating: "a", count: context.theme() ?? 0), font: .system(), style: TextRunStyle(linkIndex: link))
+        return TextItem(id: id, styledText: styled)
     }
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { context.theme() }
+    func selectableText(context: DisplayContext) -> String? { text(context).selectableText(context: context) }
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
         CGSize(width: constraint.width, height: 30)
     }
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        EmptyPreparedItem(width: constraint.width, height: 30)
+        text(context).prepare(for: constraint, context: context, previous: previous)
     }
 }
 

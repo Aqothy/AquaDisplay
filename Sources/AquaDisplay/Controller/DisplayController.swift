@@ -201,7 +201,8 @@ public final class DisplayController {
     ///
     /// Item mutations keep it current, and the host hears
     /// ``DisplayViewportHost/selectedTextWillChange()`` and
-    /// ``DisplayViewportHost/selectedTextDidChange()`` exactly when the selected text changes. Text
+    /// ``DisplayViewportHost/selectedTextDidChange()`` exactly when the selected text changes. A new
+    /// theme also moves it, and the host hears of that without a comparison of all the text. Text
     /// appended after the selection stays unselected, as in platform text views.
     @ObservationIgnored public internal(set) var selection: DisplaySelection?
     /// Per-frame callback driven while ``setNeedsFrameUpdates(_:)`` is enabled.

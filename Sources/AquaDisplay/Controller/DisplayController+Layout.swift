@@ -233,22 +233,24 @@ extension DisplayController {
     /// Updates ``appearance`` and triggers re-layout if ``DisplayAppearance/themeVersion`` changed,
     /// or re-rasterization only if colors changed while `themeVersion` stayed equal.
     public func setAppearance(_ newAppearance: DisplayAppearance) {
-        let versionChanged = appearance.themeVersion != newAppearance.themeVersion
-        let visualChanged = appearance !== newAppearance
-        appearance = newAppearance
-        if versionChanged {
-            selectableSpans.forget(after: 0)
-            clearMeasuredItemSizes()
-            applyRememberedSizesIfMatching()
-            if configuration.laysOutItems {
-                scheduleWork()
-                backfill = .needsRebuild
-                syncBackfillPause()
-            }
-            requestPlacement()
-        } else if visualChanged {
-            requestPlacement()
+        guard appearance.themeVersion != newAppearance.themeVersion else {
+            let visualChanged = appearance !== newAppearance
+            appearance = newAppearance
+            if visualChanged { requestPlacement() }
+            return
         }
+        editSelection {
+            appearance = newAppearance
+            selectableSpans.forget(after: 0)
+        }
+        clearMeasuredItemSizes()
+        applyRememberedSizesIfMatching()
+        if configuration.laysOutItems {
+            scheduleWork()
+            backfill = .needsRebuild
+            syncBackfillPause()
+        }
+        requestPlacement()
     }
 
     /// Updates the caller-defined theme payload and `themeVersion` on ``appearance``.

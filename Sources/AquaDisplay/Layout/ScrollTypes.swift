@@ -47,7 +47,7 @@ public protocol DisplayViewportHost: AnyObject {
     func setNeedsFrameUpdates(_ needed: Bool)
     /// Refreshes visible selection highlights after a selection change.
     func setNeedsSelectionDisplay()
-    /// Called before an item mutation changes the selected text, to notify the platform text input
+    /// Called before a change to the items changes the selected text, or the theme changes, to notify the platform text input
     /// system (on iOS, `UITextInputDelegate.textWillChange(_:)`).
     func selectedTextWillChange()
     /// Called after the selected text changed, once the selection and prepared items are current.
