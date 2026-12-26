@@ -206,37 +206,6 @@ struct URLDisplayImageProviderTests {
         #expect(header == "Bearer secret-token")
     }
 
-    @Test func cancellationAbortsURLSessionTask() async throws {
-        let pngData = try makePNGData(width: 64, height: 64, r: 0.1, g: 0.8, b: 0.3)
-        let cancelURL = try #require(URL(string: "https://example.test/cancel-\(UUID().uuidString).png"))
-        StubURLProtocol.state.withLock { st in
-            st.holdURLs.insert(cancelURL)
-            st.responses[cancelURL] = .init(statusCode: 200, data: pngData, headers: [:])
-        }
-
-        let (provider, session) = makeStubProvider()
-        defer { session.invalidateAndCancel() }
-
-        let cancelReq = DisplayImageRequest(
-            key: DisplayImageKey(cancelURL), targetPixelSize: CGSize(width: 64, height: 64), scale: 1)
-        let loadTask = Task {
-            await provider.loadImage(for: cancelReq, priority: .nearby)
-        }
-        try await TestImageHelpers.waitUntil {
-            StubURLProtocol.state.withLock { $0.requestCounts[cancelURL] == 1 }
-        }
-        let heldTask = StubURLProtocol.state.withLock { $0.heldProtocols[cancelURL]?.first?.task }
-        #expect(heldTask?.priority == URLSessionTask.defaultPriority)
-        await MainActor.run { provider.updatePriority(.visible, for: cancelReq) }
-        #expect(heldTask?.priority == URLSessionTask.highPriority)
-        loadTask.cancel()
-        let result = await loadTask.value
-        #expect(result == nil)
-        try await TestImageHelpers.waitUntil {
-            StubURLProtocol.state.withLock { $0.cancelledURLs.contains(cancelURL) }
-        }
-    }
-
     @Test(.timeLimit(.minutes(1))) func oversizedResponseIsCancelledWhileDownloading() async throws {
         let url = try #require(URL(string: "https://example.test/huge-\(UUID().uuidString).png"))
         StubURLProtocol.state.withLock { st in

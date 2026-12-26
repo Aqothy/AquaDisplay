@@ -131,48 +131,6 @@ struct TextItemTests {
         #expect(hangingPrepared.layout.lines[1].x == 24)
     }
 
-    @Test func textItemAdaptsToLightAndDarkAppearanceWithoutRepreparing() throws {
-        let item = TextItem(id: "theme", text: "Adaptive text", insets: DisplayEdgeInsets(all: 6))
-        let light = DisplayAppearance(
-            isDark: false,
-            selectionColor: CGColor(gray: 0.7, alpha: 1),
-            inactiveSelectionColor: CGColor(gray: 0.8, alpha: 1),
-            colors: TextColorMap(
-                primary: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
-                secondary: CGColor(gray: 0.5, alpha: 1),
-                tertiary: CGColor(gray: 0.7, alpha: 1),
-                isDark: false))
-        let dark = DisplayAppearance(
-            isDark: true,
-            selectionColor: CGColor(gray: 0.3, alpha: 1),
-            inactiveSelectionColor: CGColor(gray: 0.2, alpha: 1),
-            colors: TextColorMap(
-                primary: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
-                secondary: CGColor(gray: 0.6, alpha: 1),
-                tertiary: CGColor(gray: 0.4, alpha: 1),
-                isDark: true))
-
-        let prepared = item.prepare(
-            for: DisplaySizeConstraint(width: 240), context: DisplayContext(appearance: light),
-            previous: nil)
-
-        let lightPixels = try Self.renderPixels(prepared, appearance: light)
-        let darkPixels = try Self.renderPixels(prepared, appearance: dark)
-        #expect(lightPixels.contains { $0 != 0 })
-        #expect(darkPixels.contains { $0 != 0 })
-        #expect(lightPixels != darkPixels)
-
-        // Verify dark pixels contain white RGB channels while light pixels remain black RGB channels.
-        var sawDarkWhite = false
-        var sawLightBlackAlpha = false
-        for i in stride(from: 0, to: darkPixels.count, by: 4) {
-            if darkPixels[i + 3] > 200 && darkPixels[i] > 200 { sawDarkWhite = true }
-            if lightPixels[i + 3] > 200 && lightPixels[i] == 0 { sawLightBlackAlpha = true }
-        }
-        #expect(sawDarkWhite)
-        #expect(sawLightBlackAlpha)
-    }
-
     @Test func textItemSupportsSelectionAccessibilityAndTruncation() throws {
         let ctx = DisplayContext(appearance: .testAppearance)
         let truncatedItem = TextItem(

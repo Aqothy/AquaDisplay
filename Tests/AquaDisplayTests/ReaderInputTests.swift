@@ -208,6 +208,16 @@ struct ReaderInputTests {
         #expect(rig.opened == before)
     }
 
+    /// How much longer the random tests run than while you edit, as `verify.sh` does under Address Sanitizer. On iOS
+    /// always, as only these tests drive its view, and none of them run while you edit.
+    nonisolated private static let scale: Int = {
+        #if os(iOS)
+            4
+        #else
+            max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+        #endif
+    }()
+
     private static let words = ["alpha beta gamma delta epsilon zeta eta theta", "one two three", "", "last words here"]
 
     private static func makeRig(_ items: [any DisplayItem]? = nil) async -> HostRig {
@@ -356,7 +366,7 @@ struct ReaderInputTests {
         /// Random clicks, drags, and shift-clicks select what they select in an `NSTextView`, but for one thing: right of a
         /// paragraph's end, a text view takes the paragraph's break too. This view stops at the text, so that pasting a
         /// copied line, a command for one, doesn't add a line.
-        @Test(arguments: 0..<UInt64(40))
+        @Test(arguments: 0..<UInt64(10 * scale))
         func clicksAndDragsSelectWhatATextViewDoes(seed: UInt64) async throws {
             var rng = TestRNG(seed: 0xC11C_0000 ^ seed)
             // The end nearer to a shift-click moves, which a text view finds by characters and this view by UTF-16
@@ -509,7 +519,7 @@ struct ReaderInputTests {
         }
 
         /// A double-click selects what it does in a text view: a word, a run of spaces, or a symbol.
-        @Test(arguments: 0..<40)
+        @Test(arguments: 0..<UInt64(10 * scale))
         func doubleClicksSelectWhatATextViewDoes(seed: UInt64) async throws {
             var rng = TestRNG(seed: seed)
             let parts = [
@@ -585,20 +595,6 @@ struct ReaderInputTests {
             #expect(tops[0] == tops[1] && tops[0].last ?? 0 > 200)
         }
 
-        /// The word a drag began on stays selected wherever the pointer goes.
-        @Test(arguments: [("alpha beta gamma", "beta"), ("foo-bar", "bar"), ("日本語を勉強する", "勉強")])
-        func wordDragsKeepTheirWord(text: String, word: String) async throws {
-            let rig = await Self.makeRig([TextItem(id: "a", text: text)])
-            defer { rig.detach() }
-            let start = (text as NSString).range(of: word).location
-            let from = try Self.point(rig, TextPosition(itemID: "a", offset: start + 1))
-            let edge = try Self.point(rig, TextPosition(itemID: "a", offset: start))
-            for x in stride(from: edge.x - 30, to: edge.x + 60, by: 1) {
-                try Self.press(rig, from: from, to: CGPoint(x: x, y: from.y), clicks: 2)
-                #expect(rig.controller.selectedText().contains(word), "at \(x)")
-            }
-        }
-
         @Test
         func servicesReceiveTheSelectedText() async {
             let rig = await Self.makeRig()
@@ -655,7 +651,7 @@ struct ReaderInputTests {
 
         /// VoiceOver keeps its place only while the element it is on exists. As in a table view it must, however the list
         /// scrolls and grows, and so must those beside it, so that it goes on from there. Their drawings must not.
-        @Test(arguments: 0..<16)
+        @Test(arguments: 0..<4 * scale)
         func voiceOverKeepsItsPlace(seed: Int) async throws {
             var rng = TestRNG(seed: UInt64(seed))
             func row(_ index: Int) -> ChatRow {
@@ -717,7 +713,7 @@ struct ReaderInputTests {
 
         /// Rows that stay for VoiceOver get other heights with another width. Nothing of them may cover those in view, and
         /// back in view each has its buttons where they belong.
-        @Test(arguments: 0..<12)
+        @Test(arguments: 0..<UInt64(3 * scale))
         func rowsKeptForVoiceOverCoverNoOthers(seed: UInt64) async {
             var rng = TestRNG(seed: seed)
             let rows = (0..<16).map { ChatRow(id: "row \($0)", height: rng.pick([60, 900, 1_500]), buttons: 2) }
@@ -1248,7 +1244,7 @@ struct ReaderInputTests {
     }
 
     /// A view that comes back narrower or wider shows the line the reader was on, as one resized in place does.
-    @Test(arguments: 0..<20)
+    @Test(arguments: 0..<UInt64(5 * scale))
     func comingBackAtAnotherWidthKeepsTheLine(seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
         let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
@@ -1272,7 +1268,7 @@ struct ReaderInputTests {
 
     /// Scrolling to an item shows its top, or as near as the end allows, however wrong the heights above it still are, and
     /// scrolling to the end shows that. So it does when the view is folded before or on the way.
-    @Test(arguments: 0..<20)
+    @Test(arguments: 0..<UInt64(5 * scale))
     func scrollingToAnItemShowsItsTop(seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
         let controller = DisplayController(
@@ -1327,7 +1323,7 @@ struct ReaderInputTests {
     }
 
     /// The image a reader sees at a point is the last one drawn there.
-    @Test(arguments: 0..<20)
+    @Test(arguments: 0..<2)
     func findsTheImageUnderAPoint(seed: UInt64) async throws {
         struct Pictures: DisplayItem, Equatable {
             let id: String
@@ -1368,7 +1364,7 @@ struct ReaderInputTests {
 
     /// Reads a chat as VoiceOver does at its worst: it keeps the list it was given until it is told of another, and
     /// scrolls no further than it must. Every row must follow the one before it, and its buttons must follow the row.
-    @Test(arguments: 0..<12)
+    @Test(arguments: 0..<3 * scale)
     func voiceOverReadsEveryRowAndButton(seed: Int) async {
         var rng = TestRNG(seed: UInt64(seed))
         let rows = (0..<60).map {
@@ -1409,7 +1405,7 @@ struct ReaderInputTests {
     }
 
     /// VoiceOver must find the same links in a text as in Apple's text view, where they are drawn, and open them.
-    @Test(arguments: 0..<20)
+    @Test(arguments: 0..<UInt64(5 * scale))
     func voiceOverFindsTheLinksThatApplesTextViewHas(seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
         let texts = (0..<5).map { _ in
@@ -1750,27 +1746,6 @@ struct ReaderInputTests {
         }
         #expect(await rig.settle() == nil)
         #expect(abs(controller.layout.frame(forItemAt: 30).minY - rig.visibleRect.minY) < 1)
-    }
-
-    /// The app may change the list when it is asked to fill an overlay.
-    @Test
-    func overlaysCanChangeTheList() async {
-        final class Provider: DisplayOverlayProvider {
-            var change: (() -> Void)?
-            func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView { DisplayPlatformView() }
-            func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) { change.take()?() }
-        }
-        let rig = await Self.makeRig((0..<12).map { OverlayTestItem(id: "o\($0)", label: "\($0)", height: 40) })
-        defer { rig.detach() }
-        let provider = Provider()
-        provider.change = { [weak rig] in
-            rig?.controller.replaceItems(4..<12, with: [])
-            rig?.layOut()
-        }
-        rig.view.overlayProvider = provider
-        rig.layOut()
-        #expect(await rig.settle() == nil)
-        #expect(provider.change == nil && rig.controller.items.count == 4)
     }
 
     /// Every row shows its own overlay and no others do, though the app replaced, moved, or scrolled

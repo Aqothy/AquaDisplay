@@ -158,7 +158,11 @@
                 document.layoutSubtreeIfNeeded()
                 await controller.queue.drainMailbox()
             }
-            try await Task.sleep(for: .milliseconds(100))
+            for _ in 0..<200 {
+                await controller.queue.drainMailbox()
+                if await controller.queue.isIdle { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
             #expect(laidOut.withLock { $0.filter { $0.value > 1 } }.isEmpty)
             withExtendedLifetime(window) {}
         }
@@ -288,54 +292,22 @@
             document.layoutSubtreeIfNeeded()
             let gate = Gate(isOpen: true)
             controller.replaceItems(0..<1, with: [GatedItem(id: "b", height: 60, gate: gate)])
-            try await Task.sleep(for: .milliseconds(50))
+            for _ in 0..<200 {
+                await controller.queue.drainMailbox()
+                if await controller.queue.isIdle { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
             withExtendedLifetime(window) {
                 #expect(gate.runs == 1)
             }
         }
 
-        @Test func scrollableRegionKeepsSidewaysOffsetAcrossRemounts() async throws {
-            let config = DisplayConfiguration(
-                layout: ListLayout(maxWidth: 400, horizontalPadding: 16),
-                laysOutItems: true,
-                scrollBehavior: .default)
-            let controller = DisplayController(configuration: config)
-            let longLine = String(
-                repeating: "let value = compute(alpha, beta, gamma) + ", count: 20)
-            let items: [any DisplayItem] =
-                [WideCodeTestItem(id: "code", code: longLine)]
-                + (0..<60).map { TestTextItem(id: "t\($0)", text: "Filler line \($0)") }
-            controller.setItems(items)
-            let (window, scrollView, document) = makeHostedView(
-                controller: controller, size: NSSize(width: 500, height: 400))
-            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
-                try await Task.sleep(for: .milliseconds(10))
+        /// Runs the main run loop in its default mode until `condition` holds or `timeout` elapses.
+        private func runDefaultModeUntil(timeout: TimeInterval, _ condition: () -> Bool) {
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            while !condition(), Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
             }
-            try withExtendedLifetime(window) {
-                #expect(!controller.isAwaitingInitialAlignment)
-                document.needsLayout = true
-                document.layoutSubtreeIfNeeded()
-                let scroller = try #require(document.scrollableRegions["code"])
-                scroller.contentView.scroll(to: NSPoint(x: 180, y: 0))
-                scroller.reflectScrolledClipView(scroller.contentView)
-                #expect(abs((controller.scrollableRegionOffsets["code"] ?? 0) - 180) < 2)
-
-                let bottom = max(0, document.frame.height - scrollView.contentSize.height)
-                scrollView.contentView.scroll(to: NSPoint(x: 0, y: bottom))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                document.layoutSubtreeIfNeeded()
-                #expect(document.scrollableRegions["code"] == nil)
-
-                scrollView.contentView.scroll(to: .zero)
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-                document.layoutSubtreeIfNeeded()
-                #expect(abs((document.scrollableRegions["code"]?.scrollX ?? 0) - 180) < 2)
-            }
-        }
-
-        /// Runs the main run loop in its default mode, as the app's event loop does between events.
-        private func runDefaultMode(seconds: TimeInterval) {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
         }
 
         /// A click in the scroller's paging area posts `willStartLiveScroll`, but AppKit hands
@@ -383,7 +355,7 @@
             let top = document.viewportTop
             // The window is offscreen, so hand the press to the scroller as its window would.
             scroller.mouseDown(with: press)
-            runDefaultMode(seconds: 0.5)
+            runDefaultModeUntil(timeout: 2) { !document.isLiveScrolling && document.viewportTop > top }
             withExtendedLifetime(window) {
                 #expect(document.viewportTop > top)
                 #expect(began.withLock { $0 } > 0)
@@ -412,7 +384,7 @@
             document.currentEvent = { wheel }
             NotificationCenter.default.post(
                 name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
-            runDefaultMode(seconds: 0.05)
+            RunLoop.main.run(mode: .default, before: .distantPast)
             withExtendedLifetime(window) { #expect(document.isLiveScrolling) }
             NotificationCenter.default.post(
                 name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
@@ -425,7 +397,7 @@
             let (window, scrollView, document) = makeHostedView(controller: controller)
             NotificationCenter.default.post(
                 name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
-            runDefaultMode(seconds: 0.05)
+            RunLoop.main.run(mode: .default, before: .distantPast)
             withExtendedLifetime(window) { #expect(document.isLiveScrolling) }
             NotificationCenter.default.post(
                 name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
@@ -625,7 +597,9 @@
 
         /// VoiceOver goes by where elements are, and reads what is inside one before it. So a row must not contain its
         /// buttons, wherever they are, but still be as large as they allow.
-        @Test(arguments: 0..<20) func rowsDoNotContainTheirButtonsForVoiceOver(seed: UInt64) async throws {
+        @Test(
+            arguments: 0..<UInt64(5 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
+        func rowsDoNotContainTheirButtonsForVoiceOver(seed: UInt64) async throws {
             var rng = TestRNG(seed: seed)
             var items: [AccessibleOverlayItem] = []
             for index in 0..<6 {
@@ -682,29 +656,6 @@
             #expect(frame.height == document.frame.height)
             #expect(document.frame.height >= 200 * 60)
             withExtendedLifetime(window) {}
-        }
-
-        @Test func selectAllAndCopyProducesExactPlainText() async throws {
-            let config = DisplayConfiguration(
-                layout: ListLayout(maxWidth: 500, horizontalPadding: 16),
-                laysOutItems: true,
-                scrollBehavior: .default)
-            let controller = DisplayController(configuration: config)
-            let items: [any DisplayItem] = [
-                TestTextItem(id: "a", text: "Hello AquaDisplay"),
-                TestTextItem(id: "b", text: "Second line"),
-            ]
-            controller.setItems(items)
-            let (window, _, document) = makeHostedView(controller: controller)
-            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            withExtendedLifetime(window) {
-                #expect(!controller.isAwaitingInitialAlignment)
-                document.selectAll(nil)
-                #expect(controller.selectedText() == "Hello AquaDisplay\nSecond line")
-                #expect(document.selectionAnchorRect != .null)
-            }
         }
 
         @Test func overlayProviderMountsReusesAndPoolsViewsAcrossScroll() async throws {

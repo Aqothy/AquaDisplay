@@ -735,7 +735,7 @@ extension DisplayController {
     func isInitialScreenReady(_ viewport: DisplayViewport) -> Bool {
         guard configuration.laysOutItems else { return true }
         guard itemWidth > 0 else { return false }
-        if let start = reveal?.clockStart, start.duration(to: .now) >= Self.revealTimeout { return true }
+        if let start = reveal?.clockStart, start.duration(to: .now) >= revealTimeout { return true }
         if isInitialAlignmentBlocked?(reveal?.pendingRestore) == true { return false }
         return isPrepared(top: initialTargetTop(viewport).top, viewport)
     }

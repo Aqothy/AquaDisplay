@@ -68,7 +68,7 @@ enum BandRasterizer {
     fileprivate static let bitsPerComponent = 8
 
     /// A surface from the pool, where it returns, can be larger than the band.
-    static func bitmap(_ raster: BandRaster, isPooled: Bool = true) -> BandBitmap? {
+    static func bitmap(_ raster: BandRaster, isPooled: Bool = true, pool: BandSurfacePool = .shared) -> BandBitmap? {
         guard raster.scale.isFinite, raster.scale > 0,
             !raster.rect.isNull, !raster.rect.isInfinite,
             raster.rect.width.isFinite, raster.rect.height.isFinite,
@@ -83,7 +83,6 @@ enum BandRasterizer {
         else { return nil }
         let width = Int(rawWidth)
         let height = Int(rawHeight)
-        let pool = BandSurfacePool.shared
         guard
             let acquired = isPooled
                 ? pool.acquire(width: width, height: height, colorSpace: raster.colorSpace)
@@ -122,14 +121,14 @@ enum BandRasterizer {
         return BandBitmap(surface: surface, colorSpaceKey: acquired.colorSpaceKey)
     }
 
-    static func recycle(_ bitmaps: [BandBitmap]) {
-        BandSurfacePool.shared.recycle(bitmaps)
+    static func recycle(_ bitmaps: [BandBitmap], pool: BandSurfacePool = .shared) {
+        pool.recycle(bitmaps)
     }
 
     /// Recycles `bitmaps` on a background thread, which frees those the pool turns away or evicts.
     /// Callers hand their reference over with `consume`, as with `releaseOffMain`.
     static func recycleOffMain(_ bitmaps: consuming [BandBitmap]) {
-        if !bitmaps.isEmpty { offMain(consume bitmaps, recycle) }
+        if !bitmaps.isEmpty { offMain(consume bitmaps) { recycle($0) } }
     }
 
     static func drainSurfacePool() {
@@ -143,7 +142,7 @@ enum BandRasterizer {
 // buckets, which take less memory for short rows. Bounded to 64 MB (a live resize retires and redraws every visible
 // band each frame; 24 MB still created ~10x more surfaces), emptied after 2 s without traffic and on memory
 // warnings; a surface the render server still reads (`isInUse`) is never handed out.
-private final class BandSurfacePool: @unchecked Sendable {
+final class BandSurfacePool: @unchecked Sendable {
     static let shared = BandSurfacePool()
 
     private struct Entry {

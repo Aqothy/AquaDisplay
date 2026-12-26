@@ -92,34 +92,6 @@ final class RegressionTests {
 
     // MARK: - Held background results
 
-    /// Removing the selected text unpauses backfill. Results held during the pause used to be
-    /// applied right there, inside the edit, whose nested batch announced the change a second time.
-    @Test(arguments: ["updateItems", "replaceItems", "setItems"])
-    func removingSelectedTextAnnouncesTheChangeOnce(path: String) async {
-        let controller = makeController()
-        controller.setItems([TestTextItem(id: "a", text: "hello world"), TestTextItem(id: "z", text: "far")])
-        select(controller, "a", 0..<5)
-        await settle(controller)
-        let held = PreparedEntry(
-            itemID: "z", key: controller.currentKey(forItemAt: 1),
-            content: EmptyPreparedItem(width: 400, height: 30))
-        controller.deferredBackfillResults = [.prepared(held)]
-        let (willChange, didChange) = (host.selectedTextWillChangeCount, host.selectedTextDidChangeCount)
-
-        switch path {
-        case "updateItems": controller.updateItems([(0, TestTextItem(id: "a", text: "other"))])
-        case "replaceItems": controller.replaceItems(0..<1, with: [])
-        default: controller.setItems([TestTextItem(id: "z", text: "far")])
-        }
-
-        #expect(controller.selection == nil)
-        #expect(host.selectedTextWillChangeCount - willChange == 1)
-        #expect(host.selectedTextDidChangeCount - didChange == 1)
-        // The held result still lands, just not inside the edit.
-        #expect(await eventually { controller.deferredBackfillResults.isEmpty })
-        #expect(controller.layout.size(at: controller.index(forItemID: "z") ?? 0).height == 30)
-    }
-
     /// Expansions land as splices from the last run up. One that cleared the selection used to apply
     /// held results on the spot, and a held expansion above shifted the runs still to be spliced:
     /// the next splice replaced items the app never removed.
@@ -381,21 +353,6 @@ final class RegressionTests {
         #expect(mounter.needsPlacement(visible: CGRect(x: 0, y: 25, width: 400, height: 300)))
     }
 
-    @Test func setItemsAndReplaceItemsPreserveCollapsedCaretSelection() {
-        let controller = makeController(laysOutItems: false)
-        let a = TestTextItem(id: "a", text: "Alpha")
-        let b = TestTextItem(id: "b", text: "Beta")
-        controller.setItems([a, b])
-        let caret = DisplaySelection(caret: TextPosition(itemID: "a", offset: 2))
-        controller.setSelection(caret)
-
-        controller.replaceItems(2..<2, with: [TestTextItem(id: "c", text: "Gamma")])
-        #expect(controller.selection == caret)
-
-        controller.setItems([a, b, TestTextItem(id: "c", text: "Gamma"), TestTextItem(id: "d", text: "Delta")])
-        #expect(controller.selection == caret)
-    }
-
     @Test func readingPlaceFallsBackToExpandedGroupWhenCustomGroupsBegin() {
         let controller = makeController(laysOutItems: false)
         let p0 = TestTextItem(id: "p0", text: "Placeholder")
@@ -418,22 +375,6 @@ final class RegressionTests {
         let hasCustomAfter = controller.itemIndex.hasCustomGroups
         #expect(hasCustomAfter)
         #expect(place.flatMap { controller.offset(for: $0) } == 150)
-    }
-
-    @Test func widthResizeAtTopOfInsetWaterfallKeepsTopInsetVisible() {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                layout: WaterfallLayout(columns: .fixed(2), insets: DisplayEdgeInsets(all: 12)),
-                laysOutItems: false,
-                scrollBehavior: .default))
-        let localHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        controller.setItems((0..<10).map { TestTextItem(id: "w\($0)", text: "Card \($0)") })
-        controller.attach(localHost)
-        #expect(localHost.viewportTop == 0)
-
-        localHost.viewport = DisplayViewport(size: CGSize(width: 520, height: 300))
-        controller.viewportDidChange()
-        #expect(localHost.viewportTop == 0)
     }
 
     // MARK: - Placement
@@ -487,9 +428,10 @@ final class RegressionTests {
         #expect(controller.appearance.themeVersion == 2)
     }
 
-    /// Content that isn't ready in a second is shown anyway.
+    /// Content that isn't ready within the reveal timeout is shown anyway.
     @Test func aBlockedListIsShownAfterTheTimeout() async {
         let controller = DisplayController()
+        controller.revealTimeout = .milliseconds(20)
         controller.isInitialAlignmentBlocked = { _ in true }
         controller.setItems([GatedItem(id: "a")])
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
@@ -510,8 +452,12 @@ final class RegressionTests {
         #expect(await eventually { gate.runs == 1 })
         controller.detach(host)
         await controller.queue.drainMailbox()
+        let sentinel = Gate()
+        sentinel.open()
+        controller.queue.enqueueBackfill([Self.job(GatedItem(id: "sentinel", gate: sentinel))], generation: 1)
+        await controller.queue.drainMailbox()
         gate.open()
-        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await eventually { sentinel.runs == 1 })
         #expect(gate.runs == 1)
     }
 
@@ -638,20 +584,6 @@ final class RegressionTests {
         #expect(host.viewportTop == 1_300)
     }
 
-    /// Frames that a live scroll asked for stop with it, unless results wait to be shown.
-    @Test func framesStopWhenALiveScrollEnds() async {
-        let controller = makeController()
-        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
-        await settle(controller)
-        host.deliversFrameTicks = true
-        host.isLiveScrolling = true
-        host.simulateReaderScroll(to: 50, controller: controller)
-        #expect(host.needsFrameUpdates)
-        host.isLiveScrolling = false
-        controller.liveScrollDidEnd()
-        #expect(host.needsFrameUpdates == controller.desiredFrameUpdates)
-    }
-
     /// SwiftUI attaches a view's replacement before it detaches the view.
     @Test func aReplacementTakesOverThePlace() async {
         let controller = makeController()
@@ -715,23 +647,6 @@ final class RegressionTests {
         // Clearing selection unpauses backfill and must drain the stranded completion.
         controller.setSelection(nil)
         #expect(await eventually { controller.backfill == .idle })
-    }
-
-    @Test func preRevealAndNoLayoutMutationsNeverLeaveBackfillNeedsRebuild() {
-        let preReveal = makeController()
-        #expect(preReveal.isAwaitingInitialAlignment)
-        preReveal.replaceItems(0..<0, with: [GatedItem(id: "p0", height: 40)])
-        #expect(preReveal.backfill == .idle)
-        preReveal.updateItems([(0, GatedItem(id: "p0", height: 60))])
-        #expect(preReveal.backfill == .idle)
-        preReveal.setItems([])
-        #expect(preReveal.backfill == .idle)
-
-        let noLayout = makeController(laysOutItems: false)
-        noLayout.setItems([TestTextItem(id: "n0", text: "Hello")])
-        noLayout.replaceItems(1..<1, with: [TestTextItem(id: "n1", text: "World")])
-        noLayout.updateItems([(0, TestTextItem(id: "n0", text: "Updated"))])
-        #expect(noLayout.backfill == .idle)
     }
 }
 

@@ -123,6 +123,8 @@ actor LayoutQueue {
         for command in mailbox.withLock({ exchange(&$0, with: []) }) { command(self) }
     }
 
+    var isIdle: Bool { urgent.isEmpty && running.isEmpty && backfillStack.isEmpty }
+
     /// Queues urgent jobs for `generation`: the first of a generation replace what waits, later ones add to it.
     private func submit(urgent jobs: [Job], generation: Int) {
         if generation > latestUrgentGeneration {

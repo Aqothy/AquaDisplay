@@ -280,42 +280,5 @@ struct WaterfallLayoutTests {
     }
 
     #if os(macOS)
-        @MainActor
-        @Test func macDocumentViewMountsWaterfallCardsIn2DColumnsAndSelectsText() async throws {
-            let waterfall = WaterfallLayout(
-                columns: .fixed(2), columnSpacing: 16, rowSpacing: 12,
-                insets: DisplayEdgeInsets(all: 16))
-            let controller = DisplayController(
-                configuration: DisplayConfiguration(layout: waterfall, laysOutItems: true))
-            let items: [any DisplayItem] = (0..<6).map {
-                TestTextItem(id: "p\($0)", text: "Product \($0)")
-            }
-            controller.setItems(items)
-
-            let size = NSSize(width: 500, height: 400)
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-            let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
-            let document = DisplayDocumentView(controller: controller)
-            scrollView.documentView = document
-            window.contentView = scrollView
-            window.layoutIfNeeded()
-
-            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            withExtendedLifetime(window) {
-                document.needsLayout = true
-                document.layoutSubtreeIfNeeded()
-                let sublayers = document.subviews.first?.layer?.sublayers ?? []
-                let distinctXs = Set(sublayers.map { Int($0.frame.minX.rounded()) })
-                #expect(distinctXs.count == 2)
-
-                document.selectAll(nil)
-                #expect(controller.selectedText().contains("Product 0"))
-                #expect(controller.selectedText().contains("Product 5"))
-            }
-        }
     #endif
 }

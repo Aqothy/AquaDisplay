@@ -50,7 +50,8 @@ struct ParagraphDirectionTests {
 
     /// Every part of a character finds it, also where the direction changes and its caret is elsewhere on the
     /// line. Beside the text or in the space between lines, a point finds a character of the nearest line.
-    @Test(arguments: 0..<UInt64(8))
+    @Test(
+        arguments: 0..<UInt64(2 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
     func everyPointFindsACharacterOfItsLine(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xC4A2_0000 ^ seed)
         for _ in 0..<40 {

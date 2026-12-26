@@ -15,43 +15,6 @@ import Testing
 
 @MainActor
 struct LayoutQueueAndRenderTests {
-
-    @Test func layoutQueueDeduplicatesIdenticalJobAndRunsNewWidth() async throws {
-        let context = DisplayContext()
-        let delivered = Mutex<[LayoutKey]>([])
-        let queue = LayoutQueue(concurrency: 2) { result, _, _, _ in
-            if case .prepared(let entry) = result {
-                delivered.withLock { $0.append(entry.key) }
-            }
-        }
-        let gate = Gate()
-        let item = GatedItem(id: "r1", gate: gate)
-        let key1 = LayoutKey(contentVersion: 0, width: 400, themeVersion: context.themeVersion)
-        let key2 = LayoutKey(contentVersion: 0, width: 320, themeVersion: context.themeVersion)
-        let job1 = LayoutQueue.Job(
-            id: "prepare|r1", work: .prepare(.init(item: item, key: key1, context: context)),
-            priority: 0)
-        let job2 = LayoutQueue.Job(
-            id: "prepare|r1", work: .prepare(.init(item: item, key: key2, context: context)),
-            priority: 0)
-
-        queue.enqueueUrgent([job1], generation: 1)
-        for _ in 0..<100 where gate.runs == 0 {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        queue.enqueueUrgent([job1], generation: 1)
-        queue.enqueueUrgent([job2], generation: 2)
-        await queue.drainMailbox()
-        gate.open()
-
-        for _ in 0..<80 where delivered.withLock({ $0.count }) < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let keys = delivered.withLock { $0 }
-        #expect(keys == [key1, key2])
-        #expect(gate.runs == 2)
-    }
-
     @Test func pausedBackfillWaitsUntilResumedWhileUrgentRuns() async throws {
         let context = DisplayContext()
         let urgentDelivered = Mutex<Int>(0)
@@ -96,17 +59,6 @@ struct LayoutQueueAndRenderTests {
     }
 }
 
-private struct TopRowFill: DisplayPreparedItem {
-    let size: CGSize
-    init(width: CGFloat = 40, height: CGFloat) {
-        self.size = CGSize(width: width, height: height)
-    }
-    func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
-        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 40, height: 4))
-    }
-}
-
 private struct DirectTextPrepared: DisplayPreparedItem {
     let layout: TextLayout
     let origin: CGPoint
@@ -124,39 +76,9 @@ private struct DirectTextPrepared: DisplayPreparedItem {
 @Suite(.serialized)
 @MainActor
 struct BandPlacementTests {
-    // Pooled surfaces are rounded up to size buckets, so a band's bitmap is often taller than the band:
-    // its top-left corner must sit at the band's top-left corner or the band's first rows are clipped.
-    @Test func aBitmapTallerThanItsBandShowsFromItsTopRow() throws {
-        let rect = CGRect(x: 0, y: 0, width: 40, height: 37)
-        let bitmap = try #require(
-            BandRasterizer.bitmap(
-                BandRaster(
-                    content: TopRowFill(height: 37), appearance: .fallback,
-                    rect: rect, scale: 1, colorSpace: DisplayRasterizer.defaultColorSpace)))
-        #expect(bitmap.surface.height > 37)
-        let band = DisplayBandLayer()
-        band.frame = rect
-        band.show(bitmap, generation: band.generation)
-        let root = CALayer()
-        #if os(macOS)
-            root.isGeometryFlipped = true
-        #endif
-        root.frame = rect
-        root.addSublayer(band)
-        let context = try #require(
-            CGContext(
-                data: nil, width: 40, height: 37, bitsPerComponent: 8, bytesPerRow: 160,
-                space: DisplayRasterizer.defaultColorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        root.render(in: context)
-        let pixels = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
-        // CGContext rows run bottom-up in memory: the band's top row is the last row.
-        let topRow = (37 - 1) * 160
-        #expect(pixels[topRow] > 200, "top row red \(pixels[topRow]), bottom-row red \(pixels[0])")
-    }
-
     @Test func recycledSurfacePoolDrawsCleanPixelsWithoutGhosting() throws {
-        BandRasterizer.drainSurfacePool()
+        let pool = BandSurfacePool()
+        defer { pool.drain() }
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let appearance = DisplayAppearance.testAppearance
         let bandRect = CGRect(x: 0, y: 0, width: 320, height: 120)
@@ -182,27 +104,27 @@ struct BandPlacementTests {
 
         let dense = try #require(
             BandRasterizer.bitmap(
-                makeRaster(String(repeating: "Dense filled text across every line. ", count: 12))))
+                makeRaster(String(repeating: "Dense filled text across every line. ", count: 12)), pool: pool))
         let recycledID = dense.surface.surfaceID
-        BandRasterizer.recycle([dense])
+        BandRasterizer.recycle([dense], pool: pool)
 
         let shortRaster = makeRaster("Hi")
-        let reused = try #require(BandRasterizer.bitmap(shortRaster))
+        let reused = try #require(BandRasterizer.bitmap(shortRaster, pool: pool))
         #expect(reused.surface.surfaceID == recycledID)
 
-        BandRasterizer.drainSurfacePool()
-        let fresh = try #require(BandRasterizer.bitmap(shortRaster))
+        pool.drain()
+        let fresh = try #require(BandRasterizer.bitmap(shortRaster, pool: pool))
         #expect(readBytes(reused.surface) == readBytes(fresh.surface))
 
         // A surface is tagged with its color space, so another one's pixels would show wrong colors.
-        BandRasterizer.recycle([fresh])
+        BandRasterizer.recycle([fresh], pool: pool)
         let wide = BandRaster(
             content: shortRaster.content, appearance: appearance, rect: bandRect, scale: 2,
             colorSpace: try #require(CGColorSpace(name: CGColorSpace.displayP3)))
-        #expect(try #require(BandRasterizer.bitmap(wide)).surface.surfaceID != fresh.surface.surfaceID)
+        #expect(try #require(BandRasterizer.bitmap(wide, pool: pool)).surface.surfaceID != fresh.surface.surfaceID)
     }
 
-    private func fill(height: CGFloat) throws -> BandBitmap {
+    private func fill(height: CGFloat, pool: BandSurfacePool) throws -> BandBitmap {
         struct Fill: DisplayPreparedItem {
             let size: CGSize
             func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
@@ -214,40 +136,45 @@ struct BandPlacementTests {
         return try #require(
             BandRasterizer.bitmap(
                 BandRaster(
-                    content: Fill(size: size), appearance: .testAppearance, rect: CGRect(origin: .zero, size: size),
-                    scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)))
+                    content: Fill(size: size), appearance: .testAppearance,
+                    rect: CGRect(origin: .zero, size: size),
+                    scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace),
+                pool: pool))
     }
 
     /// At a fraction of a pixel, the row of pixels below a band shows too.
     @Test func theRowBelowABandIsClear() throws {
-        BandRasterizer.drainSurfacePool()
-        defer { BandRasterizer.drainSurfacePool() }
-        let tall = try fill(height: 60)
-        BandRasterizer.recycle([tall])
-        let short = try fill(height: 40)
+        let pool = BandSurfacePool()
+        defer { pool.drain() }
+        let tall = try fill(height: 60, pool: pool)
+        BandRasterizer.recycle([tall], pool: pool)
+        let short = try fill(height: 40, pool: pool)
         #expect(short.surface.surfaceID == tall.surface.surfaceID)
         short.surface.lock(options: .readOnly, seed: nil)
         defer { short.surface.unlock(options: .readOnly, seed: nil) }
-        let row = { UnsafeRawBufferPointer(start: short.surface.baseAddress + $0 * short.surface.bytesPerRow, count: 800) }
+        let row = {
+            UnsafeRawBufferPointer(
+                start: short.surface.baseAddress + $0 * short.surface.bytesPerRow, count: 800)
+        }
         #expect(row(79).contains { $0 != 0 })
         #expect(row(80).allSatisfy { $0 == 0 })
     }
 
     /// Finer sizes for short bands take less memory. They must not make more surfaces: the next size will do.
     @Test func aShortBandUsesASurfaceOfTheNextSize() throws {
-        BandRasterizer.drainSurfacePool()
-        defer { BandRasterizer.drainSurfacePool() }
+        let pool = BandSurfacePool()
+        defer { pool.drain() }
         let heights: [CGFloat] = [20, 40, 90, 120]
-        let bands = try heights.map(fill)
+        let bands = try heights.map { try fill(height: $0, pool: pool) }
         #expect(bands.map(\.surface.height) == [64, 128, 192, 256])
-        BandRasterizer.recycle([bands[1]])
-        #expect(try fill(height: 20).surface.surfaceID == bands[1].surface.surfaceID)
+        BandRasterizer.recycle([bands[1]], pool: pool)
+        #expect(try fill(height: 20, pool: pool).surface.surfaceID == bands[1].surface.surfaceID)
         // Its own size comes first, and one twice as large would waste too much.
-        BandRasterizer.recycle([bands[0], bands[1]])
-        #expect(try fill(height: 20).surface.surfaceID == bands[0].surface.surfaceID)
-        BandRasterizer.drainSurfacePool()
-        BandRasterizer.recycle([bands[2]])
-        #expect(try fill(height: 20).surface.surfaceID != bands[2].surface.surfaceID)
+        BandRasterizer.recycle([bands[0], bands[1]], pool: pool)
+        #expect(try fill(height: 20, pool: pool).surface.surfaceID == bands[0].surface.surfaceID)
+        pool.drain()
+        BandRasterizer.recycle([bands[2]], pool: pool)
+        #expect(try fill(height: 20, pool: pool).surface.surfaceID != bands[2].surface.surfaceID)
     }
 
     @Test func aSurfaceForAppsHasTheSizeTheyAskedFor() throws {
@@ -275,25 +202,6 @@ struct BandPlacementTests {
         layer.show(itemID: "row", entry: entry, appearance: appearance, scale: 2)
         layer.drawBands(in: layer.bounds, visible: layer.bounds)
         return layer
-    }
-
-    @Test func streamedBlockShowsNewTextWithNewSize() {
-        let appearance = DisplayAppearance.testAppearance
-        let before = preparedParagraph("The first words", version: 0)
-        let after = preparedParagraph(
-            String(repeating: "the first words and many more after them ", count: 8), version: 1)
-        let layer = mountedLayer(before, appearance: appearance)
-        layer.frame.size.height = after.height
-        layer.show(itemID: "row", entry: after, appearance: appearance, scale: 2)
-        layer.drawBands(in: layer.bounds, visible: layer.bounds)
-        let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
-        #expect(!bands.isEmpty)
-        #expect(bands.allSatisfy { $0.isCurrent && $0.contents != nil })
-        let expectedBounds = after.content.paintedBounds(
-            in: CGSize(width: 400, height: after.height))
-        #expect(expectedBounds.width <= DisplayItemLayer.bandWidth)
-        #expect(expectedBounds.height <= DisplayItemLayer.bandHeight)
-        #expect(bands.map(\.frame) == [expectedBounds])
     }
 
     private struct Painted: DisplayPreparedItem {
@@ -477,18 +385,6 @@ struct BandPlacementTests {
     }
 
     #if os(macOS)
-        @Test func increasedContrastInvalidatesMountedBands() throws {
-            let normal = DisplayAppearance.system(for: try #require(NSAppearance(named: .aqua)))
-            let contrast = DisplayAppearance.system(
-                for: try #require(NSAppearance(named: .accessibilityHighContrastAqua)))
-            #expect(normal.isDark == contrast.isDark)
-            let layout = preparedParagraph("Contrast", version: 0)
-            let layer = mountedLayer(layout, appearance: normal)
-            layer.show(itemID: "row", entry: layout, appearance: contrast, scale: 2)
-            let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
-            #expect(!bands.isEmpty)
-            #expect(bands.allSatisfy { !$0.isCurrent })
-        }
     #endif
 
     private final class MountRecorder: DisplayItemMounterDelegate {

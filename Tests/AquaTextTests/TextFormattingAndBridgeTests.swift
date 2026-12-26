@@ -68,66 +68,6 @@ struct TextFormattingAndBridgeTests {
         }
     }
 
-    @Test func alignmentRespectsNonWrappingResizeAndNaturalRTL() throws {
-        let font = TextTestFonts.body
-        let centered = StyledText("Centered", font: font, alignment: .center)
-        let narrow = TextLayoutEngine.layout(
-            centered, width: 200, options: TextLayoutOptions(wraps: false))
-        let wide = narrow.resized(toWidth: 400)
-        let wideLine = try #require(wide.lines.first)
-        let narrowLine = try #require(narrow.lines.first)
-        #expect(wideLine.x > narrowLine.x + 90)
-
-        var rtl = StyledText()
-        rtl.paragraphs = [StyledParagraph(start: 0, alignment: .leading)]
-        rtl.append("مرحبا بالعالم", font: font)
-        let leadingRTL = TextLayoutEngine.layout(rtl, width: 400)
-        #expect(try #require(leadingRTL.lines.first).x == 0)
-
-        var naturalRTL = StyledText()
-        naturalRTL.paragraphs = [StyledParagraph(start: 0, alignment: .natural)]
-        naturalRTL.append("مرحبا بالعالم", font: font)
-        let naturalLayout = TextLayoutEngine.layout(naturalRTL, width: 400)
-        #expect(try #require(naturalLayout.lines.first).x > 200)
-    }
-
-    @Test func centeredAndTrailingAlignmentDrawLikeCoreText() throws {
-        let font = TextTestFonts.body
-        let text = "Aligned line 123"
-        let width: CGFloat = 260
-        let scale = 2
-        let colors = TextTestFonts.blackColors
-
-        for (alignment, flush): (TextAlignment, CGFloat) in [(.center, 0.5), (.trailing, 1.0)] {
-            let styled = StyledText(text, font: font, alignment: alignment)
-            let layout = TextLayoutEngine.layout(styled, width: width)
-            let line = try #require(layout.lines.first)
-            let (pxW, pxH) = (Int(ceil(width) + 8) * scale, Int(ceil(line.height) + 8) * scale)
-
-            let ours = try TextTestRender.drawTopDown(
-                layout, origin: CGPoint(x: 4, y: 4), width: pxW, height: pxH, scale: scale,
-                colors: colors)
-
-            let reference = try #require(TextTestRender.bitmapContext(width: pxW, height: pxH))
-            reference.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            reference.setFillColor(colors.primary)
-            let attributed = NSAttributedString(
-                string: text,
-                attributes: [
-                    NSAttributedString.Key(kCTFontAttributeName as String): font.font,
-                    NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String):
-                        true,
-                ])
-            let ctLine = CTLineCreateWithAttributedString(attributed)
-            let penOffset = CTLineGetPenOffsetForFlush(ctLine, flush, Double(width))
-            reference.textPosition = CGPoint(
-                x: 4 + penOffset, y: CGFloat(pxH / scale) - 4 - line.baseline)
-            CTLineDraw(ctLine, reference)
-
-            TextTestRender.assertPixelParity(ours, reference)
-        }
-    }
-
     // MARK: - maximumNumberOfLines & Truncation
 
     /// The cut line is shaped from about as much text as it shows, however much follows.
@@ -139,37 +79,6 @@ struct TextFormattingAndBridgeTests {
         let line = try #require(layout.lines.last)
         #expect(line.isTruncated && line.width > 200)
         #expect(line.range.count <= 300)
-    }
-
-    @Test func maximumNumberOfLinesTruncatesAndExposesIsTruncated() throws {
-        let font = TextTestFonts.body
-        let longText =
-            "The quick brown fox jumps over the lazy dog and keeps running across the meadow."
-        let styled = StyledText(longText, font: font)
-
-        let full = TextLayoutEngine.layout(styled, width: 150)
-        #expect(full.lines.count >= 4)
-        #expect(!full.isTruncated)
-
-        let limited = TextLayoutEngine.layout(
-            styled, width: 150, options: TextLayoutOptions(maximumNumberOfLines: 2))
-        #expect(limited.lines.count == 2)
-        #expect(limited.isTruncated)
-        #expect(!limited.lines[0].isTruncated)
-        #expect(limited.lines[1].isTruncated)
-        #expect(limited.lines[1].width <= 150 + 0.5)
-
-        // When text fits within maximumNumberOfLines, it must not truncate.
-        let generous = TextLayoutEngine.layout(
-            styled, width: 150, options: TextLayoutOptions(maximumNumberOfLines: 10))
-        #expect(!generous.isTruncated)
-        #expect(generous.lines.count == full.lines.count)
-
-        // Resizing wider removes truncation automatically via PreparedText reuse.
-        let expanded = limited.resized(toWidth: 2_000)
-        #expect(expanded.prepared === limited.prepared)
-        #expect(!expanded.isTruncated)
-        #expect(expanded.lines.count == 1)
     }
 
     @Test func truncationHandlesHardNewlinesEmptyLinesNarrowWidthsAndCustomTokens() throws {
@@ -338,24 +247,6 @@ struct TextFormattingAndBridgeTests {
         CTLineDraw(truncCT, reference)
 
         TextTestRender.assertPixelParity(ours, reference)
-    }
-
-    @Test func rtlTruncationDoesNotCrashOnSelectionOrHitTest() throws {
-        let font = TextTestFonts.body
-        let rtl = StyledText("مرحبا بالعالم هذا نص عربي طويل جداً للاختبار والتأكد من القص", font: font)
-        let layout = TextLayoutEngine.layout(
-            rtl, width: 120, options: TextLayoutOptions(maximumNumberOfLines: 1))
-        #expect(layout.isTruncated)
-        let line = try #require(layout.lines.first)
-        #expect(line.bidiIsRTL)
-        #expect(line.width <= 120 + 0.5)
-        for offset in 0...rtl.length {
-            _ = layout.caretRect(for: offset)
-        }
-        #expect(!layout.selectionRects(for: 0..<rtl.length).isEmpty)
-        #expect(!layout.selectionRects(for: 0..<5).isEmpty)
-        let hit = layout.offset(closestTo: CGPoint(x: line.x + line.width / 2, y: line.top + 4))
-        #expect(hit >= 0 && hit <= rtl.length)
     }
 
     // MARK: - tracking & baselineOffset

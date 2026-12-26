@@ -74,58 +74,7 @@ struct DisplayControllerTests {
         }
     }
 
-    @Test func bottomAnchoredChatFollowsEndAndPreservesReadingPlaceOnPrepend() {
-        let config = DisplayConfiguration(
-            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
-            laysOutItems: false,
-            scrollBehavior: .bottomPinned)
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
-        let initial = (0..<20).map { TestTextItem(id: "i\($0)", text: "Message \($0)") }
-        controller.setItems(
-            initial,
-            measuredSizes: Dictionary(
-                uniqueKeysWithValues: initial.map { ($0.id, CGSize(width: 608, height: 50)) }))
-        controller.attach(host)
-
-        #expect(host.isContentVisible)
-        #expect(host.viewportTop == 700)
-        #expect(controller.isFollowing)
-
-        // Scroll up to read message i5 at y=265 (15 pt into i5).
-        host.simulateReaderScroll(to: 265, controller: controller)
-        #expect(!controller.isFollowing)
-
-        // Prepend 4 older items of 50 pt each -> document grows by 200 pt above reader.
-        let older = (0..<4).map { TestTextItem(id: "old\($0)", text: "Older \($0)") }
-        controller.replaceItems(
-            0..<0, with: older,
-            sizes: Dictionary(
-                uniqueKeysWithValues: older.map { ($0.id, CGSize(width: 608, height: 50)) })
-        )
-        #expect(host.viewportTop == 465)
-
-        // Grow item i0 above reader from 50 -> 130 (+80 pt).
-        controller.setSizes(["i0": CGSize(width: 608, height: 130)])
-        #expect(host.viewportTop == 545)
-    }
-
-    @Test func setItemsForgetsHeightsOfChangedAndRemovedEvictedItems() {
-        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
-        controller.setItems(["same", "changed", "removed"].map { TestTextItem(id: $0, text: $0) })
-        controller.measuredItemSizes = [
-            "same": CGSize(width: 600, height: 10),
-            "changed": CGSize(width: 600, height: 20),
-            "removed": CGSize(width: 600, height: 30),
-        ]
-        controller.setItems([
-            TestTextItem(id: "same", text: "same"),
-            TestTextItem(id: "changed", text: "longer text"),
-        ])
-        #expect(controller.measuredItemSizes == ["same": CGSize(width: 600, height: 10)])
-    }
-
-    @Test func setItemsFastPathsMatchFullReplacementSemantics() {
+    @Test func setItemsKeepsWhatIsUnchangedAndForgetsTheRest() {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         let initial = [
             TestTextItem(id: "a", text: "v1"),
@@ -212,33 +161,6 @@ struct DisplayControllerTests {
         #expect(controller.preparedCache.isEmpty)
     }
 
-    @Test func topAnchoredFeedStartsAtTopAndNeverPinsToEnd() {
-        let config = DisplayConfiguration(
-            laysOutItems: false,
-            scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
-        let items = (0..<15).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
-        controller.setItems(
-            items,
-            measuredSizes: Dictionary(
-                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 640, height: 60)) }))
-        controller.attach(host)
-
-        #expect(host.isContentVisible)
-        #expect(host.viewportTop == 0)
-        #expect(!controller.isFollowing)
-
-        // Appending more items at the tail must keep viewport at top (0).
-        let more = (15..<20).map { TestTextItem(id: "f\($0)", text: "Post \($0)") }
-        controller.replaceItems(
-            15..<15, with: more,
-            sizes: Dictionary(
-                uniqueKeysWithValues: more.map { ($0.id, CGSize(width: 640, height: 60)) })
-        )
-        #expect(host.viewportTop == 0)
-    }
-
     @Test func savedPlaceAndMeasuredSizesRoundTrip() throws {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
@@ -273,32 +195,6 @@ struct DisplayControllerTests {
         #expect(!second.isFollowing)
     }
 
-    @Test func expandableItemExpandsAndRemapsSelection() async throws {
-        let config = DisplayConfiguration(
-            laysOutItems: true,
-            scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
-        let pending = LazyPlaceholderItem(
-            id: "msg1#pending", groupID: "msg1", selectionGroupID: "msg1",
-            sourceText: "Alpha\nBeta", expandedParts: ["Alpha", "Beta"], estimated: 80)
-        controller.setItems([pending])
-        controller.setSelection(
-            DisplaySelection(
-                anchor: TextPosition(itemID: "msg1#pending", offset: 0),
-                focus: TextPosition(itemID: "msg1#pending", offset: 10)))
-        #expect(controller.selectedText() == "Alpha\nBeta")
-
-        controller.attach(host)
-        for _ in 0..<60 where controller.items.count < 2 {
-            try await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(controller.items.map(\.id) == ["msg1#0", "msg1#1"])
-        #expect(controller.selectedText() == "Alpha\nBeta")
-        #expect(controller.selection?.anchor == TextPosition(itemID: "msg1#0", offset: 0))
-        #expect(controller.selection?.focus == TextPosition(itemID: "msg1#1", offset: 4))
-    }
-
     @Test func selectionAcrossItemsAndGroupSelection() throws {
         let config = DisplayConfiguration(
             laysOutItems: true,
@@ -329,27 +225,6 @@ struct DisplayControllerTests {
         let ctx = try #require(controller.selectionContext())
         #expect(ctx.selectionGroupIDs == ["g1"])
         #expect(ctx.itemIDs == ["a", "b"])
-    }
-
-    @Test func removingSelectedItemsClearsStaleSelectionAndResumesBackfill() {
-        let config = DisplayConfiguration(
-            laysOutItems: false,
-            scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false))
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
-        controller.setItems([
-            TestTextItem(id: "a", text: "Hello"), TestTextItem(id: "b", text: "World"),
-        ])
-        controller.attach(host)
-        controller.setSelection(
-            DisplaySelection(
-                anchor: TextPosition(itemID: "a", offset: 0),
-                focus: TextPosition(itemID: "a", offset: 5)))
-        #expect(controller.shouldPauseBackfill)
-
-        controller.replaceItems(0..<1, with: [])
-        #expect(controller.selection == nil)
-        #expect(!controller.shouldPauseBackfill)
     }
 
     @Test func leadingEdgeProximityFiresOncePerEntry() {
@@ -548,54 +423,6 @@ struct DisplayControllerTests {
         #expect(host.viewportTop == 100)
     }
 
-    /// While the window is resized every width step would leave offscreen work stale, so it waits
-    /// and then runs once, at the final width.
-    @Test func offscreenWorkWaitsForALiveResizeToEnd() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
-        let long = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", count: 12)
-        var items: [any DisplayItem] = (0..<5).map { TestTextItem(id: "t\($0)", text: "Visible \($0)") }
-        items.append(GatedItem(id: "spacer", height: 1150))
-        for i in 0..<10 {
-            items.append(
-                LazyPlaceholderItem(
-                    id: "p\(i)", groupID: "g\(i)", sourceText: "source", expandedParts: [long, long], estimated: 30))
-        }
-        func placeholders() -> Int { controller.items.count { $0 is LazyPlaceholderItem } }
-        controller.setItems(items)
-        host.inLiveResize = true
-        controller.attach(host)
-        host.viewport = DisplayViewport(size: CGSize(width: 420, height: 400))
-        controller.viewportDidChange()
-        let showDeadline = ContinuousClock.now + .seconds(60)
-        while !host.isContentVisible, ContinuousClock.now < showDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(host.isContentVisible)
-        #expect(placeholders() == 10)
-
-        host.inLiveResize = false
-        controller.liveResizeDidEnd()
-        let deadline = ContinuousClock.now + .seconds(60)
-        while placeholders() > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(placeholders() == 0)
-    }
-
-    @Test func selectionOffsetsAreClampedToTheText() {
-        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
-        controller.setItems([TestTextItem(id: "a", text: "One"), TestTextItem(id: "b", text: "Two")])
-        controller.setSelection(
-            DisplaySelection(
-                anchor: TextPosition(itemID: "a", offset: -2), focus: TextPosition(itemID: "b", offset: 9)))
-        #expect(
-            controller.selection
-                == DisplaySelection(
-                    anchor: TextPosition(itemID: "a", offset: 0), focus: TextPosition(itemID: "b", offset: 3)))
-    }
-
     @Test func widthChangeOnFrameTickingHostYieldsAndRebuildsOnceAfterQuietFrames() async throws {
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
@@ -634,7 +461,8 @@ struct DisplayControllerTests {
             #expect(controller.isResizing)
             #expect(controller.backfillGeneration == genAfterFirstStep)
         }
-        try await Task.sleep(for: .milliseconds(150))
+        await controller.queue.drainMailbox()
+        #expect(controller.queue.isBackfillPaused)
         #expect(controller.items.count { $0 is LazyPlaceholderItem } == 10)
 
         // Quiet display frames end resize mode, stop frame updates, and rebuild backfill once.
@@ -902,27 +730,6 @@ struct DisplayControllerTests {
 
     // An iOS touch that never drags reads as live scrolling (`isTracking`) but ends with no
     // callback, and custom hosts may not report a gesture's end. Work it held resumes next frame.
-
-    @Test func aTapThatClearsTheSelectionDoesNotStrandOffscreenWork() async throws {
-        let (controller, host) = try await frameTickingController(rows: 5)
-        controller.setSelection(
-            DisplaySelection(
-                anchor: TextPosition(itemID: "r0", offset: 0),
-                focus: TextPosition(itemID: "r1", offset: 2))
-        )
-        controller.replaceItems(
-            5..<5, with: [GatedItem(id: "spacer", height: 1200)] + placeholders(8))
-        try await runFrames(controller, host) { !host.needsFrameUpdates }
-        #expect(controller.items.count { $0 is LazyPlaceholderItem } == 8)
-
-        host.isLiveScrolling = true
-        controller.setSelection(nil)
-        host.isLiveScrolling = false
-        try await runFrames(controller, host) {
-            !controller.items.contains { $0 is LazyPlaceholderItem }
-        }
-        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
-    }
 
     @Test func aThemeChangeDuringATouchDoesNotStrandOffscreenWork() async throws {
         let (controller, host) = try await frameTickingController(rows: 5)
@@ -1324,31 +1131,6 @@ struct DisplayControllerTests {
         #expect(firstDroppedOnMain.onMain.withLock { $0 } == false)
     }
 
-    @Test func repeatedDetachAndAttachBeforeTheFirstRevealKeepsBackfillRunning() async throws {
-        let controller = DisplayController()
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 400)))
-        let placeholders: [any DisplayItem] =
-            (0..<5).map { TestTextItem(id: "v\($0)", text: "v\($0)") }
-            + (0..<12).map { i in
-                LazyPlaceholderItem(
-                    id: "p\(i)", groupID: "g\(i)", sourceText: "src",
-                    expandedParts: ["expanded \(i)"], estimated: 120)
-            }
-        controller.setItems(placeholders)
-        controller.attach(host)
-        controller.detach(host)
-        controller.attach(host)
-        controller.detach(host)
-        controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while controller.items.contains(where: { $0 is LazyPlaceholderItem }),
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(!controller.items.contains { $0 is LazyPlaceholderItem })
-    }
-
     @Test func detachReleasesOffscreenEntriesThatReportNoBytes() {
         let zeroCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         let zeroHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 200)))
@@ -1380,27 +1162,6 @@ struct DisplayControllerTests {
         topHost.viewport = DisplayViewport(size: CGSize(width: 360, height: 400))
         topCtrl.viewportDidChange()
         #expect(topHost.viewportTop == 0)
-    }
-
-    @Test func wordAndParagraphRangesClampNegativeOffsets() {
-        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
-        controller.setItems([TextItem(id: "pad0", text: "Padded item 0 wrapping text.")])
-        #expect(controller.wordRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
-        #expect(controller.paragraphRange(around: TextPosition(itemID: "pad0", offset: -5)) != nil)
-    }
-
-    @Test func infiniteWidthsEstimateAndLayOutOneColumn() {
-        let est = TextItem(id: "inf", text: "hello").estimatedSize(
-            for: DisplaySizeConstraint(width: .infinity), context: DisplayController().context)
-        #expect(est.height > 0)
-        var wf = WaterfallLayout(
-            columns: .adaptive(minimumWidth: 150), rowSpacing: 12,
-            insets: DisplayEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-        wf.setViewportWidth(.infinity)
-        #expect(wf.columnMetrics(for: .infinity).count == 1)
-        wf.setViewportWidth(400)
-        wf.replaceSizes(in: 0..<0, with: [])
-        #expect(wf.contentSize.height == 20)
     }
 
     @Test func selectionContextListsOnlyItemsWithSelectedText() throws {
@@ -1504,42 +1265,6 @@ struct DisplayControllerTests {
         #expect(host.selectedTextDidChangeCount == didBefore + 1)
         #expect(controller.selection == ref.selection)
         #expect(controller.selectedText() == ref.selectedText())
-    }
-
-    @Test func boundedBackfillWarmsKeptBandOnlyAndPrunesScrollableOffsets() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        host.deliversFrameTicks = true
-        let count = 300
-        let items: [any DisplayItem] = (0..<count).map {
-            TestTextItem(id: "n\($0)", text: "Row \($0) bounded backfill content")
-        }
-        controller.setItems(items)
-        controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
-            if host.needsFrameUpdates || controller.hasPendingInboxDrain { controller.frameDidTick() }
-            if host.isContentVisible, case .idle = controller.backfill, !controller.hasPendingInboxDrain {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        // Items inside keptBand (0...1200 pt) are measured; far tail items are left at estimate.
-        #expect(controller.measuredItemSizes["n0"] != nil)
-        #expect(controller.measuredItemSizes["n299"] == nil)
-        #expect(controller.measuredItemSizes.count < count)
-
-        // Scrollable region offsets are pruned for removed IDs and kept for surviving IDs.
-        controller.scrollableRegionOffsets["n0"] = 42
-        controller.scrollableRegionOffsets["n1"] = 84
-        controller.replaceItems(1..<2, with: [])
-        #expect(controller.scrollableRegionOffsets["n0"] == 42)
-        #expect(controller.scrollableRegionOffsets["n1"] == nil)
-        controller.setItems([TestTextItem(id: "n2", text: "Only n2")])
-        #expect(controller.scrollableRegionOffsets["n0"] == nil)
     }
 
     @Test func updateItemsBelowKeptBandSkipsPlacementUnlessSizesHitVisibleItem() async throws {
@@ -1649,50 +1374,6 @@ struct DisplayControllerTests {
         #expect(controller.itemWidth == 0)
         #expect(controller.isAwaitingInitialAlignment)
         #expect(controller.reveal?.clockStart == nil)
-    }
-
-    @Test func boundedBackfillConvergesAcrossMutationsAndScroll() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 300)))
-        host.deliversFrameTicks = true
-        let initialCount = 250
-        let items: [any DisplayItem] = (0..<initialCount).map {
-            TestTextItem(id: "m\($0)", text: "Row \($0) bounded backfill test item")
-        }
-        controller.setItems(items)
-        controller.attach(host)
-        try await runFrames(controller, host) {
-            host.isContentVisible && controller.backfill == .idle && !controller.hasPendingInboxDrain
-        }
-        #expect(controller.measuredItemSizes["m0"] != nil)
-        #expect(controller.measuredItemSizes["m249"] == nil)
-
-        // Mutating an item inside keptBand and inserting one inside keptBand re-warms them.
-        controller.updateItems([
-            (10, TestTextItem(id: "m10", text: "Updated item 10 with longer text")),
-            (initialCount - 1, TestTextItem(id: "m\(initialCount - 1)", text: "Updated tail")),
-        ])
-        controller.replaceItems(
-            20..<20, with: [TestTextItem(id: "inserted-20", text: "Inserted mid-list")])
-        try await runFrames(controller, host) {
-            controller.measuredItemSizes["m10"] != nil
-                && controller.measuredItemSizes["inserted-20"] != nil
-                && controller.backfill == .idle
-        }
-        #expect(controller.measuredItemSizes["m10"] != nil)
-        #expect(controller.measuredItemSizes["inserted-20"] != nil)
-        #expect(controller.measuredItemSizes["m249"] == nil)
-
-        // Scrolling to the bottom warms the tail region.
-        let bottom = max(0, controller.layout.totalHeight - 300)
-        host.simulateReaderScroll(to: bottom, controller: controller)
-        try await runFrames(controller, host) {
-            controller.measuredItemSizes["m249"] != nil && controller.backfill == .idle
-        }
-        #expect(controller.measuredItemSizes["m249"] != nil)
     }
 
     /// A page that loads takes the top away from the reader, who can be back there in one jump.

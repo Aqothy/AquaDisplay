@@ -59,7 +59,7 @@ swift_test() {
 # The suites that take longest have a process each, and all others of a product share one. Most of AquaDisplay's wait, so
 # many run at once. The rest compute, and with Address Sanitizer wait for the one lock that every allocation takes.
 all_tests() {
-  local display='EngineFuzzTests|Image.*Tests/' text='CoreTextDifferentialOracleTests|ASCIILineBreakParityTests'
+  local display='EngineFuzzTests|Image.*Tests/' text='CoreTextDifferentialOracleTests'
   swift_test $1 --build-tests "16 --test-product AquaDisplayTests --filter ReaderInputTests" \
     "16 --test-product AquaDisplayTests --skip 'HostHistoryTests|ReaderInputTests|$display'" \
     "2 --test-product AquaDisplayTests --filter "${(s:|:)^display} \

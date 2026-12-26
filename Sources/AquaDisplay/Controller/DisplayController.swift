@@ -134,6 +134,7 @@ public final class DisplayController {
     @ObservationIgnored var isScrollingDown = true
     // Initial alignment reveals unconditionally once `revealTimeout` elapses so slow items cannot leave the view blank.
     static let revealTimeout: Duration = .seconds(1)
+    @ObservationIgnored var revealTimeout: Duration = DisplayController.revealTimeout
     enum Activity: Equatable {
         case idle
         case active(quietFramesRemaining: Int, widthChanged: Bool, jumped: Bool)
@@ -384,8 +385,9 @@ public final class DisplayController {
         guard let reveal, reveal.timeoutTask == nil else { return }
         let start = reveal.clockStart ?? .now
         self.reveal?.clockStart = start
+        let timeout = revealTimeout
         self.reveal?.timeoutTask = Task { [weak self] in
-            try? await Task.sleep(until: start + Self.revealTimeout, clock: .continuous)
+            try? await Task.sleep(until: start + timeout, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.alignInitialIfPossible()
         }

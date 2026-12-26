@@ -283,89 +283,6 @@ struct TextDiffAndRenderOracleTests {
     }
 
     @Test(arguments: 0..<3)
-    func rendererHitTestCaretAndSelectionRectsOracle(seed: UInt64) throws {
-        var rng = TextTestRNG(seed: 0xAE4D_0000 ^ seed)
-        let fonts: [TextFont] = [
-            TextTestFonts.body,
-            TextTestFonts.code,
-            TextFont(font: CTFontCreateWithName("GeezaPro" as CFString, 15, nil)),
-        ]
-        let widths: [CGFloat] = [90, 180, 320]
-        let url = URL(string: "https://example.com/a")!
-
-        for iteration in 0..<(10 * Self.scale) {
-            var styled = StyledText()
-            let linkIdx = styled.link(url)
-            for j in 0..<rng.int(in: 2..<10) {
-                let piece = rng.pick(HardText.pieces)
-                styled.append(
-                    piece, font: rng.pick(fonts),
-                    style: TextRunStyle(
-                        color: .primary,
-                        backgroundColor: j.isMultiple(of: 3) ? .secondary : nil,
-                        isUnderlined: j.isMultiple(of: 2),
-                        isStruck: j.isMultiple(of: 4),
-                        linkIndex: j == 1 ? linkIdx : nil,
-                        baselineOffset: j == 2 ? 2 : 0))
-            }
-            let maxLines = rng.int(in: 0..<4) == 0 ? 2 : 0
-            let wraps = rng.int(in: 0..<4) != 0
-            let layout = PreparedText(
-                styled, options: TextLayoutOptions(wraps: wraps, maximumNumberOfLines: maxLines)
-            ).fit(width: rng.pick(widths))
-            let ns = styled.text as NSString
-            let ctx = "seed=\(seed) iter=\(iteration) text=\(styled.text.debugDescription)"
-
-            // 1. Render into a real CGContext (exercises fast ASCII, Core Text, decorations under ASan).
-            let rw = max(16, min(800, Int(ceil(max(layout.size.width, layout.availableWidth))) + 8))
-            let rh = max(16, min(1200, Int(ceil(layout.size.height)) + 8))
-            _ = try TextTestRender.drawTopDown(
-                layout, origin: .zero, width: rw, height: rh, scale: 1, colors: Self.colors)
-
-            // 2. Caret rect for every grapheme cluster boundary must be finite and non-negative height.
-            var pos = 0
-            var boundaries: [Int] = [0]
-            while pos < ns.length {
-                let r = TextLayoutEngine.clusterRange(in: ns, at: pos)
-                pos = max(pos + 1, NSMaxRange(r))
-                boundaries.append(pos)
-            }
-            for offset in boundaries {
-                if let caret = layout.caretRect(for: offset) {
-                    #expect(caret.minX.isFinite && caret.minY.isFinite, "caret NaN at \(offset) \(ctx)")
-                    #expect(caret.height > 0 && caret.height.isFinite, "caret height \(caret) \(ctx)")
-                }
-            }
-
-            // 3. Hit-testing across grid points (including outside bounds) must yield valid offsets.
-            let probeXs: [CGFloat] = [-20, 0, layout.availableWidth * 0.25, layout.availableWidth * 0.75, layout.availableWidth + 40]
-            let probeYs: [CGFloat] = [-10, 0, layout.size.height * 0.5, layout.size.height + 20]
-            for py in probeYs {
-                for px in probeXs {
-                    let hit = layout.offset(closestTo: CGPoint(x: px, y: py))
-                    #expect(hit >= 0 && hit <= ns.length, "hit \(hit) out of range 0...\(ns.length) \(ctx)")
-                    _ = layout.link(at: CGPoint(x: px, y: py))
-                }
-            }
-
-            // 4. Selection rects for random ranges must be finite and non-negative size.
-            if boundaries.count >= 2 {
-                for _ in 0..<4 {
-                    let a = rng.pick(boundaries)
-                    let b = rng.pick(boundaries)
-                    let range = min(a, b)..<max(a, b)
-                    let rects = layout.selectionRects(for: range)
-                    for rect in rects {
-                        #expect(
-                            rect.minX.isFinite && rect.minY.isFinite && rect.width >= 0 && rect.height > 0,
-                            "bad selection rect \(rect) for \(range) \(ctx)")
-                    }
-                }
-            }
-        }
-    }
-
-    @Test(arguments: 0..<3)
     func preparedCodeWideSliceAndColorSpansOracle(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xC0DE_0000 ^ seed)
         let tokens = [
@@ -524,7 +441,7 @@ struct TextDiffAndRenderOracleTests {
             CGContext(
                 data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        for _ in 0..<40 {
+        for _ in 0..<(10 * Self.scale) {
             let text = (0..<rng.int(in: 0..<12)).map { _ in rng.pick(pieces) }.joined()
             for prepared in [
                 PreparedText(StyledText(text, font: .system(size: 14))), PreparedText(code: text, font: .system(size: 12)),

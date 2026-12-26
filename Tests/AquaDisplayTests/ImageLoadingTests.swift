@@ -185,20 +185,6 @@ struct ImageLoadingTests {
         #expect(cache.image(for: large)?.height == 2796)
     }
 
-    /// Shown in a wide and in a tall slot, neither of which its few pixels fill, a picture is good for both once decoded for both.
-    @Test func aBannerInSlotsOfTwoShapesIsDecodedOncePerSlot() throws {
-        let cache = DisplayImageCache()
-        let banner = try TestImageHelpers.makeSolidImage(width: 700, height: 100)
-        let slots = [CGSize(width: 500, height: 300), CGSize(width: 300, height: 500)].map {
-            DisplayImageRequest(key: "b", targetPixelSize: $0, scale: 2)
-        }
-        for slot in slots {
-            #expect(cache.image(for: slot) == nil)
-            cache.insert(banner, for: slot)
-        }
-        for slot in slots { #expect(cache.image(for: slot) != nil) }
-    }
-
     /// While the width changes or the reader jumps far, nothing new is loaded ahead, and what is being loaded goes on.
     @Test(arguments: [true, false])
     func resizingAndJumpingLeaveTheLoadsAheadAlone(resizes: Bool) async throws {

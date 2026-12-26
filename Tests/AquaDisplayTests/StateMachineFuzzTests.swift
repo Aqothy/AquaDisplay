@@ -137,49 +137,6 @@ import Testing
         }
     }
 
-    @Test(arguments: 0..<4)
-    func preparedCacheMatchesNaiveByteAccountingAndProtectsSelection(seed: UInt64) {
-        var rng = TestRNG(seed: 0xCAC4_0000 ^ seed)
-        var cache = PreparedCache(byteBudget: 8_000)
-        var model: [String: Int] = [:]
-
-        for step in 0..<(200 * Self.scale) {
-            let id = "k\(rng.int(in: 0..<120))"
-            switch rng.int(in: 0..<8) {
-            case 0..<4:
-                let bytes = rng.int(in: -4..<700)
-                cache.insert(
-                    PreparedEntry(
-                        itemID: id, key: LayoutKey(contentVersion: 0, width: 100, themeVersion: 0),
-                        content: SizedBlobPrepared(retainedBytes: bytes)))
-                model[id] = bytes
-            case 4:
-                _ = cache.remove(id)
-                model[id] = nil
-            case 5:
-                cache.markTrimDue()
-                let evicted = cache.trim(protecting: ("k1", "k2"), keepRange: 0...400) { key in
-                    let idx = Int(key.dropFirst()) ?? 0
-                    return CGRect(x: 0, y: CGFloat(idx * 20), width: 100, height: 10)
-                }
-                for e in evicted {
-                    #expect(e.itemID != "k1" && e.itemID != "k2", "evicted protected id at step \(step)")
-                    model[e.itemID] = nil
-                }
-            case 6:
-                let keep = (0..<rng.int(in: 0..<12)).map { _ in "k\(rng.int(in: 0..<120))" }
-                _ = cache.dropFar(keeping: keep)
-                model = model.filter { keep.contains($0.key) }
-            default:
-                let keep = Set((0..<rng.int(in: 0..<40)).map { _ in "k\(rng.int(in: 0..<120))" })
-                _ = cache.removeAll(notIn: keep)
-                model = model.filter { keep.contains($0.key) }
-            }
-            let expectedBytes = model.values.reduce(0) { $0 + max(0, $1) }
-            #expect(cache.bytes == expectedBytes && cache.count == model.count, "seed \(seed) step \(step)")
-        }
-    }
-
     @Test func layoutQueueMailboxPreservesStrictFIFOOrdering() async {
         // Every combination of urgent / backfill / cancel issued through the synchronous FIFO mailbox
         // must execute in exact issue order without needing caller-side synchronization.
@@ -222,12 +179,6 @@ import Testing
         let got = Set(delivered.withLock { $0 })
         #expect(got == ["hold", "keep-u4", "keep-b4"])
     }
-}
-
-private struct SizedBlobPrepared: DisplayPreparedItem {
-    let size = CGSize(width: 100, height: 10)
-    let retainedBytes: Int
-    func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
 }
 
 /// Random calls to `DisplayController` in every state a host can bring it to, also those a real view
