@@ -200,6 +200,41 @@ enum ScrollFollowPolicy {
         guard abs(stop - start) > minimumMovement else { return nil }
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
     }
+
+    /// Credits streaming document growth accrued while the reader drags or flings toward the end,
+    /// so reaching the prior end during live growth still re-pins when the gesture settles.
+    struct LiveScrollCredit: Equatable, Sendable {
+        enum Direction: Equatable, Sendable {
+            case none
+            case up
+            case down
+        }
+
+        var direction: Direction = .none
+        var growth: CGFloat = 0
+
+        mutating func noteReaderMove(from: CGFloat, to: CGFloat, endTop: CGFloat) {
+            let start = min(max(from, 0), endTop)
+            let stop = min(max(to, 0), endTop)
+            guard abs(stop - start) > ScrollFollowPolicy.minimumMovement else { return }
+            if stop > start {
+                direction = .down
+            } else {
+                direction = .up
+                growth = 0
+            }
+        }
+
+        mutating func noteEndChange(oldEnd: CGFloat, newEnd: CGFloat, anchorShift: CGFloat) {
+            guard direction != .up else { return }
+            growth = max(0, growth + (newEnd - oldEnd) - anchorShift)
+        }
+
+        func shouldReattach(top: CGFloat, endTop: CGFloat) -> Bool {
+            direction == .down && growth > 0
+                && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
+        }
+    }
 }
 
 extension DisplayMeasuredSizes {

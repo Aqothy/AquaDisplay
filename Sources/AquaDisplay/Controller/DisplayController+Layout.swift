@@ -307,6 +307,7 @@ extension DisplayController {
             return
         }
         clearMeasuredItemSizes()
+        resetLiveScrollCredit()
         // What was prepared at this width before is current again, so nothing will measure it.
         let constraint = layout.constraint(forViewportWidth: viewportWidth)
         for entry in preparedCache.entries.values where entry.key.constraint == constraint {
@@ -343,6 +344,7 @@ extension DisplayController {
     func advanceActivityQuiescence() {
         if !isLiveResizing { liveResizeChangedWidth = false }
         guard !isLiveWidthResizing, !isLiveScrolling else { return }
+        settleLiveScrollCredit()
         switch activity {
         case .idle:
             // Resumes work held by a gesture whose end the host didn't report.
@@ -387,7 +389,21 @@ extension DisplayController {
     /// ``DisplayViewportHost/isLiveScrolling`` turns false.
     public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
+        settleLiveScrollCredit()
         if isLiveWidthResizing || activity.widthChanged { resumeOffscreenWork(waited: false) } else { endActivity() }
+    }
+
+    /// Follows the end again if the gesture that just stopped passed where it would be without what streamed in.
+    private func settleLiveScrollCredit() {
+        let credit = liveScrollCredit
+        guard credit != .init() else { return }
+        resetLiveScrollCredit()
+        guard configuration.scrollBehavior.pinsToEnd, !isFollowing, !isAwaitingInitialAlignment,
+            !hasNonEmptySelection, !items.isEmpty, let viewport = host?.viewport,
+            credit.shouldReattach(top: viewportTop, endTop: endTop(viewport))
+        else { return }
+        onReaderScroll?(.reachedEnd)
+        jumpToEnd()
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
@@ -726,7 +742,8 @@ extension DisplayController {
                         prepared[child.id] = content
                     }
                 }
-                splice(run, with: replacement, sizes: sizes, prepared: prepared)
+                let isGrowth = run.allSatisfy(isNewSinceCredit(at:))
+                splice(run, with: replacement, sizes: sizes, prepared: prepared, isGrowth: isGrowth)
             }
         }
         if shouldSchedule, !runs.isEmpty { scheduleWork() }

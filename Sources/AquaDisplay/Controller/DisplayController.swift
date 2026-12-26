@@ -58,6 +58,9 @@ public final class DisplayController {
     @ObservationIgnored private var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
+    @ObservationIgnored private(set) var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()
+    /// The newest content when ``liveScrollCredit`` was last empty.
+    @ObservationIgnored private var creditedVersion = 0
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
     struct DeferredUpdates: OptionSet {
@@ -436,6 +439,7 @@ public final class DisplayController {
         reveal?.clockStart = nil
         backfill = .idle
         activity = .idle
+        resetLiveScrollCredit()
         liveResizeChangedWidth = false
         hasPendingInboxDrain = false
         setBackfillPaused(false)
@@ -511,8 +515,17 @@ public final class DisplayController {
                 from: from, to: top, endTop: endTop(viewport),
                 isNearBottom: isNearEnd(top: top, viewport))
         {
-            if configuration.scrollBehavior.pinsToEnd { follow.note(scroll) }
+            if configuration.scrollBehavior.pinsToEnd {
+                follow.note(scroll)
+                if isLiveScrolling, !follow.isFollowing {
+                    liveScrollCredit.noteReaderMove(from: from, to: top, endTop: endTop(viewport))
+                } else {
+                    resetLiveScrollCredit()
+                }
+            }
             onReaderScroll?(scroll)
+        } else if !isLiveScrolling {
+            resetLiveScrollCredit()
         }
         updateEndVisibility()
         viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
@@ -595,6 +608,7 @@ public final class DisplayController {
                     let cleared = preparedCache.takeAll()
                     releaseOffMain(consume cleared)
                     clearMeasuredItemSizes()
+                    resetLiveScrollCredit()
                 } else {
                     let newIDs = Set(ids)
                     dropped = preparedCache.removeAll(notIn: newIDs)
@@ -654,12 +668,28 @@ public final class DisplayController {
 
     /// `unseen` are the items whose sizes so far the reader never saw.
     func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int> = []) {
+        let guessed = isLiveScrolling ? unseen.filter { !isNewSinceCredit(at: $0) } : []
+        guard !guessed.isEmpty else { return setSizes(updates, unseen: unseen, isGrowth: true) }
+        setSizes(updates.filter { guessed.contains($0.index) }, unseen: unseen, isGrowth: false)
+        setSizes(updates.filter { !guessed.contains($0.index) }, unseen: unseen, isGrowth: true)
+    }
+
+    private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
         guard !updates.isEmpty else { return }
         let skipPlacement = areUpdatesBelowKeptBand(updates)
-        changeGeometry(preservesIDs: true, unseen: unseen, skipsPlacement: skipPlacement) {
+        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth, skipsPlacement: skipPlacement) {
             layout.setSizes(updates)
         }
     }
+
+    func resetLiveScrollCredit() {
+        liveScrollCredit = .init()
+        creditedVersion = lastContentVersion
+    }
+
+    /// Whether the item came or changed since the credit was last empty. The first real size of any other only
+    /// corrects a guess, so the document didn't grow by it.
+    func isNewSinceCredit(at index: Int) -> Bool { itemVersions[index] > creditedVersion }
 
     private func keptBandBottom() -> CGFloat? {
         guard !isAwaitingInitialAlignment, !isFollowingEnd,
@@ -723,7 +753,7 @@ public final class DisplayController {
 
     func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem]
+        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], isGrowth: Bool = true
     ) {
         beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prepared: prepared) }
         var old: [String: (item: any DisplayItem, version: Int, size: CGSize)] = [:]
@@ -777,13 +807,15 @@ public final class DisplayController {
                 scrollableRegionOffsets.removeValue(forKey: id)
             }
         }
-        changeGeometry(replacingRange: range) {
+        changeGeometry(replacingRange: range, isGrowth: isGrowth) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
             itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
             selectableSpans.forget(after: range.lowerBound)
             layout.replaceSizes(in: range, with: newSizes)
         }
+        // Nor do what they were replaced with, when that gets its real sizes.
+        if !isGrowth { creditedVersion = lastContentVersion }
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume old)
         if !prepared.isEmpty { trimPreparedItems() }
@@ -932,12 +964,14 @@ public final class DisplayController {
         return 1 + (item.selectableUTF16Length(context: context) ?? 0)
     }
 
+    /// `isGrowth` unless the change only replaces guessed sizes with real ones.
     func changeGeometry(
         preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, unseen: Set<Int> = [],
-        skipsPlacement: Bool = false, _ change: () -> Void
+        isGrowth: Bool = true, skipsPlacement: Bool = false, _ change: () -> Void
     ) {
         let follows = isFollowingEnd
         let top = viewportTop
+        let oldEnd = host?.viewport.map { endTop($0) }
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
@@ -962,6 +996,10 @@ public final class DisplayController {
                 let target = place.flatMap { offset(for: $0) } ?? top
                 // Hosts keep a live scroll's position past an edge, which only a stretch needs.
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
+                if isGrowth, isLiveScrolling, configuration.scrollBehavior.pinsToEnd, let oldEnd {
+                    liveScrollCredit.noteEndChange(
+                        oldEnd: oldEnd, newEnd: endTop(viewport), anchorShift: baselineTop - top)
+                }
             }
         } else {
             let place = lostPlace ?? place
@@ -979,6 +1017,7 @@ public final class DisplayController {
     public func jumpToEnd() {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
+        resetLiveScrollCredit()
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
@@ -1017,6 +1056,7 @@ public final class DisplayController {
         reveal?.opensAtEnd = false
         reveal?.pendingRestore = DisplaySavedPlace(
             anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
+        resetLiveScrollCredit()
         unseenJump = nil
         var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
         guard let host, let viewport = host.viewport else {

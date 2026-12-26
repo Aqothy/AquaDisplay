@@ -1695,6 +1695,169 @@ struct DisplayControllerTests {
         #expect(controller.measuredItemSizes["m249"] != nil)
     }
 
+    @Test func liveScrollCreditPolicy() {
+        var credit = ScrollFollowPolicy.LiveScrollCredit()
+        // Growth before the first pixel of a downward drag still counts once moving down.
+        credit.noteEndChange(oldEnd: 700, newEnd: 760, anchorShift: 0)
+        #expect(!credit.shouldReattach(top: 690, endTop: 760))
+        credit.noteReaderMove(from: 200, to: 690, endTop: 760)
+        #expect(credit.shouldReattach(top: 690, endTop: 760))
+        #expect(!credit.shouldReattach(top: 670, endTop: 760))
+
+        // Anchor shift from a prepend cancels out the matching end growth.
+        var prepend = ScrollFollowPolicy.LiveScrollCredit()
+        prepend.noteReaderMove(from: 200, to: 400, endTop: 700)
+        prepend.noteEndChange(oldEnd: 700, newEnd: 950, anchorShift: 250)
+        #expect(prepend.growth == 0)
+        #expect(!prepend.shouldReattach(top: 650, endTop: 950))
+
+        // Pulling up clears credit and ignores subsequent growth even after a tiny downward jitter.
+        var pulledUp = ScrollFollowPolicy.LiveScrollCredit()
+        pulledUp.noteReaderMove(from: 700, to: 690, endTop: 700)
+        pulledUp.noteEndChange(oldEnd: 700, newEnd: 1200, anchorShift: 0)
+        pulledUp.noteReaderMove(from: 690, to: 692, endTop: 1200)
+        #expect(pulledUp.growth == 0)
+        #expect(!pulledUp.shouldReattach(top: 692, endTop: 1200))
+
+        // Document shrink clamps credit at zero.
+        var shrunk = ScrollFollowPolicy.LiveScrollCredit()
+        shrunk.noteReaderMove(from: 200, to: 500, endTop: 700)
+        shrunk.noteEndChange(oldEnd: 700, newEnd: 750, anchorShift: 0)
+        shrunk.noteEndChange(oldEnd: 750, newEnd: 600, anchorShift: 0)
+        #expect(shrunk.growth == 0)
+    }
+
+    @Test func streamingMomentumCreditReattachesOnDownwardFlingOnly() {
+        let config = DisplayConfiguration(
+            layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
+            laysOutItems: false,
+            scrollBehavior: .bottomPinned)
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 640, height: 300)))
+        var readerEvents: [ScrollFollowPolicy.ReaderScroll] = []
+        controller.onReaderScroll = { readerEvents.append($0) }
+        let initial = (0..<20).map { TestTextItem(id: "m\($0)", text: "Message \($0)") }
+        controller.setItems(
+            initial,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: initial.map { ($0.id, CGSize(width: 608, height: 50)) }))
+        controller.attach(host)
+        #expect(host.viewportTop == 700)
+        #expect(controller.isFollowing)
+
+        // Detach by scrolling up to y=200.
+        host.simulateReaderScroll(to: 200, controller: controller)
+        #expect(!controller.isFollowing)
+
+        // Fling down toward the old end (700) while streaming appends +300 pt (new end = 1000).
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: 450, controller: controller)
+        let streamed = (20..<26).map { TestTextItem(id: "m\($0)", text: "Streamed \($0)") }
+        controller.replaceItems(
+            20..<20, with: streamed,
+            sizes: Dictionary(
+                uniqueKeysWithValues: streamed.map { ($0.id, CGSize(width: 608, height: 50)) }))
+        host.simulateReaderScroll(to: 690, controller: controller)
+        // Must not fight the active gesture before it settles.
+        #expect(!controller.isFollowing)
+        #expect(host.viewportTop == 690)
+
+        readerEvents.removeAll()
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(controller.isFollowing)
+        #expect(host.viewportTop == 1000)
+        #expect(readerEvents == [.reachedEnd])
+
+        // Pulling UP 10 pt from the bottom while streaming +200 pt must stay detached on release.
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: 990, controller: controller)
+        #expect(!controller.isFollowing)
+        controller.setSizes(["m25": CGSize(width: 608, height: 250)])
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(!controller.isFollowing)
+        #expect(host.viewportTop == 990)
+
+        // Prepending +300 pt above the reader during a downward fling does not fabricate credit.
+        host.simulateReaderScroll(to: 400, controller: controller)
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: 500, controller: controller)
+        let older = (0..<6).map { TestTextItem(id: "old\($0)", text: "Older \($0)") }
+        controller.replaceItems(
+            0..<0, with: older,
+            sizes: Dictionary(
+                uniqueKeysWithValues: older.map { ($0.id, CGSize(width: 608, height: 50)) }))
+        // Anchor shifted viewport 500 -> 800; new end is 1500.
+        #expect(host.viewportTop == 800)
+        host.simulateReaderScroll(to: 900, controller: controller)
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(!controller.isFollowing)
+        #expect(host.viewportTop == 900)
+
+        // Active non-empty selection suppresses momentum credit reattach.
+        let endBeforeSelection = controller.endTop(DisplayViewport(size: CGSize(width: 640, height: 300)))
+        controller.setSelection(
+            DisplaySelection(
+                anchor: TextPosition(itemID: "m10", offset: 0),
+                focus: TextPosition(itemID: "m10", offset: 5)))
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: endBeforeSelection - 100, controller: controller)
+        controller.setSizes(["m25": CGSize(width: 608, height: 450)])
+        host.simulateReaderScroll(to: endBeforeSelection - 10, controller: controller)
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(!controller.isFollowing)
+    }
+
+    /// A fling ends at the end if it passed where the end would be without what streamed in meanwhile. Rows that only
+    /// get their real heights, however wrong the guesses were, neither help nor hinder that.
+    @Test(arguments: 0..<60)
+    func aFlingFollowsAgainOnlyPastTheEndItAimedAt(seed: UInt64) {
+        var rng = TestRNG(seed: seed)
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .bottomPinned))
+        let viewport = DisplayViewport(size: CGSize(width: 600, height: 300))
+        let host = FakeDisplayHost(viewport: viewport)
+        func row(_ id: String) -> GuessedRow {
+            GuessedRow(id: id, guess: CGFloat(rng.int(in: 20..<600)), height: CGFloat(rng.int(in: 20..<600)))
+        }
+        let hasGroups = rng.chance(50)
+        var items: [any DisplayItem] = (0..<40).map { index in
+            guard hasGroups, index % 3 == 1 else { return row("\(index)") }
+            return GuessedRows(id: "\(index)", guess: 50, rows: (0..<4).map { row("\(index)#\($0)") })
+        }
+        items.append(row("end"))
+        controller.setItems(items)
+        controller.attach(host)
+        controller.reveal?.clockStart = .now - .seconds(5)
+        controller.alignInitialIfPossible()
+        controller.scrollToItem("\(rng.int(in: 0..<13) * 3)")
+        #expect(!controller.isFollowing)
+
+        host.isLiveScrolling = true
+        for step in 0..<rng.int(in: 1..<25) {
+            if rng.chance(30) {
+                let new = row("new\(step)")
+                // Parts of a group that opened can't be told from a row that came without its height.
+                let sizes = hasGroups || rng.chance(50) ? [new.id: CGSize(width: 600, height: new.height)] : [:]
+                controller.replaceItems(controller.items.count..<controller.items.count, with: [new], sizes: sizes)
+            }
+            let top = min(controller.viewportTop + CGFloat(rng.int(in: 1..<1_500)), controller.endTop(viewport))
+            host.simulateReaderScroll(to: top, controller: controller)
+            controller.ensureVisibleItemsReady(in: controller.viewRect(viewport))
+        }
+        func bottom(_ index: Int) -> CGFloat { controller.layout.frame(forItemAt: index).maxY }
+        let growth = bottom(controller.items.count - 1) - bottom(controller.index(forItemID: "end") ?? 0)
+        let (top, end) = (controller.viewportTop, controller.endTop(viewport))
+        let follows = controller.isFollowing || (growth > 0 && end - growth - top <= ScrollFollowPolicy.nearEndDistance)
+
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(controller.isFollowing == follows, "at \(top), end \(end), of which \(growth) are new")
+        #expect(controller.viewportTop == (follows ? controller.endTop(viewport) : top))
+    }
+
     /// A page that loads takes the top away from the reader, who can be back there in one jump.
     @Test func theLeadingEdgeFiresAgainAfterEachPage() {
         let controller = DisplayController(
@@ -1716,6 +1879,38 @@ struct DisplayControllerTests {
             #expect(hits == page)
             load(page: page)
         }
+    }
+}
+
+/// A row whose real height is known only once it is prepared.
+private struct GuessedRow: DisplayItem, Equatable {
+    let id: String
+    let guess: CGFloat
+    let height: CGFloat
+
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: guess)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: height)
+    }
+}
+
+private struct GuessedRows: ExpandableDisplayItem, Equatable {
+    let id: String
+    let guess: CGFloat
+    let rows: [GuessedRow]
+
+    func expand(context: DisplayContext) -> [any DisplayItem] { rows }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: guess)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: guess)
     }
 }
 
