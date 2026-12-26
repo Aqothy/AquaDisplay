@@ -18,7 +18,7 @@ public enum DisplayRasterizer {
         (isWideGamut ? CGColorSpace(name: CGColorSpace.displayP3) : nil) ?? defaultColorSpace
     }
 
-    /// Rasterizes `rect` (in `item`'s top-down coordinates) into a color-space-tagged `IOSurface`.
+    /// Rasterizes `rect` (in `item`'s top-down coordinates) into a color-space-tagged `IOSurface` of that size.
     ///
     /// Returns `nil` if `rect` has non-positive pixel dimensions or the surface cannot be created.
     public static func rasterize(
@@ -31,7 +31,7 @@ public enum DisplayRasterizer {
         BandRasterizer.bitmap(
             BandRaster(
                 content: item, appearance: appearance, rect: rect, scale: scale,
-                colorSpace: colorSpace))?.surface
+                colorSpace: colorSpace), isPooled: false)?.surface
     }
 }
 
@@ -67,7 +67,8 @@ enum BandRasterizer {
     fileprivate static let bytesPerPixel = 4
     fileprivate static let bitsPerComponent = 8
 
-    static func bitmap(_ raster: BandRaster) -> BandBitmap? {
+    /// A surface from the pool, where it returns, can be larger than the band.
+    static func bitmap(_ raster: BandRaster, isPooled: Bool = true) -> BandBitmap? {
         guard raster.scale.isFinite, raster.scale > 0,
             !raster.rect.isNull, !raster.rect.isInfinite,
             raster.rect.width.isFinite, raster.rect.height.isFinite,
@@ -82,17 +83,20 @@ enum BandRasterizer {
         else { return nil }
         let width = Int(rawWidth)
         let height = Int(rawHeight)
+        let pool = BandSurfacePool.shared
         guard
-            let acquired = BandSurfacePool.shared.acquire(
-                width: width, height: height, colorSpace: raster.colorSpace)
+            let acquired = isPooled
+                ? pool.acquire(width: width, height: height, colorSpace: raster.colorSpace)
+                : pool.makeSurface(width: width, height: height, ColorSpaceKey(colorSpace: raster.colorSpace))
         else { return nil }
         let surface = acquired.surface
         surface.lock(options: [], seed: nil)
         defer { surface.unlock(options: [], seed: nil) }
         // Fresh IOSurfaces are VM zero-filled by XNU; recycled ones carry old pixels. Only the first `height`
-        // rows are drawn and shown: a surface larger than the band (size buckets) shows its top-left corner.
+        // rows are drawn and shown: a surface larger than the band (size buckets) shows its top-left corner. At a
+        // fraction of a pixel, the row below shows too.
         if acquired.recycled {
-            memset(surface.baseAddress, 0, surface.bytesPerRow * height)
+            memset(surface.baseAddress, 0, surface.bytesPerRow * min(height + 1, surface.height))
         }
         guard
             let context = CGContext(
@@ -107,9 +111,13 @@ enum BandRasterizer {
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         context.translateBy(x: -raster.rect.minX, y: -raster.rect.minY)
-        raster.content.draw(
-            in: context, clip: raster.rect,
-            displayContext: DisplayContext(appearance: raster.appearance))
+        if let text = raster.content as? TextItem.Prepared {
+            text.draw(in: context, clip: raster.rect, colors: raster.appearance.colors, isBlank: true)
+        } else {
+            raster.content.draw(
+                in: context, clip: raster.rect,
+                displayContext: DisplayContext(appearance: raster.appearance))
+        }
         context.flush()
         return BandBitmap(surface: surface, colorSpaceKey: acquired.colorSpaceKey)
     }
@@ -131,10 +139,10 @@ enum BandRasterizer {
 
 // Retired band surfaces, reused before the kernel has to create, zero-fill and later tear down new ones
 // (IOSurface creation, first-touch page faults and dealloc were ~25% of band raster time on an iPhone 14).
-// Sizes round up to 128 px buckets so bands of different items share surfaces. Bounded to 64 MB (a live
-// resize retires and redraws every visible band each frame; 24 MB still created ~10x more surfaces), emptied
-// after 2 s without traffic and on memory warnings; a surface the render server still reads (`isInUse`)
-// is never handed out.
+// Sizes round up to 128 px buckets so bands of different items share surfaces, and heights up to 256 px to 64 px
+// buckets, which take less memory for short rows. Bounded to 64 MB (a live resize retires and redraws every visible
+// band each frame; 24 MB still created ~10x more surfaces), emptied after 2 s without traffic and on memory
+// warnings; a surface the render server still reads (`isInUse`) is never handed out.
 private final class BandSurfacePool: @unchecked Sendable {
     static let shared = BandSurfacePool()
 
@@ -157,25 +165,31 @@ private final class BandSurfacePool: @unchecked Sendable {
     private static let maxBytes = 64 * 1024 * 1024
     private static let idleDrainDelay: Duration = .seconds(2)
     private static let bucket = 128
+    private static let shortBucket = 64
     private let state = Mutex<State>(State())
 
-    private static func bucketed(_ pixels: Int, max maxPixels: Int) -> Int {
+    private static func bucketed(_ pixels: Int, to bucket: Int, max maxPixels: Int) -> Int {
         min(maxPixels, (pixels + bucket - 1) / bucket * bucket)
     }
 
-    func acquire(
-        width: Int, height: Int, colorSpace: CGColorSpace
-    ) -> (surface: IOSurface, recycled: Bool, colorSpaceKey: ColorSpaceKey)? {
+    typealias Acquired = (surface: IOSurface, recycled: Bool, colorSpaceKey: ColorSpaceKey)
+
+    func acquire(width: Int, height: Int, colorSpace: CGColorSpace) -> Acquired? {
         let key = ColorSpaceKey(colorSpace: colorSpace)
-        let width = Self.bucketed(width, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth)))
-        let height = Self.bucketed(height, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight)))
+        let isShort = height <= 2 * Self.bucket
+        let width = Self.bucketed(width, to: Self.bucket, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth)))
+        let height = Self.bucketed(
+            height, to: isShort ? Self.shortBucket : Self.bucket, max: Int(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight)))
         let hit: IOSurface? = state.withLock { st in
-            guard
-                let index = st.entries.lastIndex(where: {
+            func newest(height: Int) -> Int? {
+                st.entries.lastIndex {
                     $0.width == width && $0.height == height
                         && $0.colorSpaceKey == key
                         && !$0.surface.isInUse
-                })
+                }
+            }
+            // The next size will do for a short band: finer sizes would else make more surfaces.
+            guard let index = newest(height: height) ?? (isShort ? newest(height: height + Self.shortBucket) : nil)
             else { return nil }
             let entry = st.entries.remove(at: index)
             st.totalBytes -= entry.bytes
@@ -183,6 +197,10 @@ private final class BandSurfacePool: @unchecked Sendable {
             return entry.surface
         }
         if let hit { return (hit, true, key) }
+        return makeSurface(width: width, height: height, key)
+    }
+
+    func makeSurface(width: Int, height: Int, _ key: ColorSpaceKey) -> Acquired? {
         guard
             let surface = IOSurface(properties: [
                 .width: width, .height: height, .bytesPerElement: BandRasterizer.bytesPerPixel,
@@ -292,7 +310,7 @@ final class FrameBandDraws {
 
     func draw() {
         guard !rasters.isEmpty else { return }
-        let bitmaps = concurrentMap(rasters, BandRasterizer.bitmap)
+        let bitmaps = concurrentMap(rasters) { BandRasterizer.bitmap($0) }
         var skipped: [BandBitmap] = []
         for (index, entry) in bands.enumerated() {
             if entry.band.generation == entry.generation {

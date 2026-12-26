@@ -21,9 +21,11 @@ public enum TextRenderer {
     ///     and horizontally slice wide monospaced code lines.
     ///   - colors: Palette used to resolve semantic and dynamic ``TextColor`` values.
     ///   - context: A top-down Core Graphics context to draw into.
+    ///   - isBlank: Whether nothing is drawn yet where the text goes. Translucent text then draws as fast as
+    ///     opaque text, and no darker where letters touch, but would cut holes into anything beneath it.
     public static func draw(
         _ layout: TextLayout, at origin: CGPoint, clip: CGRect, colors: any TextColorResolving,
-        in context: CGContext
+        in context: CGContext, isBlank: Bool = false
     ) {
         let local = clip.offsetBy(dx: -origin.x, dy: -origin.y)
         let overhang = layout.prepared.overhang
@@ -33,6 +35,8 @@ public enum TextRenderer {
 
         context.saveGState()
         context.translateBy(x: origin.x, y: origin.y)
+        // Lines can reach into each other, so one decoration is beneath them all.
+        let isBlank = isBlank && !layout.lines[visibleIndices].contains(where: \.hasInlineDecorations)
 
         let prepared = layout.prepared
         let ns = prepared.text as NSString
@@ -79,7 +83,7 @@ public enum TextRenderer {
                         drawFastASCIIProseLine(
                             ns: ns, range: sliceRange, originX: line.x + slice.firstX,
                             tabOriginX: line.x, baseline: line.baseline, runs: runs, clip: local, colors: colors,
-                            tableFor: tableFor, in: context)
+                            isBlank: isBlank, tableFor: tableFor, in: context)
                     {
                         continue
                     }
@@ -88,7 +92,7 @@ public enum TextRenderer {
                             of: ns, range: sliceRange, runs: runs, colors: colors)
                         drawCTLine(
                             CTLineCreateWithAttributedString(attr),
-                            x: line.x + slice.firstX, baseline: line.baseline, in: context)
+                            x: line.x + slice.firstX, baseline: line.baseline, isBlank: isBlank, in: context)
                         continue
                     }
                 }
@@ -99,8 +103,8 @@ public enum TextRenderer {
                 !line.range.isEmpty, line.range.count <= 1_024,
                 drawFastASCIIProseLine(
                     ns: ns, range: line.range, originX: line.x, tabOriginX: line.x,
-                    baseline: line.baseline, runs: runs, clip: local, colors: colors, tableFor: tableFor,
-                    in: context)
+                    baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank,
+                    tableFor: tableFor, in: context)
             {
                 continue
             }
@@ -120,7 +124,7 @@ public enum TextRenderer {
                 around: {
                     // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically
                     // to Core Text.
-                    drawCTLine(ctLine, x: line.x, baseline: line.baseline, in: context)
+                    drawCTLine(ctLine, x: line.x, baseline: line.baseline, isBlank: isBlank, in: context)
                 }, clip: local, colors: colors, in: context)
         }
 
@@ -142,14 +146,29 @@ public enum TextRenderer {
     }
 
     private static func drawCTLine(
-        _ ctLine: CTLine, x: CGFloat, baseline: CGFloat, in context: CGContext
+        _ ctLine: CTLine, x: CGFloat, baseline: CGFloat, isBlank: Bool, in context: CGContext
     ) {
         context.saveGState()
+        if isBlank, !hasColorGlyphs(ctLine) { context.setBlendMode(.copy) }
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
         context.textPosition = CGPoint(x: x, y: -baseline)
         CTLineDraw(ctLine, context)
         context.restoreGState()
+    }
+
+    // Replacing what is beneath translucent glyphs takes half as long as mixing them with it. Color glyphs are pictures,
+    // whose empty corners would replace it too.
+    private static func hasColorGlyphs(_ font: CTFont) -> Bool {
+        CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+    }
+
+    private static func hasColorGlyphs(_ ctLine: CTLine) -> Bool {
+        (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []).contains { run in
+            let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName as String] as CFTypeRef?
+            guard let font, CFGetTypeID(font) == CTFontGetTypeID() else { return true }
+            return hasColorGlyphs(unsafeDowncast(font, to: CTFont.self))
+        }
     }
 
     private struct ASCIICodeSlice {
@@ -232,7 +251,7 @@ public enum TextRenderer {
     // positions as CTLineDraw without shaping the line (1.6-2.3x faster bands on E-cores).
     private static func drawFastASCIIProseLine(
         ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
-        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving,
+        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, isBlank: Bool,
         tableFor: (CTFont) -> FontWidthTable, in context: CGContext
     ) -> Bool {
         var lineEnd = range.upperBound
@@ -354,6 +373,7 @@ public enum TextRenderer {
                             let glyph = glyphs.baseAddress, let position = positions.baseAddress
                         else { continue }
                         context.setFillColor(color)
+                        if isBlank { context.setBlendMode(hasColorGlyphs(dr.table.font) ? .normal : .copy) }
                         CTFontDrawGlyphs(dr.table.font, glyph + start, position + start, end - start, context)
                     }
                 }

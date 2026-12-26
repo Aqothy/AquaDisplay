@@ -120,13 +120,13 @@ enum TextTestRender {
 
     static func drawTopDown(
         _ layout: TextLayout, origin: CGPoint, width: Int, height: Int, scale: Int,
-        colors: any TextColorResolving
+        colors: any TextColorResolving, isBlank: Bool = false
     ) throws -> CGContext {
         let ctx = try #require(topDownContext(width: width, height: height, scale: scale))
         let clip = CGRect(
             x: 0, y: 0, width: CGFloat(width) / CGFloat(scale),
             height: CGFloat(height) / CGFloat(scale))
-        TextRenderer.draw(layout, at: origin, clip: clip, colors: colors, in: ctx)
+        TextRenderer.draw(layout, at: origin, clip: clip, colors: colors, in: ctx, isBlank: isBlank)
         return ctx
     }
 

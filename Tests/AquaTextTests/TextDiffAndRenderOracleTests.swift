@@ -462,6 +462,52 @@ struct TextDiffAndRenderOracleTests {
         }
     }
 
+    /// The faster way to draw on nothing gives the picture that the usual one does.
+    @Test(arguments: 0..<UInt64(8))
+    func textOnABlankContextLooksTheSame(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0xB1A2_0000 ^ seed)
+        // Opaque text is the same even where its lines overlap. Translucent text is darker there, drawn the usual way.
+        let isOpaque = seed.isMultiple(of: 2)
+        func color(alpha: Double) -> CGColor {
+            CGColor(
+                srgbRed: rng.pick([0, 0.6]), green: rng.pick([0, 0.4]), blue: rng.pick([0, 1]), alpha: isOpaque ? 1 : alpha)
+        }
+        let colors = TextColorMap(primary: color(alpha: 0.85), secondary: color(alpha: 0.5), tertiary: color(alpha: 0.25))
+        let emoji = TextFont(font: CTFontCreateWithName("AppleColorEmoji" as CFString, 15, nil))
+        var drawn = 0
+        for _ in 0..<6 {
+            var text = StyledText()
+            // Lines of ASCII draw in a way of their own.
+            let pieces = rng.pick([HardText.pieces, HardText.pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }])
+            let fonts = [TextTestFonts.body, TextTestFonts.body, TextTestFonts.code, rng.pick([TextTestFonts.code, emoji])]
+            let isDecorated = rng.int(in: 0..<2) == 0
+            for _ in 0..<rng.int(in: 1..<20) {
+                var style = TextRunStyle(color: rng.pick([.primary, .primary, .secondary, .tertiary]))
+                if isDecorated, rng.int(in: 0..<4) == 0 { style.backgroundColor = .tertiary }
+                text.append(rng.pick(pieces), font: rng.pick(fonts), style: style)
+            }
+            let layout = TextLayoutEngine.layout(
+                text, width: 260, options: TextLayoutOptions(fixedLineHeight: isOpaque ? 8 : nil))
+            let height = min(200, Int(layout.size.height) + 30)
+            func picture(isBlank: Bool) throws -> [UInt8] {
+                TextTestRender.pixels(
+                    try TextTestRender.drawTopDown(
+                        layout, origin: CGPoint(x: 10, y: 10), width: 280, height: height, scale: 1, colors: colors,
+                        isBlank: isBlank))
+            }
+            // While other threads draw, Core Graphics now and then puts a word a fraction of a pixel aside, drawn either
+            // way (seen on a simulator). What the flag does would show every time.
+            var differing = Int.max
+            for _ in 0..<3 where differing > 0 {
+                let usual = try picture(isBlank: false)
+                if usual.contains(where: { $0 != 0 }) { drawn += 1 }
+                differing = TextTestRender.differing(usual, try picture(isBlank: true), tolerance: 2)
+            }
+            #expect(differing <= (isOpaque ? 0 : 24))
+        }
+        #expect(drawn >= 5)
+    }
+
     /// Sizes no one means to pass, but a view being laid out can: nothing may crash.
     @Test(arguments: 0..<UInt64(6))
     func anySizeCanBeLaidOutAndDrawn(seed: UInt64) throws {

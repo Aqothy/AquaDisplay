@@ -241,9 +241,12 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         }
 
         func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            draw(in: context, clip: clip, colors: displayContext.colors, isBlank: false)
+        }
+
+        func draw(in context: CGContext, clip: CGRect, colors: any TextColorResolving, isBlank: Bool) {
             guard layout.length > 0 else { return }
-            TextRenderer.draw(
-                layout, at: origin, clip: clip, colors: displayContext.colors, in: context)
+            TextRenderer.draw(layout, at: origin, clip: clip, colors: colors, in: context, isBlank: isBlank)
         }
 
         func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat {

@@ -202,6 +202,61 @@ struct BandPlacementTests {
         #expect(try #require(BandRasterizer.bitmap(wide)).surface.surfaceID != fresh.surface.surfaceID)
     }
 
+    private func fill(height: CGFloat) throws -> BandBitmap {
+        struct Fill: DisplayPreparedItem {
+            let size: CGSize
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+                context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+                context.fill(clip)
+            }
+        }
+        let size = CGSize(width: 100, height: height)
+        return try #require(
+            BandRasterizer.bitmap(
+                BandRaster(
+                    content: Fill(size: size), appearance: .testAppearance, rect: CGRect(origin: .zero, size: size),
+                    scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace)))
+    }
+
+    /// At a fraction of a pixel, the row of pixels below a band shows too.
+    @Test func theRowBelowABandIsClear() throws {
+        BandRasterizer.drainSurfacePool()
+        defer { BandRasterizer.drainSurfacePool() }
+        let tall = try fill(height: 60)
+        BandRasterizer.recycle([tall])
+        let short = try fill(height: 40)
+        #expect(short.surface.surfaceID == tall.surface.surfaceID)
+        short.surface.lock(options: .readOnly, seed: nil)
+        defer { short.surface.unlock(options: .readOnly, seed: nil) }
+        let row = { UnsafeRawBufferPointer(start: short.surface.baseAddress + $0 * short.surface.bytesPerRow, count: 800) }
+        #expect(row(79).contains { $0 != 0 })
+        #expect(row(80).allSatisfy { $0 == 0 })
+    }
+
+    /// Finer sizes for short bands take less memory. They must not make more surfaces: the next size will do.
+    @Test func aShortBandUsesASurfaceOfTheNextSize() throws {
+        BandRasterizer.drainSurfacePool()
+        defer { BandRasterizer.drainSurfacePool() }
+        let heights: [CGFloat] = [20, 40, 90, 120]
+        let bands = try heights.map(fill)
+        #expect(bands.map(\.surface.height) == [64, 128, 192, 256])
+        BandRasterizer.recycle([bands[1]])
+        #expect(try fill(height: 20).surface.surfaceID == bands[1].surface.surfaceID)
+        // Its own size comes first, and one twice as large would waste too much.
+        BandRasterizer.recycle([bands[0], bands[1]])
+        #expect(try fill(height: 20).surface.surfaceID == bands[0].surface.surfaceID)
+        BandRasterizer.drainSurfacePool()
+        BandRasterizer.recycle([bands[2]])
+        #expect(try fill(height: 20).surface.surfaceID != bands[2].surface.surfaceID)
+    }
+
+    @Test func aSurfaceForAppsHasTheSizeTheyAskedFor() throws {
+        let item = EmptyPreparedItem(width: 100, height: 20)
+        let surface = try #require(
+            DisplayRasterizer.rasterize(item, rect: CGRect(x: 0, y: 0, width: 100, height: 20), scale: 2))
+        #expect(surface.width == 200 && surface.height == 40)
+    }
+
     private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
         let context = DisplayContext(appearance: .testAppearance)
         let item = TestTextItem(id: "row", text: text)
