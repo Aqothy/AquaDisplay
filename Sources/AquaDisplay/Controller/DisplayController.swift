@@ -578,9 +578,15 @@ public final class DisplayController {
     /// Replaces the full item list while preserving cached prepared items and scroll anchoring for
     /// items whose ID and content did not change.
     ///
+    /// Common incremental edits (no-ops, in-place content updates, and single-range inserts or
+    /// deletions such as appends and prepends) automatically route to the faster ``updateItems(_:sizes:prepared:)``
+    /// and ``replaceItems(_:with:sizes:prepared:)`` paths so callers don't pay a full index and
+    /// layout rebuild.
+    ///
     /// Pass `measuredSizes` when you already know exact item sizes for the current constraint.
     /// Removed items have their cached prepared entries released off the main thread.
     public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
+        if measuredSizes.isEmpty, routeIncrementalSetItems(newItems) { return }
         updating {
             let ids = newItems.map(\.id)
             let oldIndices = itemIndex.indices(of: ids)
@@ -669,6 +675,58 @@ public final class DisplayController {
             }
             requestWork()
         }
+    }
+
+    private func routeIncrementalSetItems(_ newItems: [any DisplayItem]) -> Bool {
+        guard !items.isEmpty, !newItems.isEmpty, !itemIndex.hasDuplicateIDs else { return false }
+        let oldCount = items.count
+        let newCount = newItems.count
+        let minCount = min(oldCount, newCount)
+        var prefix = 0
+        while prefix < minCount,
+            items[prefix].id == newItems[prefix].id,
+            items[prefix].groupID == newItems[prefix].groupID,
+            items[prefix].isContentEqual(to: newItems[prefix])
+        {
+            prefix += 1
+        }
+        if prefix == oldCount, prefix == newCount { return true }
+        var suffix = 0
+        while suffix < minCount - prefix,
+            items[oldCount - 1 - suffix].id == newItems[newCount - 1 - suffix].id,
+            items[oldCount - 1 - suffix].groupID == newItems[newCount - 1 - suffix].groupID,
+            items[oldCount - 1 - suffix].isContentEqual(to: newItems[newCount - 1 - suffix])
+        {
+            suffix += 1
+        }
+        let oldRange = prefix..<(oldCount - suffix)
+        let newRange = prefix..<(newCount - suffix)
+        if oldRange.count == newRange.count {
+            for offset in 0..<oldRange.count
+            where items[oldRange.lowerBound + offset].id != newItems[newRange.lowerBound + offset].id {
+                return false
+            }
+            var updates: [(index: Int, item: any DisplayItem)] = []
+            updates.reserveCapacity(oldRange.count)
+            for i in oldRange
+            where !items[i].isContentEqual(to: newItems[i]) || items[i].groupID != newItems[i].groupID {
+                updates.append((i, newItems[i]))
+            }
+            updateItems(updates)
+            return true
+        }
+        if oldRange.isEmpty {
+            guard newRange.allSatisfy({ itemIndex.index(for: newItems[$0].id) == nil }) else {
+                return false
+            }
+            replaceItems(oldRange, with: Array(newItems[newRange]))
+            return true
+        }
+        if newRange.isEmpty {
+            replaceItems(oldRange, with: [])
+            return true
+        }
+        return false
     }
 
     /// Updates item sizes in ``layout`` while keeping the viewport anchored to the current reading place.
