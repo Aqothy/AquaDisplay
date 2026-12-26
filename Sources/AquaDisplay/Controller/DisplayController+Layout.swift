@@ -237,6 +237,7 @@ extension DisplayController {
         let visualChanged = appearance !== newAppearance
         appearance = newAppearance
         if versionChanged {
+            selectableSpans.forget(after: 0)
             clearMeasuredItemSizes()
             applyRememberedSizesIfMatching()
             if configuration.laysOutItems {

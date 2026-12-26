@@ -55,7 +55,7 @@ public final class DisplayController {
     /// Monotonic counter so a ``LayoutKey`` never matches a previously removed item with the same ID.
     @ObservationIgnored private var lastContentVersion = 0
     @ObservationIgnored var itemIndex = ItemIndex()
-    @ObservationIgnored private var selectableSpans = SelectableSpans()
+    @ObservationIgnored var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
     @ObservationIgnored private(set) var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()

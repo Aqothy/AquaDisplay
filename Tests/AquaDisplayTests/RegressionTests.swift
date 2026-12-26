@@ -752,6 +752,16 @@ final class RegressionTests {
         noLayout.updateItems([(0, TestTextItem(id: "n0", text: "Updated"))])
         #expect(noLayout.backfill == .idle)
     }
+
+    @Test func aThemeThatChangesLengthsMovesTextPositions() {
+        let controller = makeController(laysOutItems: false)
+        controller.setTheme(5, version: 1)
+        controller.setItems(["a", "b", "c"].map(ThemedText.init))
+        let (start, end) = (TextPosition(itemID: "a", offset: 0), TextPosition(itemID: "c", offset: 0))
+        #expect(controller.offset(from: start, to: end) == 12)
+        controller.setTheme(12, version: 2)
+        #expect(controller.offset(from: start, to: end) == 26)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
@@ -788,6 +798,24 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
     func selectableText(context: DisplayContext) -> String? { source }
+}
+
+/// Text whose length depends on the theme, as when it shows more in a larger style.
+private struct ThemedText: SelectableDisplayItem, Equatable {
+    let id: String
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { context.theme(as: Int.self) }
+    func selectableText(context: DisplayContext) -> String? {
+        context.theme(as: Int.self).map { String(repeating: "a", count: $0) }
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 30)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: 30)
+    }
 }
 
 @MainActor
