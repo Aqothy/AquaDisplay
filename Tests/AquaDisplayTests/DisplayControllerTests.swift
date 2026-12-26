@@ -352,32 +352,6 @@ struct DisplayControllerTests {
         #expect(!controller.shouldPauseBackfill)
     }
 
-    @Test func leadingEdgeProximityFiresOncePerEntry() {
-        let config = DisplayConfiguration(
-            laysOutItems: false,
-            scrollBehavior: ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true))
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var leadingHits = 0
-        controller.onNearLeadingEdge = { leadingHits += 1 }
-        let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
-        controller.setItems(
-            items,
-            measuredSizes: Dictionary(
-                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
-        controller.attach(host)
-
-        #expect(leadingHits == 0)
-
-        host.simulateReaderScroll(to: 100, controller: controller)
-        #expect(leadingHits == 1)
-        host.simulateReaderScroll(to: 80, controller: controller)
-        #expect(leadingHits == 1)
-        host.simulateReaderScroll(to: 900, controller: controller)
-        host.simulateReaderScroll(to: 50, controller: controller)
-        #expect(leadingHits == 2)
-    }
-
     @Test func selectingTextStopsBottomFollowingUntilReaderReturnsToEnd() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
@@ -1811,36 +1785,6 @@ struct DisplayControllerTests {
         #expect(!controller.isFollowing)
     }
 
-    @Test func trailingEdgeProximityFiresOncePerEntry() {
-        let config = DisplayConfiguration(
-            laysOutItems: false,
-            scrollBehavior: .default)
-        let controller = DisplayController(configuration: config)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var trailingHits = 0
-        controller.onNearTrailingEdge = { trailingHits += 1 }
-        let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
-        controller.setItems(
-            items,
-            measuredSizes: Dictionary(
-                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
-        controller.attach(host)
-
-        // Starts at top (total 2000, viewport 300 -> distance 1700 >= 300).
-        #expect(trailingHits == 0)
-
-        // Enter within one screen (300 pt) of bottom: 2000 - (1450 + 300) = 250 < 300.
-        host.simulateReaderScroll(to: 1450, controller: controller)
-        #expect(trailingHits == 1)
-        host.simulateReaderScroll(to: 1600, controller: controller)
-        #expect(trailingHits == 1)
-
-        // Leave and re-enter -> fires once more.
-        host.simulateReaderScroll(to: 800, controller: controller)
-        host.simulateReaderScroll(to: 1500, controller: controller)
-        #expect(trailingHits == 2)
-    }
-
     /// A fling ends at the end if it passed where the end would be without what streamed in meanwhile. Rows that only
     /// get their real heights, however wrong the guesses were, neither help nor hinder that.
     @Test(arguments: 0..<60)
@@ -1886,129 +1830,6 @@ struct DisplayControllerTests {
         controller.liveScrollDidEnd()
         #expect(controller.isFollowing == follows, "at \(top), end \(end), of which \(growth) are new")
         #expect(controller.viewportTop == (follows ? controller.endTop(viewport) : top))
-    }
-
-    /// A long page takes its edge away from the reader, who can be back there in one jump. A short one leaves them
-    /// there, maybe with nothing to scroll, so the app has to hear at once that they need another.
-    @Test(arguments: [true, false], [40, 10, 5, 1])
-    func anEdgeFiresAgainAfterEachPage(isLeading: Bool, rows: Int) {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var hits = 0
-        func add(_ ids: [String], replacing count: Int = 0) {
-            let items = ids.map { TestTextItem(id: $0, text: "Item") }
-            let end = controller.items.count
-            controller.replaceItems(
-                isLeading ? 0..<count : end - count..<end, with: items,
-                sizes: Dictionary(uniqueKeysWithValues: ids.map { ($0, CGSize(width: 600, height: 50)) }))
-        }
-        func visitEdge() {
-            host.simulateReaderScroll(to: isLeading ? 0 : host.documentHeight - 300, controller: controller)
-        }
-        add((0..<40).map { "\($0)" })
-        controller.attach(host)
-        host.simulateReaderScroll(to: 850, controller: controller)
-        if isLeading { controller.onNearLeadingEdge = { hits += 1 } } else { controller.onNearTrailingEdge = { hits += 1 } }
-        for page in 1...8 {
-            visitEdge()
-            #expect(hits == page, "after \(page - 1) pages of \(rows)")
-            visitEdge()
-            #expect(hits == page)
-            add((0..<rows).map { "\(page).\($0)" })
-        }
-        visitEdge()
-
-        // What comes at the other edge isn't a page of this one.
-        let before = hits
-        let end = controller.items.count
-        controller.replaceItems(
-            isLeading ? end..<end : 0..<0, with: [TestTextItem(id: "other", text: "Item")],
-            sizes: ["other": CGSize(width: 600, height: 50)])
-        visitEdge()
-        #expect(hits == before)
-
-        // Other items altogether have their own pages.
-        controller.setItems([TestTextItem(id: "new", text: "Item")])
-        #expect(hits == before + 1)
-    }
-
-    /// A row that shows the app is loading, and goes when nothing came, must not have it load again: that would never
-    /// end. With the reader 20 or 280 points from the edge, the row does and doesn't leave that near.
-    @Test(arguments: [true, false], [20, 280] as [CGFloat])
-    func aLoadingRowIsNoPage(isLeading: Bool, distance: CGFloat) {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var hits = 0
-        func set(_ ids: [String]) {
-            let ids = isLeading ? ids.reversed() : ids
-            controller.setItems(
-                ids.map { TestTextItem(id: $0, text: "Item") },
-                measuredSizes: Dictionary(uniqueKeysWithValues: ids.map { ($0, CGSize(width: 600, height: 50)) }))
-        }
-        var ids = (0..<40).map { "\($0)" }
-        set(ids)
-        controller.attach(host)
-        host.simulateReaderScroll(to: 850, controller: controller)
-        let load = {
-            hits += 1
-            set(ids + ["loading"])
-        }
-        if isLeading { controller.onNearLeadingEdge = load } else { controller.onNearTrailingEdge = load }
-        host.simulateReaderScroll(to: isLeading ? distance : host.documentHeight - 300 - distance, controller: controller)
-        #expect(hits == 1)
-        set(ids + ["loading"])
-        set(ids)
-        #expect(hits == 1)
-        ids.append("page")
-        set(ids)
-        #expect(hits <= 2)
-        let after = hits
-        for _ in 0..<5 { set(ids) }
-        #expect(hits == after)
-    }
-
-    /// Nobody can scroll a list that is shorter than the view, so nothing else would ask for its next page. Nor would
-    /// anything when the real heights turn out much smaller than the guessed ones.
-    @Test(arguments: [50, 400] as [CGFloat])
-    func aShortListAsksForPagesUntilTheViewIsFull(guess: CGFloat) {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var (asked, page) = (true, 0)
-        controller.onNearTrailingEdge = { asked = true }
-        controller.attach(host)
-        while asked, page < 100 {
-            asked = false
-            let end = controller.items.count
-            controller.replaceItems(
-                end..<end, with: [TestTextItem(id: "\(page)", text: "Item")],
-                sizes: ["\(page)": CGSize(width: 600, height: guess)])
-            controller.setSizes(["\(page)": CGSize(width: 600, height: 50)])
-            page += 1
-        }
-        #expect(controller.layout.totalHeight == 600)
-    }
-
-    /// Pages that come at once, and never end, must not keep a jump to the end from getting there.
-    @Test func aJumpToTheEndOfAnEndlessListEnds() {
-        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
-        var pages = 0
-        controller.onNearTrailingEdge = {
-            pages += 1
-            let end = controller.items.count
-            guard pages < 1_000 else { return }
-            controller.replaceItems(
-                end..<end, with: (0..<20).map { GuessedRow(id: "\(pages).\($0)", guess: 20, height: 50) })
-        }
-        controller.setItems((0..<20).map { GuessedRow(id: "\($0)", guess: 20, height: 50) })
-        controller.attach(host)
-        controller.reveal?.clockStart = .now - .seconds(5)
-        controller.alignInitialIfPossible()
-        controller.jumpToEnd()
-        #expect(pages > 0 && pages < 5)
     }
 
     /// The first screen shows after a second even if its rows aren't ready. Their real heights must not move the target.

@@ -270,7 +270,7 @@ extension DisplayController {
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
     func viewportDidMove(jumped: Bool? = nil) {
-        notifyEdgeProximityIfNeeded(viewportMoved: true)
+        loadPagesIfNeeded(viewportMoved: true)
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         // A taller view reaches past the prepared screens just as one that scrolled does.
         let moved = max(abs(viewportTop - lastScheduledTop), viewport.visibleHeight - lastScheduledHeight)
@@ -772,7 +772,7 @@ extension DisplayController {
 
     func displayDidShow() {
         onDidShow?()
-        notifyEdgeProximityIfNeeded(viewportMoved: true)
+        loadPagesIfNeeded(viewportMoved: true)
         if isResizing {
             backfill = .needsRebuild
             setBackfillPaused(true)

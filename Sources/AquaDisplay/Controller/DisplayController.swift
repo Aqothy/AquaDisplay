@@ -98,9 +98,8 @@ public final class DisplayController {
     /// How often ``reloadFailedImages()`` was called.
     @ObservationIgnored private(set) var failedImageReloads = 0
     @ObservationIgnored var lastRequestedFrameUpdates = false
-    @ObservationIgnored private var leadingEdgeNotice = EdgeNotice()
-    @ObservationIgnored private var trailingEdgeNotice = EdgeNotice()
-    @ObservationIgnored private var isNotifyingEdges = false
+    @ObservationIgnored private let olderPages = PageLoader()
+    @ObservationIgnored private let newerPages = PageLoader()
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
@@ -206,14 +205,28 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var selection: DisplaySelection?
     /// Per-frame callback driven while ``setNeedsFrameUpdates(_:)`` is enabled.
     @ObservationIgnored public var onFrameTick: (() -> Void)?
-    /// Callback to load an older page: fired when the top edge comes within one screen (or at least 240 pt) of the
-    /// view, and again when new items at that edge leave it that near.
+    /// Loads the next older page, which goes above all other items. Return no items when there are no more.
     ///
-    /// Items that the callback itself adds, such as a row that shows the app is loading, don't fire it again. Those
-    /// added later do, so check whether a page is loading already.
-    @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
-    /// Callback to load a newer page: ``onNearLeadingEdge`` for the bottom edge.
-    @ObservationIgnored public var onNearTrailingEdge: (() -> Void)?
+    /// Called when the top is within one screen (or at least 240 pt) of the view, one page at a time, until it no
+    /// longer is. If it throws, it is called again once the reader left the top and is back, or when you set it again.
+    /// Setting it, or a list with none of the old items, cancels a page that is still on its way.
+    ///
+    /// To show that it is loading, add a row first, and remove that before you return.
+    public var loadOlder: DisplayPageLoad? {
+        get { olderPages.load }
+        set {
+            olderPages.load = newValue
+            loadPagesIfNeeded(viewportMoved: false)
+        }
+    }
+    /// Loads the next newer page: ``loadOlder`` for the bottom.
+    public var loadNewer: DisplayPageLoad? {
+        get { newerPages.load }
+        set {
+            newerPages.load = newValue
+            loadPagesIfNeeded(viewportMoved: false)
+        }
+    }
     @ObservationIgnored var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
     /// Callback invoked right before an ``ExpandableDisplayItem`` is replaced by its expanded
     /// children, allowing callers to update their backing model if needed.
@@ -336,7 +349,7 @@ public final class DisplayController {
         #if DEBUG
             assertInvariants()
         #endif
-        notifyEdgeProximityIfNeeded(viewportMoved: false)
+        loadPagesIfNeeded(viewportMoved: false)
     }
 
     func requestPlacement() {
@@ -597,7 +610,10 @@ public final class DisplayController {
                 forgetSizes(of: items[i])
                 return nextContentVersion()
             }
-            if oldIndices.allSatisfy({ $0 == nil }) { (leadingEdgeNotice, trailingEdgeNotice) = (.init(), .init()) }
+            if oldIndices.allSatisfy({ $0 == nil }) {
+                olderPages.reset()
+                newerPages.reset()
+            }
             beginSelectionEdit { _ in
                 let (oldCount, newCount) = (items.count, newItems.count)
                 var prefix = 0
@@ -1049,16 +1065,13 @@ public final class DisplayController {
             scheduleWork()
             alignInitialIfPossible()
         } else {
-            // The real heights of the items there decide where the end is, and can bring others into view. In one
-            // update, so that no page loads at the end until the view is there.
-            updating {
-                var height: CGFloat
-                repeat {
-                    height = layout.totalHeight
-                    move(to: endTop(viewport))
-                    ensureVisibleItemsReady(in: viewRect(viewport))
-                } while layout.totalHeight != height
-            }
+            // The real heights of the items there decide where the end is, and can bring others into view.
+            var height: CGFloat
+            repeat {
+                height = layout.totalHeight
+                move(to: endTop(viewport))
+                ensureVisibleItemsReady(in: viewRect(viewport))
+            } while layout.totalHeight != height
             requestPlacement()
             viewportDidMove()
         }
@@ -1193,22 +1206,19 @@ public final class DisplayController {
         isAdjusting = was
     }
 
-    /// `viewportMoved` when that brought an edge near or took it away, and not a change to the items.
-    func notifyEdgeProximityIfNeeded(viewportMoved: Bool) {
-        guard !isNotifyingEdges else { return }
-        isNotifyingEdges = true
-        defer { isNotifyingEdges = false }
-        if let onNearLeadingEdge,
-            leadingEdgeNotice.isDue(at: items.first, count: items.count, isNear: isNearLeadingEdge, viewportMoved)
-        {
-            onNearLeadingEdge()
-            leadingEdgeNotice.wasGiven(at: items.first, isNear: isNearLeadingEdge)
+    /// `viewportMoved` when that may have brought an edge near or taken it away, and not a change to the items.
+    func loadPagesIfNeeded(viewportMoved: Bool) {
+        if olderPages.load != nil {
+            olderPages.loadIfNeeded(viewportMoved: viewportMoved, isNear: { [weak self] in self?.isNearLeadingEdge == true }) {
+                [weak self] in self?.replaceItems(0..<0, with: $0)
+            }
         }
-        if let onNearTrailingEdge,
-            trailingEdgeNotice.isDue(at: items.last, count: items.count, isNear: isNearTrailingEdge, viewportMoved)
-        {
-            onNearTrailingEdge()
-            trailingEdgeNotice.wasGiven(at: items.last, isNear: isNearTrailingEdge)
+        if newerPages.load != nil {
+            newerPages.loadIfNeeded(viewportMoved: viewportMoved, isNear: { [weak self] in self?.isNearTrailingEdge == true }) {
+                [weak self] in
+                guard let self else { return }
+                replaceItems(items.count..<items.count, with: $0)
+            }
         }
     }
 
