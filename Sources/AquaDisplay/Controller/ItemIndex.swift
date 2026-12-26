@@ -19,7 +19,7 @@ struct ItemIndex: ~Copyable, Sendable {
     private var indices: [String: Entry] = [:]
     private var groupStarts: [String: Entry] = [:]
     private var edits: [Edit] = []
-    private(set) var hasDuplicateIDs = false
+    private var hasDuplicateIDs = false
     private var hasScatteredGroups = false
     var hasCustomGroups = false
 
