@@ -114,6 +114,17 @@ extension ItemIndex {
         return nil
     }
 
+    /// The top and bottom of a saved place's item, or of its group once the item has opened into that.
+    func extent(of saved: DisplaySavedPlace, in layout: any DisplayLayout) -> (top: CGFloat, bottom: CGFloat)? {
+        if let idx = index(for: saved.anchorID) {
+            let frame = layout.frame(forItemAt: idx)
+            return (frame.minY, frame.maxY)
+        }
+        return groupStart(for: saved.groupID).map {
+            (layout.frame(forItemAt: $0).minY, groupBottom(from: $0, in: layout))
+        }
+    }
+
     private func groupBottom(from start: Int, in layout: any DisplayLayout) -> CGFloat {
         var bottom = layout.frame(forItemAt: start).maxY
         for i in (start + 1)..<groupEnd(from: start) {

@@ -1913,6 +1913,40 @@ struct DisplayControllerTests {
         }
     }
 
+    /// The first screen shows after a second even if its rows aren't ready. Their real heights must not move the target.
+    @Test(arguments: [DisplayScrollAlignment.top, .center, .bottom])
+    func aLateFirstScreenOpensAtItsItem(alignment: DisplayScrollAlignment) {
+        for seed in 0..<20 {
+            var rng = TestRNG(seed: UInt64(seed))
+            let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
+            func row(_ id: String) -> GuessedRow {
+                GuessedRow(id: id, guess: CGFloat(rng.int(in: 20..<200)), height: CGFloat(rng.int(in: 20..<200)))
+            }
+            controller.setItems(
+                (0..<60).map { index -> any DisplayItem in
+                    guard index % 3 == 1 else { return row("\(index)") }
+                    return GuessedRows(id: "\(index)", guess: 50, rows: (0..<4).map { row("\(index)#\($0)") })
+                })
+            let viewport = DisplayViewport(size: CGSize(width: 600, height: 500))
+            let host = FakeDisplayHost(viewport: viewport)
+            let id = "\(rng.int(in: 6..<14) * 3)"
+            controller.scrollToItem(id, alignment: alignment)
+            controller.attach(host)
+            controller.reveal?.clockStart = .now - .seconds(5)
+            controller.alignInitialIfPossible()
+            #expect(!controller.isAwaitingInitialAlignment)
+            controller.ensureVisibleItemsReady(in: controller.viewRect(viewport))
+            let frame = controller.index(forItemID: id).map { controller.layout.frame(forItemAt: $0) } ?? .null
+            let expected: CGFloat =
+                switch alignment {
+                case .top: frame.minY
+                case .center: frame.midY - viewport.visibleHeight / 2
+                case .bottom: frame.maxY - viewport.visibleHeight
+                }
+            #expect(abs(host.viewportTop - min(max(0, expected), controller.endTop(viewport))) < 0.01, "seed \(seed)")
+        }
+    }
+
     @Test func scrollToItemAlignmentsMatchReferenceFormula() {
         var rng = TestRNG(seed: 0xA116_1101)
         let controller = DisplayController(

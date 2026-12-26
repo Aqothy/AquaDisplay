@@ -166,11 +166,10 @@ extension DisplayController {
         }
     }
 
-    /// Lays out the items in view without waiting for the queue. Returns whether any still had to be.
-    @discardableResult
-    func prepareItemsInView() -> Bool {
-        guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return false }
-        return prepareNow(layout.indices(overlapping: viewRect(viewport)))
+    /// Lays out the items in view without waiting for the queue.
+    func prepareItemsInView() {
+        guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return }
+        prepareNow(layout.indices(overlapping: viewRect(viewport)))
     }
 
     func viewRect(_ viewport: DisplayViewport) -> CGRect {
@@ -179,8 +178,7 @@ extension DisplayController {
             height: viewport.visibleHeight + viewport.topInset)
     }
 
-    @discardableResult
-    private func prepareNow(_ indices: [Int]) -> Bool {
+    private func prepareNow(_ indices: [Int]) {
         var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
         for i in indices {
             let item = items[i]
@@ -189,7 +187,7 @@ extension DisplayController {
             else { continue }
             targets.append((i, prepareRequest(forItemAt: i)))
         }
-        guard !targets.isEmpty else { return false }
+        guard !targets.isEmpty else { return }
         let prepared = concurrentMap(targets) { $0.request.prepare() }
         var updates: [(index: Int, size: CGSize)] = []
         var unseen: Set<Int> = []
@@ -205,7 +203,6 @@ extension DisplayController {
         releaseOffMain(consume discarded)
         setSizes(updates, unseen: unseen)
         trimPreparedItems()
-        return true
     }
 
     /// Whether `entry` replaces a size that the reader never saw: a guess, or from before the width or theme
