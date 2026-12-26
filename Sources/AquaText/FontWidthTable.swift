@@ -128,7 +128,7 @@ final class FontWidthTable: @unchecked Sendable {
         let metrics: [LineFontMetrics]
     }
 
-    private static let maxSparseWords = 512
+    private static let maxSparseWords = 2_048
     private let sparseWords = Mutex<[[UInt16]: SparseWordEntry]>([:])
 
     func cachedSparseWord(for key: [UInt16]) -> SparseWordEntry? {
