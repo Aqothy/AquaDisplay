@@ -187,7 +187,9 @@ import XCTest
                 self.wait(for: "voiceover=false", timeout: 20)
             }
             wait(for: "voiceover=true", timeout: 20)
-            app.activate()
+            // VoiceOver is on no row after Siri, in Apple's views too. In an app that opens it goes to the first.
+            app.launch()
+            wait(for: "ready=\(mode)")
         }
         // Shown the first time.
         let welcome = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts["VoiceOver Gestures"]
