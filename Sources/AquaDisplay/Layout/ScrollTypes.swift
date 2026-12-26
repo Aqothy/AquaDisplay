@@ -103,6 +103,16 @@ public struct ScrollBehavior: Equatable, Sendable {
     public static let bottomPinned = ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)
 }
 
+/// Where ``DisplayController/scrollToItem(_:alignment:offset:)`` places the target item in the viewport.
+public enum DisplayScrollAlignment: Equatable, Sendable {
+    /// Places the item's top edge at the top of the viewport.
+    case top
+    /// Centers the item vertically in the viewport.
+    case center
+    /// Places the item's bottom edge at the bottom of the viewport.
+    case bottom
+}
+
 /// Compact, persistable scroll position returned by ``DisplayController/savedPlace()``.
 ///
 /// Pass a saved place to ``DisplayController/restoreSavedPlace(_:)`` before initial alignment to

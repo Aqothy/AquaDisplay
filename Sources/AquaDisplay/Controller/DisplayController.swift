@@ -72,6 +72,7 @@ public final class DisplayController {
 
     struct RevealState {
         var pendingRestore: DisplaySavedPlace?
+        var pendingAlignment: DisplayScrollAlignment = .top
         var opensAtEnd = false
         var clockStart: ContinuousClock.Instant?
         var timeoutTask: Task<Void, Never>?
@@ -1020,6 +1021,7 @@ public final class DisplayController {
     /// ``ScrollBehavior/pinsToEnd`` is enabled.
     public func jumpToEnd() {
         reveal?.pendingRestore = nil
+        reveal?.pendingAlignment = .top
         reveal?.opensAtEnd = true
         resetLiveScrollCredit()
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
@@ -1050,24 +1052,36 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    /// Scrolls so that the item with `id` starts at the top of the view, or as near to it as the end allows, and
-    /// `offset` points further into the item. Does nothing if no item has that `id`.
+    /// Scrolls so that the item with `id` is aligned in the viewport according to `alignment` (as
+    /// near as the document's edges allow), shifted by `offset` points. Does nothing if no item has
+    /// that `id`.
     ///
     /// It stays there while the items around it get their real heights. Before the first screen is shown, that screen
     /// opens there.
-    public func scrollToItem(_ id: String, offset: CGFloat = 0) {
+    public func scrollToItem(
+        _ id: String, alignment: DisplayScrollAlignment = .top, offset: CGFloat = 0
+    ) {
         guard let index = itemIndex.index(for: id) else { return }
         reveal?.opensAtEnd = false
+        reveal?.pendingAlignment = alignment
         reveal?.pendingRestore = DisplaySavedPlace(
             anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
         resetLiveScrollCredit()
         unseenJump = nil
-        var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
         guard let host, let viewport = host.viewport else {
-            baselineTop = top
-            if !isAwaitingInitialAlignment { unseenJump = .item(id, offset: offset) }
+            baselineTop = scrollTop(
+                forItemAt: index, alignment: alignment, offset: offset,
+                visibleHeight: anchoredHeight)
+            if !isAwaitingInitialAlignment {
+                unseenJump = .item(id, alignment: alignment, offset: offset)
+            }
             updateFrameUpdates()
             return
+        }
+        var top: CGFloat {
+            scrollTop(
+                forItemAt: index, alignment: alignment, offset: offset,
+                visibleHeight: viewport.visibleHeight)
         }
         host.stopDeceleration()
         move(to: min(top, endTop(viewport)))
@@ -1084,9 +1098,23 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
+    private func scrollTop(
+        forItemAt index: Int, alignment: DisplayScrollAlignment, offset: CGFloat,
+        visibleHeight: CGFloat
+    ) -> CGFloat {
+        let frame = layout.frame(forItemAt: index)
+        let base: CGFloat =
+            switch alignment {
+            case .top: frame.minY
+            case .center: frame.midY - visibleHeight / 2
+            case .bottom: frame.maxY - visibleHeight
+            }
+        return max(0, base + offset)
+    }
+
     private enum UnseenJump {
         case end
-        case item(String, offset: CGFloat)
+        case item(String, alignment: DisplayScrollAlignment, offset: CGFloat)
     }
 
     /// Makes the jump that had no viewport. Returns `false` if there is none, or its item is gone.
@@ -1095,9 +1123,9 @@ public final class DisplayController {
         switch unseenJump {
         case nil: return false
         case .end: jumpToEnd()
-        case .item(let id, let offset):
+        case .item(let id, let alignment, let offset):
             guard itemIndex.index(for: id) != nil else { return false }
-            scrollToItem(id, offset: offset)
+            scrollToItem(id, alignment: alignment, offset: offset)
         }
         return true
     }
@@ -1190,6 +1218,7 @@ public final class DisplayController {
     /// Has no effect after initial alignment has already completed.
     public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
         reveal?.pendingRestore = saved
+        reveal?.pendingAlignment = .top
     }
 
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
@@ -1287,8 +1316,18 @@ public final class DisplayController {
     }
 
     func initialTargetTop(_ viewport: DisplayViewport) -> (top: CGFloat, restored: Bool) {
-        if let saved = reveal?.pendingRestore, let offset = offset(for: saved) {
-            return (min(max(0, offset), endTop(viewport)), true)
+        if let saved = reveal?.pendingRestore {
+            if let alignment = reveal?.pendingAlignment, alignment != .top,
+                let index = itemIndex.index(for: saved.anchorID)
+            {
+                let top = scrollTop(
+                    forItemAt: index, alignment: alignment, offset: saved.offsetIntoItem,
+                    visibleHeight: viewport.visibleHeight)
+                return (min(top, endTop(viewport)), true)
+            }
+            if let offset = offset(for: saved) {
+                return (min(max(0, offset), endTop(viewport)), true)
+            }
         }
         return (reveal?.opensAtEnd == true || configuration.scrollBehavior.anchorEdge == .bottom ? endTop(viewport) : 0, false)
     }

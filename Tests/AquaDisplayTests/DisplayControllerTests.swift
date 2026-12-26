@@ -1912,6 +1912,39 @@ struct DisplayControllerTests {
             load(page: page)
         }
     }
+
+    @Test func scrollToItemAlignmentsMatchReferenceFormula() {
+        var rng = TestRNG(seed: 0xA116_1101)
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
+        let viewport = DisplayViewport(size: CGSize(width: 500, height: 300))
+        let host = FakeDisplayHost(viewport: viewport)
+        let items = (0..<60).map { TestTextItem(id: "r\($0)", text: "Row \($0)") }
+        let sizes = Dictionary(
+            uniqueKeysWithValues: items.map {
+                ($0.id, CGSize(width: 500, height: CGFloat(rng.int(in: 20..<450))))
+            })
+        controller.setItems(items, measuredSizes: sizes)
+        controller.attach(host)
+
+        let alignments: [DisplayScrollAlignment] = [.top, .center, .bottom]
+        let end = controller.endTop(viewport)
+        for _ in 0..<150 {
+            let idx = rng.int(in: 0..<items.count)
+            let alignment = rng.pick(alignments)
+            let offset = CGFloat(rng.int(in: -40..<41))
+            controller.scrollToItem(items[idx].id, alignment: alignment, offset: offset)
+            let frame = controller.layout.frame(forItemAt: idx)
+            let base: CGFloat =
+                switch alignment {
+                case .top: frame.minY
+                case .center: frame.midY - viewport.visibleHeight / 2
+                case .bottom: frame.maxY - viewport.visibleHeight
+                }
+            let expected = min(max(0, base + offset), end)
+            #expect(abs(host.viewportTop - expected) < 0.01)
+        }
+    }
 }
 
 /// A row whose real height is known only once it is prepared.

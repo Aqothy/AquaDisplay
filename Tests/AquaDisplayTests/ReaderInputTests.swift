@@ -1308,6 +1308,56 @@ struct ReaderInputTests {
         #expect(controller.viewportTop == place)
     }
 
+    /// `scrollToItem` with `.top`, `.center`, and `.bottom` converges on the aligned item even when
+    /// initial height estimates are far off and whether called before attach, before reveal, or after.
+    @Test(arguments: 0..<12)
+    func scrollingToAnItemHonorsAlignment(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let alignments: [DisplayScrollAlignment] = [.top, .center, .bottom]
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: rng.chance(50) ? .bottomPinned : .default))
+        let estimate = rng.pick([40, 500] as [CGFloat])
+        controller.setItems((0..<200).map { GrowingRow(id: "\($0)", estimate: estimate) })
+        let when = rng.int(in: 0..<3)
+        let first = rng.int(in: 0..<200)
+        let firstAlignment = rng.pick(alignments)
+        if when == 0 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+        defer { rig.detach() }
+        if when == 1 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        #expect(await rig.settle() == nil)
+        if when == 2 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        #expect(await rig.settle() == nil)
+
+        func expectedTop(for index: Int, alignment: DisplayScrollAlignment, offset: CGFloat, viewport: DisplayViewport)
+            -> CGFloat
+        {
+            let frame = controller.layout.frame(forItemAt: index)
+            let base: CGFloat =
+                switch alignment {
+                case .top: frame.minY
+                case .center: frame.midY - viewport.visibleHeight / 2
+                case .bottom: frame.maxY - viewport.visibleHeight
+                }
+            return min(max(0, base + offset), controller.endTop(viewport))
+        }
+
+        let initialViewport = try #require(rig.view.viewport)
+        #expect(abs(controller.viewportTop - expectedTop(for: first, alignment: firstAlignment, offset: 0, viewport: initialViewport)) < 1)
+
+        for alignment in alignments {
+            let target = rng.int(in: 0..<200)
+            let offset = CGFloat(rng.int(in: -12..<13))
+            controller.scrollToItem("\(target)", alignment: alignment, offset: offset)
+            #expect(await rig.settle() == nil)
+            let viewport = try #require(rig.view.viewport)
+            let expected = expectedTop(for: target, alignment: alignment, offset: offset, viewport: viewport)
+            #expect(
+                abs(controller.viewportTop - expected) < 1,
+                "target \(target) alignment \(alignment) offset \(offset): \(controller.viewportTop) vs \(expected)")
+        }
+    }
+
     /// A jump made before the first screen decides where that opens, and moves the reader no more after that.
     @Test(arguments: [nil, "100"], [ScrollBehavior.default, .bottomPinned])
     func aJumpBeforeTheFirstScreenHappensOnce(target: String?, behavior: ScrollBehavior) async throws {
