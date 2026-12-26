@@ -1811,6 +1811,36 @@ struct DisplayControllerTests {
         #expect(!controller.isFollowing)
     }
 
+    @Test func trailingEdgeProximityFiresOncePerEntry() {
+        let config = DisplayConfiguration(
+            laysOutItems: false,
+            scrollBehavior: .default)
+        let controller = DisplayController(configuration: config)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
+        var trailingHits = 0
+        controller.onNearTrailingEdge = { trailingHits += 1 }
+        let items = (0..<40).map { TestTextItem(id: "x\($0)", text: "Item \($0)") }
+        controller.setItems(
+            items,
+            measuredSizes: Dictionary(
+                uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
+        controller.attach(host)
+
+        // Starts at top (total 2000, viewport 300 -> distance 1700 >= 300).
+        #expect(trailingHits == 0)
+
+        // Enter within one screen (300 pt) of bottom: 2000 - (1450 + 300) = 250 < 300.
+        host.simulateReaderScroll(to: 1450, controller: controller)
+        #expect(trailingHits == 1)
+        host.simulateReaderScroll(to: 1600, controller: controller)
+        #expect(trailingHits == 1)
+
+        // Leave and re-enter -> fires once more.
+        host.simulateReaderScroll(to: 800, controller: controller)
+        host.simulateReaderScroll(to: 1500, controller: controller)
+        #expect(trailingHits == 2)
+    }
+
     /// A fling ends at the end if it passed where the end would be without what streamed in meanwhile. Rows that only
     /// get their real heights, however wrong the guesses were, neither help nor hinder that.
     @Test(arguments: 0..<60)
@@ -1858,24 +1888,26 @@ struct DisplayControllerTests {
         #expect(controller.viewportTop == (follows ? controller.endTop(viewport) : top))
     }
 
-    /// A page that loads takes the top away from the reader, who can be back there in one jump.
-    @Test func theLeadingEdgeFiresAgainAfterEachPage() {
+    /// A page that loads takes its edge away from the reader, who can be back there in one jump.
+    @Test(arguments: [true, false])
+    func anEdgeFiresAgainAfterEachPage(isLeading: Bool) {
         let controller = DisplayController(
             configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .default))
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 600, height: 300)))
         func load(page: Int) {
             let items = (0..<40).map { TestTextItem(id: "\(page).\($0)", text: "Item") }
+            let place = isLeading ? 0 : controller.items.count
             controller.replaceItems(
-                0..<0, with: items,
+                place..<place, with: items,
                 sizes: Dictionary(uniqueKeysWithValues: items.map { ($0.id, CGSize(width: 600, height: 50)) }))
         }
         load(page: 0)
         controller.attach(host)
         host.simulateReaderScroll(to: 850, controller: controller)
         var hits = 0
-        controller.onNearLeadingEdge = { hits += 1 }
+        if isLeading { controller.onNearLeadingEdge = { hits += 1 } } else { controller.onNearTrailingEdge = { hits += 1 } }
         for page in 1...3 {
-            host.simulateReaderScroll(to: 0, controller: controller)
+            host.simulateReaderScroll(to: isLeading ? 0 : host.documentHeight - 300, controller: controller)
             #expect(hits == page)
             load(page: page)
         }

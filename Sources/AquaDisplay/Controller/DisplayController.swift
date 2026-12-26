@@ -97,6 +97,7 @@ public final class DisplayController {
     @ObservationIgnored private(set) var failedImageReloads = 0
     @ObservationIgnored var lastRequestedFrameUpdates = false
     @ObservationIgnored private var didNotifyLeadingEdge = false
+    @ObservationIgnored private var didNotifyTrailingEdge = false
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
@@ -127,7 +128,7 @@ public final class DisplayController {
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4
     static let maxExpandedItemsPerFrame = 32
-    static let leadingEdgeMinimumDistance: CGFloat = 240
+    static let edgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
@@ -205,6 +206,9 @@ public final class DisplayController {
     /// Edge-triggered callback fired when the user scrolls within one screen (or at least 240 pt)
     /// of the top edge, suitable for triggering older-page pagination.
     @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
+    /// Edge-triggered callback fired when the user scrolls within one screen (or at least 240 pt)
+    /// of the bottom edge, suitable for triggering forward pagination.
+    @ObservationIgnored public var onNearTrailingEdge: (() -> Void)?
     @ObservationIgnored var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
     /// Callback invoked right before an ``ExpandableDisplayItem`` is replaced by its expanded
     /// children, allowing callers to update their backing model if needed.
@@ -1007,7 +1011,7 @@ public final class DisplayController {
             baselineTop = target ?? top
             if target == nil { lostPlace = place }
         }
-        forgetLeadingEdgeIfLeft()
+        forgetEdgesLeft()
         alignInitialIfPossible()
         if !skipsPlacement { requestPlacement() }
     }
@@ -1138,21 +1142,31 @@ public final class DisplayController {
     }
 
     func notifyEdgeProximityIfNeeded() {
-        forgetLeadingEdgeIfLeft()
+        forgetEdgesLeft()
         if !didNotifyLeadingEdge, isNearLeadingEdge {
             didNotifyLeadingEdge = true
             onNearLeadingEdge?()
         }
+        if !didNotifyTrailingEdge, isNearTrailingEdge {
+            didNotifyTrailingEdge = true
+            onNearTrailingEdge?()
+        }
     }
 
-    /// A page that loads at the top moves that away from the reader, who may be back there in one jump.
-    private func forgetLeadingEdgeIfLeft() {
+    /// A page that loads at an edge moves it away from the reader, who may be back there in one jump.
+    private func forgetEdgesLeft() {
         if didNotifyLeadingEdge, !isNearLeadingEdge { didNotifyLeadingEdge = false }
+        if didNotifyTrailingEdge, !isNearTrailingEdge { didNotifyTrailingEdge = false }
     }
 
-    private var isNearLeadingEdge: Bool {
+    private var isNearLeadingEdge: Bool { isNearEdge { _ in viewportTop } }
+    private var isNearTrailingEdge: Bool {
+        !items.isEmpty && isNearEdge { layout.totalHeight - (viewportTop + $0.visibleHeight) }
+    }
+
+    private func isNearEdge(_ distance: (DisplayViewport) -> CGFloat) -> Bool {
         guard !isAwaitingInitialAlignment, let viewport = lastViewport else { return false }
-        return viewportTop < max(Self.leadingEdgeMinimumDistance, viewport.visibleHeight)
+        return distance(viewport) < max(Self.edgeMinimumDistance, viewport.visibleHeight)
     }
 
     /// Captures the current scroll anchor for persistence across view teardown or app restarts.
