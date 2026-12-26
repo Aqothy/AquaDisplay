@@ -121,6 +121,46 @@ struct SelectionEditTests {
         #expect(controller.selectedText() == "aé")
     }
 
+    @Test func editsNeverSplitGraphemeClusters() {
+        var rng = TestRNG(seed: 0xC105_7E41)
+        let pieces = [
+            "a", " ", "\r", "\n", "👍", "🏽", "🏻", "👨", "👩", "\u{200D}", "🇺", "🇸", "🇰", "e", "\u{0301}", "\u{0302}", "שָׁ", "שָׂ",
+        ]
+        let (controller, host) = makeController([])
+        for step in 0..<1500 {
+            var parts = (0..<rng.int(in: 1..<10)).map { _ in rng.pick(pieces) }
+            let old = parts.joined() as NSString
+            let start = rng.int(in: 0..<old.length)
+            let range = TextLayoutEngine.clusterRange(
+                in: old, for: NSRange(location: start, length: rng.int(in: 1..<(old.length - start + 1))))
+            controller.setSelection(nil)
+            controller.setItems([TestTextItem(id: "x", text: old as String)])
+            select(controller, ("x", range.location), ("x", NSMaxRange(range)))
+            controller.dragAnchor = controller.selection
+
+            let streams = rng.chance(30)
+            let change = streams ? parts.count : rng.int(in: 0..<parts.count)
+            let end = streams ? change : rng.int(in: change..<(parts.count + 1))
+            parts.replaceSubrange(change..<end, with: (0..<rng.int(in: 0..<3)).map { _ in rng.pick(pieces) })
+            if rng.chance(20) { parts.append(rng.pick(pieces)) }
+            let new = parts.joined() as NSString
+            let notified = host.selectedTextWillChangeCount
+            controller.updateItems([(0, TestTextItem(id: "x", text: new as String))])
+
+            let context = "step \(step): \(old.debugDescription) \(range) to \(new.debugDescription)"
+            for position in [controller.selection, controller.dragAnchor].compactMap({ $0 }).flatMap({ [$0.anchor, $0.focus] }) {
+                #expect(TextLayoutEngine.clusterRange(in: new, at: position.offset).location == position.offset, "\(context)")
+            }
+            // Text that streams in takes nothing from a selection, even when it joins its last character.
+            if streams {
+                let kept = old.substring(with: range).utf16
+                #expect(controller.selectedText().utf16.starts(with: kept), "\(context)")
+            }
+            let changed = controller.selectedText() != old.substring(with: range)
+            #expect((host.selectedTextWillChangeCount > notified) == changed, "\(context)")
+        }
+    }
+
     @Test func separateChangesInOneSpliceMoveBoundsSeparately() {
         let (controller, host) = makeController([
             TestTextItem(id: "a", text: "One"), TestTextItem(id: "k", text: "Keep"), TestTextItem(id: "b", text: "Two"),

@@ -1,3 +1,4 @@
+import AquaText
 import Foundation
 
 // A selection's ends are item positions (an item ID and a UTF-16 offset into its text). Item
@@ -176,7 +177,7 @@ extension DisplayController {
         case .start where isEnd, .end where !isEnd:
             break
         case let place:
-            if let landed = textLanding(of: place, hunk, texts) { return landed }
+            if let landed = textLanding(of: place, isEnd: isEnd, hunk, texts) { return landed }
         }
         // Nothing selectable on the bound's side: it goes to the text beside the changed items.
         if isEnd {
@@ -215,7 +216,9 @@ extension DisplayController {
         return .end
     }
 
-    private func textLanding(of bound: StreamBound, _ hunk: Hunk, _ texts: SpliceTexts) -> SelectionBound? {
+    private func textLanding(
+        of bound: StreamBound, isEnd: Bool, _ hunk: Hunk, _ texts: SpliceTexts
+    ) -> SelectionBound? {
         let none = hunk.old.lowerBound..<hunk.old.lowerBound
         var (before, after, cut) = (hunk.old, hunk.old, (index: Int, byte: Int)?.none)
         switch bound {
@@ -224,18 +227,21 @@ extension DisplayController {
         case .at(let index, let byte): cut = (index, byte)
         }
 
-        // The text before the bound survives: the bound keeps its place.
+        // The text before the bound survives: the bound keeps its place. If a mark or emoji after it now
+        // joins the character before it, the selection takes in all of that character.
         var oldFront = ChunkReader(texts, isOld: true, before, backward: false, cut: cut)
         var newFront = ChunkReader(texts, isOld: false, hunk.new, backward: false, cut: nil)
         let front = match(&oldFront, &newFront)
-        guard let editStart = front.stop.map({ rounded($0, texts) }) else { return nil }
-        if front.matchesAll { return selectionBound(at: editStart, texts) }
+        guard let frontStop = front.stop else { return nil }
+        if front.matchesAll { return selectionBound(at: rounded(frontStop, up: isEnd, texts), texts) }
+        let editStart = rounded(frontStop, texts)
 
         // The text from just before the bound to the end survives: the bound shifts with the edit.
         var oldBack = ChunkReader(texts, isOld: true, after, backward: true, cut: cut)
         var newBack = ChunkReader(texts, isOld: false, hunk.new, backward: true, cut: nil)
         let back = match(&oldBack, &newBack)
         if back.matchesAll, let landing = back.stop, landing >= editStart,
+            rounded(landing, texts) == landing,
             let character = characterBefore(bound, hunk, texts),
             character == characterBefore(.at(index: landing.index, byte: landing.byte), isOld: false, hunk, texts)
         {
@@ -291,20 +297,29 @@ extension DisplayController {
         guard let first = found else { return nil }
         let landing = first + String(character).utf8.count
         guard let piece = starts.last(where: { $0.start <= landing }) else { return nil }
-        return selectionBound(at: (piece.index, landing - piece.start), texts)
+        let candidate = (piece.index, landing - piece.start)
+        guard rounded(candidate, texts) == candidate else { return nil }
+        return selectionBound(at: candidate, texts)
     }
 
     private func selectionBound(at position: (index: Int, byte: Int), _ texts: SpliceTexts) -> SelectionBound? {
         texts.new(position.index).map { (position.index, $0.utf16Offset(ofUTF8: position.byte)) }
     }
 
-    private func rounded(_ position: (index: Int, byte: Int), _ texts: SpliceTexts) -> (index: Int, byte: Int) {
-        guard let utf8 = texts.new(position.index)?.text.utf8 else { return position }
-        var byte = position.byte
-        while byte > 0, byte < utf8.count, UTF8.isContinuation(utf8[utf8.index(utf8.startIndex, offsetBy: byte)]) {
-            byte -= 1
-        }
-        return (position.index, byte)
+    /// `position`, or the start of the character it is inside, or with `up` the end.
+    private func rounded(
+        _ position: (index: Int, byte: Int), up: Bool = false, _ texts: SpliceTexts
+    ) -> (index: Int, byte: Int) {
+        guard let text = texts.new(position.index)?.text, position.byte > 0, position.byte < text.utf8.count
+        else { return position }
+        let (utf8, utf16) = (text.utf8, text.utf16)
+        let index = utf8.index(utf8.startIndex, offsetBy: position.byte)
+        // Of all pairs of ASCII characters, only CRLF is one character.
+        if utf8[index] < 0x80, utf8[index] != 0x0A, utf8[utf8.index(before: index)] < 0x80 { return position }
+        let offset = utf16.distance(from: utf16.startIndex, to: index)
+        let character = TextLayoutEngine.clusterRange(in: text as NSString, at: offset)
+        let edge = up && offset > character.location ? NSMaxRange(character) : character.location
+        return (position.index, utf8.distance(from: utf8.startIndex, to: utf16.index(utf16.startIndex, offsetBy: edge)))
     }
 
     /// The character just before a place in the changed text: in its item's text, or the separator
