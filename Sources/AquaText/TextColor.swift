@@ -21,7 +21,8 @@ public struct TextColorToken: RawRepresentable, Hashable, Sendable {
     public static let clear = TextColorToken(rawValue: 3)
 }
 
-/// An sRGB color stored as four 32-bit floating-point channels (`0...1` for standard sRGB).
+/// An sRGB color stored as four 32-bit floating-point channels. Those of a color outside sRGB, as in Display P3,
+/// go beyond `0...1`.
 public struct TextRGBA: Hashable, Sendable {
     public var red: Float
     public var green: Float
@@ -35,10 +36,16 @@ public struct TextRGBA: Hashable, Sendable {
         self.alpha = alpha
     }
 
+    private static let extendedSRGB = CGColorSpace(name: CGColorSpace.extendedSRGB)
+
     public var cgColor: CGColor {
-        CGColor(
-            srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
-            alpha: CGFloat(alpha))
+        let (red, green, blue, alpha) = (CGFloat(red), CGFloat(green), CGFloat(blue), CGFloat(alpha))
+        if min(red, green, blue) < 0 || max(red, green, blue) > 1, let space = Self.extendedSRGB,
+            let color = CGColor(colorSpace: space, components: [red, green, blue, alpha])
+        {
+            return color
+        }
+        return CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
     }
 
     /// Returns ``cgColor`` when ``alpha`` is greater than zero, or `nil` when fully transparent.
@@ -106,9 +113,7 @@ public final class TextColorMap: TextColorResolving, @unchecked Sendable {
             default: custom[token]
             }
         case .rgba(let red, let green, let blue, let alpha):
-            CGColor(
-                srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue),
-                alpha: CGFloat(alpha))
+            TextRGBA(red: red, green: green, blue: blue, alpha: alpha).cgColor
         case .dynamic(let light, let dark):
             (isDark ? dark : light).resolvedCGColor
         }

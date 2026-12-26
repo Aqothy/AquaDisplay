@@ -10,6 +10,7 @@ public import Foundation
 
 extension StyledText {
     private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    private static let extendedSRGBColorSpace = CGColorSpace(name: CGColorSpace.extendedSRGB)
     private static let ctFontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let ctForegroundColorKey = NSAttributedString.Key(
         kCTForegroundColorAttributeName as String)
@@ -257,10 +258,9 @@ extension StyledText {
     }
 
     private static func extractRGBA(_ cgColor: CGColor) -> TextRGBA? {
-        let srgb =
-            sRGBColorSpace.flatMap {
-                cgColor.converted(to: $0, intent: .defaultIntent, options: nil)
-            } ?? cgColor
+        // sRGB would cut off what only a wider space has.
+        let space = cgColor.colorSpace?.isWideGamutRGB == true ? extendedSRGBColorSpace : sRGBColorSpace
+        let srgb = space.flatMap { cgColor.converted(to: $0, intent: .defaultIntent, options: nil) } ?? cgColor
         guard let components = srgb.components, !components.isEmpty else { return nil }
         let alpha = Float(srgb.alpha)
         if components.count >= 3 {

@@ -666,4 +666,24 @@ struct TextFormattingAndBridgeTests {
         #expect(styled.runs.contains { $0.style.isStruck })
         #expect(styled.runs.contains { $0.style.linkIndex == 0 })
     }
+
+    /// Colors that sRGB has stay exactly what they were, and others keep what sRGB would cut off.
+    @Test func attributedColorsKeepTheirGamut() throws {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        func bridged(_ color: CGColor) throws -> CGColor {
+            let attributed = NSAttributedString(
+                string: "x", attributes: [NSAttributedString.Key(kCTForegroundColorAttributeName as String): color])
+            let style = try #require(StyledText(attributedString: attributed, defaultFont: TextTestFonts.body).runs.first).style
+            return try #require(TextColorMap.lightFallback.resolve(style.color))
+        }
+        for red in stride(from: 0, through: 1, by: 0.05) {
+            let color = CGColor(srgbRed: red, green: 0.3, blue: 1 - red, alpha: 0.7)
+            for (a, b) in zip(try #require(try bridged(color).components), try #require(color.components)) {
+                #expect(Float(a) == Float(b))
+            }
+            let wide = try #require(CGColor(colorSpace: p3, components: [red, 1, 1 - red, 1]))
+            let back = try #require(try bridged(wide).converted(to: p3, intent: .defaultIntent, options: nil))
+            for (a, b) in zip(try #require(back.components), try #require(wide.components)) { #expect(abs(a - b) < 0.002) }
+        }
+    }
 }
