@@ -124,6 +124,25 @@ final class RegressionTests {
         #expect(controller.items.map(\.id) == expected)
     }
 
+    /// Showing a first screen that took too long opens what is in view. That must wait until all expansions landed.
+    @Test func expansionsLandWhileTheFirstScreenIsOverdue() {
+        let controller = makeController()
+        let gate = Gate()
+        let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"], gate: gate)
+        let high = HeldPlaceholder(id: "high", source: "high", rendered: ["d", "e"], gate: gate)
+        let fillers = (0..<30).map { TestTextItem(id: "f\($0)", text: "filler") }
+        controller.setItems([TestTextItem(id: "top", text: "top"), low] + fillers + [high])
+        controller.scrollToItem("low", alignment: .center)
+        #expect(controller.isAwaitingInitialAlignment)
+        controller.reveal?.clockStart = .now - .seconds(5)
+        let results = [expansion(of: low, in: controller), expansion(of: high, in: controller)]
+        gate.open()
+        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
+        controller.drainInbox()
+        #expect(!controller.isAwaitingInitialAlignment)
+        #expect(controller.items.map(\.id) == ["top", "low#0", "low#1", "low#2"] + fillers.map(\.id) + ["high#0", "high#1"])
+    }
+
     private func expansion(of source: HeldPlaceholder, in controller: DisplayController) -> LayoutQueue.Result {
         let index = controller.index(forItemID: source.id) ?? 0
         return .expanded(
@@ -648,6 +667,16 @@ final class RegressionTests {
         controller.setSelection(nil)
         #expect(await eventually { controller.backfill == .idle })
     }
+
+    @Test func aThemeThatChangesLengthsMovesTextPositions() {
+        let controller = makeController(laysOutItems: false)
+        controller.setTheme(5, version: 1)
+        controller.setItems(["a", "b", "c"].map(ThemedText.init))
+        let (start, end) = (TextPosition(itemID: "a", offset: 0), TextPosition(itemID: "c", offset: 0))
+        #expect(controller.offset(from: start, to: end) == 12)
+        controller.setTheme(12, version: 2)
+        #expect(controller.offset(from: start, to: end) == 26)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
@@ -684,6 +713,24 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
     func selectableText(context: DisplayContext) -> String? { source }
+}
+
+/// Text whose length depends on the theme, as when it shows more in a larger style.
+private struct ThemedText: SelectableDisplayItem, Equatable {
+    let id: String
+
+    func selectableUTF16Length(context: DisplayContext) -> Int? { context.theme(as: Int.self) }
+    func selectableText(context: DisplayContext) -> String? {
+        context.theme(as: Int.self).map { String(repeating: "a", count: $0) }
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: 30)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: 30)
+    }
 }
 
 @MainActor

@@ -85,6 +85,8 @@ private final class Buttons: DisplayOverlayProvider {
 private struct GrowingRow: DisplayItem, Equatable {
     let id: String
     var estimate: CGFloat = 50
+    var group: String?
+    var groupID: String { group ?? id }
 
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
         CGSize(width: constraint.width, height: estimate)
@@ -94,6 +96,24 @@ private struct GrowingRow: DisplayItem, Equatable {
     ) -> any DisplayPreparedItem {
         EmptyPreparedItem(
             width: constraint.width, height: (40_000 / constraint.width).rounded() + CGFloat(context.appearance.themeVersion * 60))
+    }
+}
+
+/// A placeholder for three rows, which are much taller.
+private struct GrowingRows: ExpandableDisplayItem, Equatable {
+    let id: String
+    let estimate: CGFloat
+
+    func expand(context: DisplayContext) -> [any DisplayItem] {
+        (0..<3).map { GrowingRow(id: "\(id).\($0)", estimate: estimate, group: id) }
+    }
+    func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        CGSize(width: constraint.width, height: estimate)
+    }
+    func prepare(
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+    ) -> any DisplayPreparedItem {
+        EmptyPreparedItem(width: constraint.width, height: estimate)
     }
 }
 
@@ -1302,6 +1322,70 @@ struct ReaderInputTests {
         let place = controller.viewportTop
         controller.scrollToItem("gone")
         #expect(controller.viewportTop == place)
+    }
+
+    /// `scrollToItem` with `.top`, `.center`, and `.bottom` converges on the aligned item even when
+    /// initial height estimates are far off, when it or items around it open into others, and whether
+    /// called before attach, before reveal, or after.
+    @Test(arguments: 0..<24)
+    func scrollingToAnItemHonorsAlignment(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let alignments: [DisplayScrollAlignment] = [.top, .center, .bottom]
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(scrollBehavior: rng.chance(50) ? .bottomPinned : .default))
+        let estimate = rng.pick([40, 500] as [CGFloat])
+        let hasGroups = rng.chance(50)
+        controller.setItems(
+            (0..<200).map { index -> any DisplayItem in
+                guard hasGroups, index % 3 == 1 else { return GrowingRow(id: "\(index)", estimate: estimate) }
+                return GrowingRows(id: "\(index)", estimate: estimate)
+            })
+        let when = rng.int(in: 0..<3)
+        let first = rng.int(in: 0..<200)
+        let firstAlignment = rng.pick(alignments)
+        if when == 0 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        let rig = HostRig(controller: controller, size: CGSize(width: 220, height: 300))
+        defer { rig.detach() }
+        if when == 1 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        #expect(await rig.settle() == nil)
+        if when == 2 { controller.scrollToItem("\(first)", alignment: firstAlignment) }
+        #expect(await rig.settle() == nil)
+
+        func expectedTop(for target: Int, alignment: DisplayScrollAlignment, offset: CGFloat, viewport: DisplayViewport)
+            -> CGFloat
+        {
+            let frame = controller.items.indices.filter { controller.items[$0].groupID == "\(target)" }
+                .reduce(CGRect.null) { $0.union(controller.layout.frame(forItemAt: $1)) }
+            // Where the middle of rows that don't fit in the view is depends on some that weren't laid out yet.
+            if alignment == .center, frame.height > viewport.visibleHeight,
+                frame.contains(CGPoint(x: 1, y: controller.viewportTop + viewport.visibleHeight / 2))
+            {
+                return controller.viewportTop
+            }
+            let base: CGFloat =
+                switch alignment {
+                case .top: frame.minY
+                case .center: frame.midY - viewport.visibleHeight / 2
+                case .bottom: frame.maxY - viewport.visibleHeight
+                }
+            return min(max(0, base + offset), controller.endTop(viewport))
+        }
+
+        let initialViewport = try #require(rig.view.viewport)
+        #expect(abs(controller.viewportTop - expectedTop(for: first, alignment: firstAlignment, offset: 0, viewport: initialViewport)) < 1)
+
+        for alignment in alignments {
+            // The ID of a placeholder is gone once it opened.
+            let target = rng.pick((0..<200).filter { controller.index(forItemID: "\($0)") != nil })
+            let offset = CGFloat(rng.int(in: -12..<13))
+            controller.scrollToItem("\(target)", alignment: alignment, offset: offset)
+            #expect(await rig.settle() == nil)
+            let viewport = try #require(rig.view.viewport)
+            let expected = expectedTop(for: target, alignment: alignment, offset: offset, viewport: viewport)
+            #expect(
+                abs(controller.viewportTop - expected) < 1,
+                "target \(target) alignment \(alignment) offset \(offset): \(controller.viewportTop) vs \(expected)")
+        }
     }
 
     /// A jump made before the first screen decides where that opens, and moves the reader no more after that.

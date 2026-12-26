@@ -166,11 +166,10 @@ extension DisplayController {
         }
     }
 
-    /// Lays out the items in view without waiting for the queue. Returns whether any still had to be.
-    @discardableResult
-    func prepareItemsInView() -> Bool {
-        guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return false }
-        return prepareNow(layout.indices(overlapping: viewRect(viewport)))
+    /// Lays out the items in view without waiting for the queue.
+    func prepareItemsInView() {
+        guard configuration.laysOutItems, let viewport = host?.viewport ?? lastViewport else { return }
+        prepareNow(layout.indices(overlapping: viewRect(viewport)))
     }
 
     func viewRect(_ viewport: DisplayViewport) -> CGRect {
@@ -179,8 +178,7 @@ extension DisplayController {
             height: viewport.visibleHeight + viewport.topInset)
     }
 
-    @discardableResult
-    private func prepareNow(_ indices: [Int]) -> Bool {
+    private func prepareNow(_ indices: [Int]) {
         var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
         for i in indices {
             let item = items[i]
@@ -189,7 +187,7 @@ extension DisplayController {
             else { continue }
             targets.append((i, prepareRequest(forItemAt: i)))
         }
-        guard !targets.isEmpty else { return false }
+        guard !targets.isEmpty else { return }
         let prepared = concurrentMap(targets) { $0.request.prepare() }
         var updates: [(index: Int, size: CGSize)] = []
         var unseen: Set<Int> = []
@@ -205,7 +203,6 @@ extension DisplayController {
         releaseOffMain(consume discarded)
         setSizes(updates, unseen: unseen)
         trimPreparedItems()
-        return true
     }
 
     /// Whether `entry` replaces a size that the reader never saw: a guess, or from before the width or theme
@@ -240,6 +237,7 @@ extension DisplayController {
         let visualChanged = appearance !== newAppearance
         appearance = newAppearance
         if versionChanged {
+            selectableSpans.forget(after: 0)
             clearMeasuredItemSizes()
             applyRememberedSizesIfMatching()
             if configuration.laysOutItems {
@@ -272,7 +270,7 @@ extension DisplayController {
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
     func viewportDidMove(jumped: Bool? = nil) {
-        notifyEdgeProximityIfNeeded()
+        loadPagesIfNeeded(viewportMoved: true)
         guard configuration.laysOutItems, let viewport = lastViewport else { return }
         // A taller view reaches past the prepared screens just as one that scrolled does.
         let moved = max(abs(viewportTop - lastScheduledTop), viewport.visibleHeight - lastScheduledHeight)
@@ -307,6 +305,7 @@ extension DisplayController {
             return
         }
         clearMeasuredItemSizes()
+        resetLiveScrollCredit()
         // What was prepared at this width before is current again, so nothing will measure it.
         let constraint = layout.constraint(forViewportWidth: viewportWidth)
         for entry in preparedCache.entries.values where entry.key.constraint == constraint {
@@ -343,6 +342,7 @@ extension DisplayController {
     func advanceActivityQuiescence() {
         if !isLiveResizing { liveResizeChangedWidth = false }
         guard !isLiveWidthResizing, !isLiveScrolling else { return }
+        settleLiveScrollCredit()
         switch activity {
         case .idle:
             // Resumes work held by a gesture whose end the host didn't report.
@@ -387,7 +387,21 @@ extension DisplayController {
     /// ``DisplayViewportHost/isLiveScrolling`` turns false.
     public func liveScrollDidEnd() {
         guard !isLiveScrolling else { return }
+        settleLiveScrollCredit()
         if isLiveWidthResizing || activity.widthChanged { resumeOffscreenWork(waited: false) } else { endActivity() }
+    }
+
+    /// Follows the end again if the gesture that just stopped passed where it would be without what streamed in.
+    private func settleLiveScrollCredit() {
+        let credit = liveScrollCredit
+        guard credit != .init() else { return }
+        resetLiveScrollCredit()
+        guard configuration.scrollBehavior.pinsToEnd, !isFollowing, !isAwaitingInitialAlignment,
+            !hasNonEmptySelection, !items.isEmpty, let viewport = host?.viewport,
+            credit.shouldReattach(top: viewportTop, endTop: endTop(viewport))
+        else { return }
+        onReaderScroll?(.reachedEnd)
+        jumpToEnd()
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
@@ -726,7 +740,8 @@ extension DisplayController {
                         prepared[child.id] = content
                     }
                 }
-                splice(run, with: replacement, sizes: sizes, prepared: prepared)
+                let isGrowth = run.allSatisfy(isNewSinceCredit(at:))
+                splice(run, with: replacement, sizes: sizes, prepared: prepared, isGrowth: isGrowth)
             }
         }
         if shouldSchedule, !runs.isEmpty { scheduleWork() }
@@ -757,7 +772,7 @@ extension DisplayController {
 
     func displayDidShow() {
         onDidShow?()
-        notifyEdgeProximityIfNeeded()
+        loadPagesIfNeeded(viewportMoved: true)
         if isResizing {
             backfill = .needsRebuild
             setBackfillPaused(true)

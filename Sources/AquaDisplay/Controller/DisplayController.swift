@@ -55,9 +55,12 @@ public final class DisplayController {
     /// Monotonic counter so a ``LayoutKey`` never matches a previously removed item with the same ID.
     @ObservationIgnored private var lastContentVersion = 0
     @ObservationIgnored var itemIndex = ItemIndex()
-    @ObservationIgnored private var selectableSpans = SelectableSpans()
+    @ObservationIgnored var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: any DisplayLayout
     @ObservationIgnored var follow: FollowState
+    @ObservationIgnored private(set) var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()
+    /// The newest content when ``liveScrollCredit`` was last empty.
+    @ObservationIgnored private var creditedVersion = 0
     @ObservationIgnored private var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
     struct DeferredUpdates: OptionSet {
@@ -69,6 +72,8 @@ public final class DisplayController {
 
     struct RevealState {
         var pendingRestore: DisplaySavedPlace?
+        /// How ``DisplayController/scrollToItem(_:alignment:offset:)`` asked for `pendingRestore`, if it did.
+        var pendingAlignment: DisplayScrollAlignment?
         var opensAtEnd = false
         var clockStart: ContinuousClock.Instant?
         var timeoutTask: Task<Void, Never>?
@@ -93,7 +98,8 @@ public final class DisplayController {
     /// How often ``reloadFailedImages()`` was called.
     @ObservationIgnored private(set) var failedImageReloads = 0
     @ObservationIgnored var lastRequestedFrameUpdates = false
-    @ObservationIgnored private var didNotifyLeadingEdge = false
+    @ObservationIgnored private let olderPages = PageLoader()
+    @ObservationIgnored private let newerPages = PageLoader()
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
@@ -124,7 +130,7 @@ public final class DisplayController {
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4
     static let maxExpandedItemsPerFrame = 32
-    static let leadingEdgeMinimumDistance: CGFloat = 240
+    static let edgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
     @ObservationIgnored let layoutInbox = LayoutInbox()
     @ObservationIgnored var urgentGeneration = 0
@@ -200,9 +206,38 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var selection: DisplaySelection?
     /// Per-frame callback driven while ``setNeedsFrameUpdates(_:)`` is enabled.
     @ObservationIgnored public var onFrameTick: (() -> Void)?
-    /// Edge-triggered callback fired when the user scrolls within one screen (or at least 240 pt)
-    /// of the top edge, suitable for triggering older-page pagination.
-    @ObservationIgnored public var onNearLeadingEdge: (() -> Void)?
+    /// Loads the next older page, which goes above all other items. Return no items when there are no more.
+    ///
+    /// Called when the top is within one screen (or at least 240 pt) of the view, one page at a time, until it no
+    /// longer is. If it throws, it is called again once the reader left the top and is back. Set it again to retry at
+    /// once, or to go on after the last page. That, or a list with none of the old items, cancels a page on its way.
+    ///
+    /// A row can show that it is loading. By the time that goes, the list may show something else:
+    ///
+    /// ```swift
+    /// controller.loadOlder = { [weak controller] in
+    ///     controller?.replaceItems(0..<0, with: [loadingRow])
+    ///     defer {
+    ///         if controller?.items.first?.id == loadingRow.id { controller?.replaceItems(0..<1, with: []) }
+    ///     }
+    ///     return try await api.olderMessages().map(makeRow)
+    /// }
+    /// ```
+    public var loadOlder: DisplayPageLoad? {
+        get { olderPages.load }
+        set {
+            olderPages.load = newValue
+            loadPagesIfNeeded(viewportMoved: false)
+        }
+    }
+    /// Loads the next newer page: ``loadOlder`` for the bottom.
+    public var loadNewer: DisplayPageLoad? {
+        get { newerPages.load }
+        set {
+            newerPages.load = newValue
+            loadPagesIfNeeded(viewportMoved: false)
+        }
+    }
     @ObservationIgnored var onReaderScroll: ((ScrollFollowPolicy.ReaderScroll) -> Void)?
     /// Callback invoked right before an ``ExpandableDisplayItem`` is replaced by its expanded
     /// children, allowing callers to update their backing model if needed.
@@ -312,6 +347,7 @@ public final class DisplayController {
 
     private func finishUpdate() {
         finishSelectionEdit()
+        alignInitialIfPossible()
         let pending = deferredUpdates
         deferredUpdates = []
         updateFrameUpdates()
@@ -324,6 +360,7 @@ public final class DisplayController {
         #if DEBUG
             assertInvariants()
         #endif
+        loadPagesIfNeeded(viewportMoved: false)
     }
 
     func requestPlacement() {
@@ -438,6 +475,7 @@ public final class DisplayController {
         reveal?.clockStart = nil
         backfill = .idle
         activity = .idle
+        resetLiveScrollCredit()
         liveResizeChangedWidth = false
         hasPendingInboxDrain = false
         setBackfillPaused(false)
@@ -513,8 +551,17 @@ public final class DisplayController {
                 from: from, to: top, endTop: endTop(viewport),
                 isNearBottom: isNearEnd(top: top, viewport))
         {
-            if configuration.scrollBehavior.pinsToEnd { follow.note(scroll) }
+            if configuration.scrollBehavior.pinsToEnd {
+                follow.note(scroll)
+                if isLiveScrolling, !follow.isFollowing {
+                    liveScrollCredit.noteReaderMove(from: from, to: top, endTop: endTop(viewport))
+                } else {
+                    resetLiveScrollCredit()
+                }
+            }
             onReaderScroll?(scroll)
+        } else if !isLiveScrolling {
+            resetLiveScrollCredit()
         }
         updateEndVisibility()
         viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
@@ -556,6 +603,9 @@ public final class DisplayController {
     /// Replaces the full item list while preserving cached prepared items and scroll anchoring for
     /// items whose ID and content did not change.
     ///
+    /// Its cost grows with the whole list. To stream into a row use ``updateItems(_:sizes:prepared:)``, and to add or
+    /// remove rows ``replaceItems(_:with:sizes:prepared:)``.
+    ///
     /// Pass `measuredSizes` when you already know exact item sizes for the current constraint.
     /// Removed items have their cached prepared entries released off the main thread.
     public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
@@ -571,6 +621,10 @@ public final class DisplayController {
                 hasChangedContent = true
                 forgetSizes(of: items[i])
                 return nextContentVersion()
+            }
+            if oldIndices.allSatisfy({ $0 == nil }) {
+                olderPages.reset()
+                newerPages.reset()
             }
             beginSelectionEdit { _ in
                 let (oldCount, newCount) = (items.count, newItems.count)
@@ -597,6 +651,7 @@ public final class DisplayController {
                     let cleared = preparedCache.takeAll()
                     releaseOffMain(consume cleared)
                     clearMeasuredItemSizes()
+                    resetLiveScrollCredit()
                 } else {
                     let newIDs = Set(ids)
                     dropped = preparedCache.removeAll(notIn: newIDs)
@@ -656,12 +711,30 @@ public final class DisplayController {
 
     /// `unseen` are the items whose sizes so far the reader never saw.
     func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int> = []) {
+        updating {
+            let guessed = isLiveScrolling ? unseen.filter { !isNewSinceCredit(at: $0) } : []
+            guard !guessed.isEmpty else { return setSizes(updates, unseen: unseen, isGrowth: true) }
+            setSizes(updates.filter { guessed.contains($0.index) }, unseen: unseen, isGrowth: false)
+            setSizes(updates.filter { !guessed.contains($0.index) }, unseen: unseen, isGrowth: true)
+        }
+    }
+
+    private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
         guard !updates.isEmpty else { return }
         let skipPlacement = areUpdatesBelowKeptBand(updates)
-        changeGeometry(preservesIDs: true, unseen: unseen, skipsPlacement: skipPlacement) {
+        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth, skipsPlacement: skipPlacement) {
             layout.setSizes(updates)
         }
     }
+
+    func resetLiveScrollCredit() {
+        liveScrollCredit = .init()
+        creditedVersion = lastContentVersion
+    }
+
+    /// Whether the item came or changed since the credit was last empty. The first real size of any other only
+    /// corrects a guess, so the document didn't grow by it.
+    func isNewSinceCredit(at index: Int) -> Bool { itemVersions[index] > creditedVersion }
 
     private func keptBandBottom() -> CGFloat? {
         guard !isAwaitingInitialAlignment, !isFollowingEnd,
@@ -725,7 +798,7 @@ public final class DisplayController {
 
     func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem]
+        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], isGrowth: Bool = true
     ) {
         beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prepared: prepared) }
         var old: [String: (item: any DisplayItem, version: Int, size: CGSize)] = [:]
@@ -779,13 +852,15 @@ public final class DisplayController {
                 scrollableRegionOffsets.removeValue(forKey: id)
             }
         }
-        changeGeometry(replacingRange: range) {
+        changeGeometry(replacingRange: range, isGrowth: isGrowth) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
             itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
             selectableSpans.forget(after: range.lowerBound)
             layout.replaceSizes(in: range, with: newSizes)
         }
+        // Nor do what they were replaced with, when that gets its real sizes.
+        if !isGrowth { creditedVersion = lastContentVersion }
         finishSelectionEdit()
         releaseOffMain(consume discardedEntries, consume old)
         if !prepared.isEmpty { trimPreparedItems() }
@@ -934,12 +1009,14 @@ public final class DisplayController {
         return 1 + (item.selectableUTF16Length(context: context) ?? 0)
     }
 
+    /// `isGrowth` unless the change only replaces guessed sizes with real ones.
     func changeGeometry(
         preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, unseen: Set<Int> = [],
-        skipsPlacement: Bool = false, _ change: () -> Void
+        isGrowth: Bool = true, skipsPlacement: Bool = false, _ change: () -> Void
     ) {
         let follows = isFollowingEnd
         let top = viewportTop
+        let oldEnd = host?.viewport.map { endTop($0) }
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
@@ -964,6 +1041,10 @@ public final class DisplayController {
                 let target = place.flatMap { offset(for: $0) } ?? top
                 // Hosts keep a live scroll's position past an edge, which only a stretch needs.
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
+                if isGrowth, isLiveScrolling, configuration.scrollBehavior.pinsToEnd, let oldEnd {
+                    liveScrollCredit.noteEndChange(
+                        oldEnd: oldEnd, newEnd: endTop(viewport), anchorShift: baselineTop - top)
+                }
             }
         } else {
             let place = lostPlace ?? place
@@ -971,7 +1052,6 @@ public final class DisplayController {
             baselineTop = target ?? top
             if target == nil { lostPlace = place }
         }
-        forgetLeadingEdgeIfLeft()
         alignInitialIfPossible()
         if !skipsPlacement { requestPlacement() }
     }
@@ -981,6 +1061,7 @@ public final class DisplayController {
     public func jumpToEnd() {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
+        resetLiveScrollCredit()
         if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
@@ -1009,28 +1090,33 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
-    /// Scrolls so that the item with `id` starts at the top of the view, or as near to it as the end allows, and
-    /// `offset` points further into the item. Does nothing if no item has that `id`.
+    /// Scrolls so that the item with `id` is aligned in the viewport according to `alignment` (as
+    /// near as the document's edges allow), shifted by `offset` points. Does nothing if no item has
+    /// that `id`.
     ///
     /// It stays there while the items around it get their real heights. Before the first screen is shown, that screen
     /// opens there.
-    public func scrollToItem(_ id: String, offset: CGFloat = 0) {
+    public func scrollToItem(
+        _ id: String, alignment: DisplayScrollAlignment = .top, offset: CGFloat = 0
+    ) {
         guard let index = itemIndex.index(for: id) else { return }
-        reveal?.opensAtEnd = false
-        reveal?.pendingRestore = DisplaySavedPlace(
+        let place = DisplaySavedPlace(
             anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
+        reveal?.opensAtEnd = false
+        reveal?.pendingAlignment = alignment
+        reveal?.pendingRestore = place
+        resetLiveScrollCredit()
         unseenJump = nil
-        var top: CGFloat { max(0, layout.frame(forItemAt: index).minY + offset) }
         guard let host, let viewport = host.viewport else {
-            baselineTop = top
-            if !isAwaitingInitialAlignment { unseenJump = .item(id, offset: offset) }
+            baselineTop = scrollTop(for: place, alignment: alignment, visibleHeight: anchoredHeight) ?? baselineTop
+            if !isAwaitingInitialAlignment {
+                unseenJump = .item(id, alignment: alignment, offset: offset)
+            }
             updateFrameUpdates()
             return
         }
         host.stopDeceleration()
-        move(to: min(top, endTop(viewport)))
-        // Close to the end, the heights of the items below decide how far up this one can go.
-        while !isAwaitingInitialAlignment, prepareItemsInView() { move(to: min(top, endTop(viewport))) }
+        arrive(at: place, alignment: alignment, viewport)
         if isAwaitingInitialAlignment {
             scheduleWork()
             alignInitialIfPossible()
@@ -1042,9 +1128,42 @@ public final class DisplayController {
         updateFrameUpdates()
     }
 
+    /// Goes to `place` and prepares what is in view there, until that no longer moves it.
+    private func arrive(at place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, _ viewport: DisplayViewport) {
+        var target: CGFloat {
+            scrollTop(for: place, alignment: alignment, visibleHeight: viewport.visibleHeight)
+                .map { min($0, endTop(viewport)) } ?? viewportTop
+        }
+        var state: (CGFloat, CGFloat, CGFloat) { (target, viewportTop, layout.totalHeight) }
+        updating {
+            var before: (CGFloat, CGFloat, CGFloat)
+            repeat {
+                move(to: target)
+                before = state
+                ensureVisibleItemsReady(in: viewRect(viewport))
+            } while state != before
+        }
+    }
+
+    /// The viewport top that shows `place`, or `nil` if its item and group are gone. Without an `alignment`, the
+    /// place is one that the reader left.
+    private func scrollTop(
+        for place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, visibleHeight: CGFloat
+    ) -> CGFloat? {
+        guard let alignment else { return offset(for: place).map { max(0, $0) } }
+        guard let (top, bottom) = itemIndex.extent(of: place, in: layout) else { return nil }
+        let base =
+            switch alignment {
+            case .top: top
+            case .center: (top + bottom - visibleHeight) / 2
+            case .bottom: bottom - visibleHeight
+            }
+        return max(0, base + place.offsetIntoItem)
+    }
+
     private enum UnseenJump {
         case end
-        case item(String, offset: CGFloat)
+        case item(String, alignment: DisplayScrollAlignment, offset: CGFloat)
     }
 
     /// Makes the jump that had no viewport. Returns `false` if there is none, or its item is gone.
@@ -1053,9 +1172,9 @@ public final class DisplayController {
         switch unseenJump {
         case nil: return false
         case .end: jumpToEnd()
-        case .item(let id, let offset):
+        case .item(let id, let alignment, let offset):
             guard itemIndex.index(for: id) != nil else { return false }
-            scrollToItem(id, offset: offset)
+            scrollToItem(id, alignment: alignment, offset: offset)
         }
         return true
     }
@@ -1099,22 +1218,28 @@ public final class DisplayController {
         isAdjusting = was
     }
 
-    func notifyEdgeProximityIfNeeded() {
-        forgetLeadingEdgeIfLeft()
-        if !didNotifyLeadingEdge, isNearLeadingEdge {
-            didNotifyLeadingEdge = true
-            onNearLeadingEdge?()
+    /// `viewportMoved` when that may have brought an edge near or taken it away, and not a change to the items.
+    func loadPagesIfNeeded(viewportMoved: Bool) {
+        if olderPages.load != nil {
+            olderPages.loadIfNeeded(viewportMoved: viewportMoved, isNear: { [weak self] in self?.isNearLeadingEdge == true }) {
+                [weak self] in self?.replaceItems(0..<0, with: $0)
+            }
+        }
+        if newerPages.load != nil {
+            newerPages.loadIfNeeded(viewportMoved: viewportMoved, isNear: { [weak self] in self?.isNearTrailingEdge == true }) {
+                [weak self] in
+                guard let self else { return }
+                replaceItems(items.count..<items.count, with: $0)
+            }
         }
     }
 
-    /// A page that loads at the top moves that away from the reader, who may be back there in one jump.
-    private func forgetLeadingEdgeIfLeft() {
-        if didNotifyLeadingEdge, !isNearLeadingEdge { didNotifyLeadingEdge = false }
-    }
+    private var isNearLeadingEdge: Bool { isNearEdge { _ in viewportTop } }
+    private var isNearTrailingEdge: Bool { isNearEdge { layout.totalHeight - viewportTop - $0.visibleHeight } }
 
-    private var isNearLeadingEdge: Bool {
+    private func isNearEdge(_ distance: (DisplayViewport) -> CGFloat) -> Bool {
         guard !isAwaitingInitialAlignment, let viewport = lastViewport else { return false }
-        return viewportTop < max(Self.leadingEdgeMinimumDistance, viewport.visibleHeight)
+        return distance(viewport) < max(Self.edgeMinimumDistance, viewport.visibleHeight)
     }
 
     /// Captures the current scroll anchor for persistence across view teardown or app restarts.
@@ -1138,6 +1263,7 @@ public final class DisplayController {
     /// Has no effect after initial alignment has already completed.
     public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
         reveal?.pendingRestore = saved
+        reveal?.pendingAlignment = nil
     }
 
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
@@ -1235,8 +1361,10 @@ public final class DisplayController {
     }
 
     func initialTargetTop(_ viewport: DisplayViewport) -> (top: CGFloat, restored: Bool) {
-        if let saved = reveal?.pendingRestore, let offset = offset(for: saved) {
-            return (min(max(0, offset), endTop(viewport)), true)
+        if let reveal, let place = reveal.pendingRestore,
+            let top = scrollTop(for: place, alignment: reveal.pendingAlignment, visibleHeight: viewport.visibleHeight)
+        {
+            return (min(top, endTop(viewport)), true)
         }
         return (reveal?.opensAtEnd == true || configuration.scrollBehavior.anchorEdge == .bottom ? endTop(viewport) : 0, false)
     }
@@ -1253,19 +1381,20 @@ public final class DisplayController {
     }
 
     func alignInitialIfPossible() {
-        guard let reveal, let host, let viewport = host.viewport,
+        // An update ends first: opening placeholders here would move the items that it still has to change.
+        guard updateDepth == 0, let reveal, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
         guard isInitialScreenReady(viewport) else { return startRevealClockIfNeeded() }
         let target = initialTargetTop(viewport)
-        if target.restored, configuration.scrollBehavior.pinsToEnd,
-            !isNearEnd(top: target.top, viewport)
-        {
-            follow.note(.awayFromEnd)
-        }
         reveal.timeoutTask?.cancel()
         self.reveal = nil
         move(to: target.top)
+        if target.restored, let place = reveal.pendingRestore {
+            // After the timeout, what is in view may not be ready.
+            arrive(at: place, alignment: reveal.pendingAlignment, viewport)
+            if configuration.scrollBehavior.pinsToEnd, !isEndVisible { follow.note(.awayFromEnd) }
+        }
         host.setContentVisible(true)
         requestPlacement()
         displayDidShow()

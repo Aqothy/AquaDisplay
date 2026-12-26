@@ -103,6 +103,16 @@ public struct ScrollBehavior: Equatable, Sendable {
     public static let bottomPinned = ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)
 }
 
+/// Where ``DisplayController/scrollToItem(_:alignment:offset:)`` places the target item in the viewport.
+public enum DisplayScrollAlignment: Equatable, Sendable {
+    /// Places the item's top edge at the top of the viewport.
+    case top
+    /// Centers the item vertically in the viewport.
+    case center
+    /// Places the item's bottom edge at the bottom of the viewport.
+    case bottom
+}
+
 /// Compact, persistable scroll position returned by ``DisplayController/savedPlace()``.
 ///
 /// Pass a saved place to ``DisplayController/restoreSavedPlace(_:)`` before initial alignment to
@@ -200,7 +210,45 @@ enum ScrollFollowPolicy {
         guard abs(stop - start) > minimumMovement else { return nil }
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
     }
+
+    /// Credits streaming document growth accrued while the reader drags or flings toward the end,
+    /// so reaching the prior end during live growth still re-pins when the gesture settles.
+    struct LiveScrollCredit: Equatable, Sendable {
+        enum Direction: Equatable, Sendable {
+            case none
+            case up
+            case down
+        }
+
+        var direction: Direction = .none
+        var growth: CGFloat = 0
+
+        mutating func noteReaderMove(from: CGFloat, to: CGFloat, endTop: CGFloat) {
+            let start = min(max(from, 0), endTop)
+            let stop = min(max(to, 0), endTop)
+            guard abs(stop - start) > ScrollFollowPolicy.minimumMovement else { return }
+            if stop > start {
+                direction = .down
+            } else {
+                direction = .up
+                growth = 0
+            }
+        }
+
+        mutating func noteEndChange(oldEnd: CGFloat, newEnd: CGFloat, anchorShift: CGFloat) {
+            guard direction != .up else { return }
+            growth = max(0, growth + (newEnd - oldEnd) - anchorShift)
+        }
+
+        func shouldReattach(top: CGFloat, endTop: CGFloat) -> Bool {
+            direction == .down && growth > 0
+                && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
+        }
+    }
 }
+
+/// Returns the next page of a list, or no items if there are no more.
+public typealias DisplayPageLoad = @MainActor () async throws -> [any DisplayItem]
 
 extension DisplayMeasuredSizes {
     func size(for item: any DisplayItem) -> CGSize? {
