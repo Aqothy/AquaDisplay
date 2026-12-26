@@ -105,7 +105,9 @@ struct PageLoadingTests {
         load(older: older) { [controller, server] in
             let end = older ? 0 : controller.items.count
             controller.replaceItems(end..<end, with: [PagedRow(id: "loading")])
-            defer { controller.replaceItems(end..<end + 1, with: []) }
+            defer {
+                if controller.items[end].id == "loading" { controller.replaceItems(end..<end + 1, with: []) }
+            }
             return try await server.page()
         }
         scroll(from: distance, older: older)
@@ -142,7 +144,7 @@ struct PageLoadingTests {
         if server.isWaiting { server.answer(.success([])) }
     }
 
-    @Test func settingTheLoadAgainRetries() async {
+    @Test func settingTheLoadAgainStartsOver() async {
         open(1)
         controller.loadNewer = server.page
         await settle()
@@ -152,6 +154,14 @@ struct PageLoadingTests {
         controller.loadNewer = server.page
         await settle()
         #expect(server.requests == 2)
+        server.answer(.success([]))
+        await settle()
+        controller.replaceItems(1..<1, with: rows(["new"]))
+        await settle()
+        #expect(server.requests == 2)
+        controller.loadNewer = server.page
+        await settle()
+        #expect(server.requests == 3)
         server.answer(.success([]))
     }
 

@@ -208,10 +208,20 @@ public final class DisplayController {
     /// Loads the next older page, which goes above all other items. Return no items when there are no more.
     ///
     /// Called when the top is within one screen (or at least 240 pt) of the view, one page at a time, until it no
-    /// longer is. If it throws, it is called again once the reader left the top and is back, or when you set it again.
-    /// Setting it, or a list with none of the old items, cancels a page that is still on its way.
+    /// longer is. If it throws, it is called again once the reader left the top and is back. Set it again to retry at
+    /// once, or to go on after the last page. That, or a list with none of the old items, cancels a page on its way.
     ///
-    /// To show that it is loading, add a row first, and remove that before you return.
+    /// A row can show that it is loading. By the time that goes, the list may show something else:
+    ///
+    /// ```swift
+    /// controller.loadOlder = { [weak controller] in
+    ///     controller?.replaceItems(0..<0, with: [loadingRow])
+    ///     defer {
+    ///         if controller?.items.first?.id == loadingRow.id { controller?.replaceItems(0..<1, with: []) }
+    ///     }
+    ///     return try await api.olderMessages().map(makeRow)
+    /// }
+    /// ```
     public var loadOlder: DisplayPageLoad? {
         get { olderPages.load }
         set {
