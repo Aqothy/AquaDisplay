@@ -14,7 +14,7 @@ extension PreparedText {
         var totalUTF16 = 0
         var anyBiDi = false
         var anyTallGlyph = false
-        let (asciiWidths, uniformAdv) = (table.asciiWidths, table.uniformASCIIAdvance)
+        let uniformAdv = table.uniformASCIIAdvance
 
         func scanBytes(_ bytes: UnsafeBufferPointer<UInt8>) {
             guard let base = bytes.baseAddress else { return }
@@ -41,11 +41,11 @@ extension PreparedText {
 
             func finishLine(contentEndByte: Int, lineEndUTF16: Int, endsWithNewline: Bool) {
                 let width: CGFloat
-                if lineIsPureASCII {
-                    if uniformAdv > 0 { advanceUniformText(to: contentEndByte) }
+                if lineIsPureASCII, uniformAdv > 0 {
+                    advanceUniformText(to: contentEndByte)
                     width = visibleX
                 } else {
-                    let measured = Self.measureNonASCIICodeLine(
+                    let measured = Self.measureCodeLine(
                         bytes: UnsafeBufferPointer(rebasing: bytes[lineByteStart..<contentEndByte]),
                         table: table, tabInterval: tabInterval)
                     width = CGFloat(measured.width)
@@ -58,6 +58,16 @@ extension PreparedText {
                         utf16Range: lineUTF16Start..<lineEndUTF16,
                         width: width, isPureASCII: lineIsPureASCII, hasTabs: lineHasTabs,
                         endsWithNewline: endsWithNewline))
+            }
+
+            func lineBreakLength(at idx: Int) -> (bytes: Int, utf16: Int)? {
+                switch base[idx] {
+                case 0x0A: (1, 1)
+                case 0x0D: idx + 1 < count && base[idx + 1] == 0x0A ? (2, 2) : (1, 1)
+                case 0xE2 where idx + 2 < count && base[idx + 1] == 0x80 && base[idx + 2] & 0xFE == 0xA8:
+                    (3, 1)  // U+2028 and U+2029.
+                default: nil
+                }
             }
 
             while idx < count {
@@ -74,12 +84,10 @@ extension PreparedText {
                     if idx >= count { break }
                 }
                 let b = base[idx]
-                if b == 0x0A {
-                    let contentEnd = (idx > lineByteStart && base[idx - 1] == 0x0D) ? idx - 1 : idx
-                    totalUTF16 += 1
-                    finishLine(
-                        contentEndByte: contentEnd, lineEndUTF16: totalUTF16, endsWithNewline: true)
-                    idx += 1
+                if let length = lineBreakLength(at: idx) {
+                    totalUTF16 += length.utf16
+                    finishLine(contentEndByte: idx, lineEndUTF16: totalUTF16, endsWithNewline: true)
+                    idx += length.bytes
                     lineByteStart = idx
                     lineUTF16Start = totalUTF16
                     textStart = idx
@@ -87,21 +95,13 @@ extension PreparedText {
                     visibleX = 0
                     lineIsPureASCII = true
                     lineHasTabs = false
-                } else if b == 0x0D, idx + 1 < count, base[idx + 1] == 0x0A {
-                    totalUTF16 += 1
-                    idx += 1
                 } else if b < 0x80 {
                     if b == 0x09 {
-                        if uniformAdv > 0 {
-                            advanceUniformText(to: idx)
-                            textStart = idx + 1
-                        }
+                        advanceUniformText(to: idx)
+                        textStart = idx + 1
                         lineHasTabs = true
                         colX = FontWidthTable.nextTabX(after: colX, tabInterval: tabInterval)
-                    } else if b >= 0x20 && b <= 0x7E {
-                        colX += CGFloat(asciiWidths[Int(b)])
-                        if b != 0x20 { visibleX = colX }
-                    } else {
+                    } else if b < 0x20 || b == 0x7F {
                         lineIsPureASCII = false
                     }
                     totalUTF16 += 1
@@ -152,13 +152,20 @@ extension PreparedText {
             lines: lines)
     }
 
-    private static func measureNonASCIICodeLine(
+    private static func measureCodeLine(
         bytes: UnsafeBufferPointer<UInt8>, table: FontWidthTable, tabInterval: CGFloat
     ) -> (width: Double, hasBiDi: Bool, hasTallGlyphs: Bool) {
         let text = String(decoding: bytes, as: UTF8.self)
         let run = StyledRun(
             range: 0..<text.utf16.count, font: TextFont(font: table.font), style: TextRunStyle(),
             tabInterval: tabInterval)
+        var runCursor = 0
+        if let (width, _) = tabbedASCIIWidth(
+            units: Array(text.utf16), range: run.range, pStart: 0, runs: [run], runSlice: 0..<1, runCursor: &runCursor,
+            tables: [table])
+        {
+            return (Double(width), false, false)
+        }
         let line = CTLineCreateWithAttributedString(
             StyledText.attributedSlice(of: text as NSString, range: run.range, runs: [run]))
         let hasBiDi = (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).contains(

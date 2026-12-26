@@ -431,6 +431,37 @@ struct TextDiffAndRenderOracleTests {
         }
     }
 
+    /// Code breaks where Foundation says lines end, and is as wide as Core Text draws it, in fonts that kern too.
+    @Test(arguments: 0..<UInt64(12))
+    func codeLinesMatchFoundationAndCoreText(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0xC0DE_0000 ^ seed)
+        let pieces = [
+            "AVToWaVe", "Tr.", "office", "12:30", "let x = 1", " ", "  ", "\t", "\r", "\n", "\r\n", "\u{2028}", "\u{2029}",
+            "café", "日本語", "👩🏽‍💻",
+        ]
+        let fonts = [TextTestFonts.code, TextTestFonts.body] + ["Helvetica", "TimesNewRomanPSMT", "HoeflerText-Regular"].map {
+            TextFont(font: CTFontCreateWithName($0 as CFString, 14, nil))
+        }
+        for _ in 0..<40 {
+            let code = (0..<rng.int(in: 0..<30)).map { _ in rng.pick(pieces) }.joined()
+            let prepared = PreparedText(code: code, font: rng.pick(fonts), tabInterval: rng.pick([0, 30]))
+            let lines = prepared.fit(width: 240).lines
+            let ns = code as NSString
+            var expected: [Range<Int>] = []
+            while (expected.last?.upperBound ?? 0) < ns.length {
+                let range = ns.lineRange(for: NSRange(location: expected.last?.upperBound ?? 0, length: 0))
+                expected.append(range.location..<NSMaxRange(range))
+            }
+            #expect(lines.map(\.range) == expected, "\(code.debugDescription)")
+            for line in lines {
+                let ctLine = CTLineCreateWithAttributedString(
+                    StyledText.attributedSlice(of: ns, range: line.range, runs: prepared.runs))
+                let width = LineFitter.visibleWidth(of: ctLine)
+                #expect(abs(Double(line.width) - width) < 0.1, "\(ns.substring(with: NSRange(line.range)).debugDescription)")
+            }
+        }
+    }
+
     /// Sizes no one means to pass, but a view being laid out can: nothing may crash.
     @Test(arguments: 0..<UInt64(6))
     func anySizeCanBeLaidOutAndDrawn(seed: UInt64) throws {
