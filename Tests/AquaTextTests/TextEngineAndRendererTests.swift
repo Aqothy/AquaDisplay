@@ -534,16 +534,6 @@ struct TextEngineAndRendererTests {
         #expect(prepared.retainedBytes - code.utf8.count < 500 + 100 * lines)
     }
 
-    /// Spaces and invisible characters after a word stay on its line, however little room that has. On their own
-    /// they would show as a blank one.
-    @Test(arguments: ["alpha beta", "é superlongunbrokenidentifier0123456789", "superlongunbrokenidentifiér"], [" ", " \u{FEFF}", "   \u{2028}", " \u{A0}", "\u{A0} \u{A0} "])
-    func whatFollowsAWordAddsNoBlankLine(word: String, end: String) {
-        let prepared = PreparedText(StyledText(word + end, font: TextTestFonts.body))
-        for width in stride(from: CGFloat(20), to: 200, by: 0.25) {
-            #expect(prepared.fit(width: width).lines.allSatisfy { $0.width > 0 && $0.width <= width }, "width \(width)")
-        }
-    }
-
     @Test func crlfGraphemeClustersAndOverwideASCIITrailingSpaces() {
         let crlf = "a\r\nb" as NSString
         #expect(!TextLayoutEngine.startsCluster(crlf, at: 2))

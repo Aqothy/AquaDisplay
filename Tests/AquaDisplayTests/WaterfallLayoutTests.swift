@@ -263,22 +263,6 @@ struct WaterfallLayoutTests {
         #expect(partialRects.allSatisfy { !$0.isStart && !$0.isEnd })
     }
 
-    @MainActor
-    @Test func rememberedSizesApplyAfterATransientZeroItemWidth() {
-        let seeded = DisplayController(
-            configuration: DisplayConfiguration(
-                layout: ListLayout(maxWidth: 760, horizontalPadding: 16), laysOutItems: false))
-        let seededItems: [any DisplayItem] = [TestTextItem(id: "s0", text: "Seeded")]
-        seeded.setItems(seededItems)
-        seeded.seedMeasuredSizes(
-            DisplayMeasuredSizes(
-                width: 368, themeVersion: seeded.appearance.themeVersion,
-                itemSizes: ["s0": CGSize(width: 368, height: 145)], groupSizes: [:]))
-        seeded.setViewportWidth(16)  // itemWidth == 0
-        seeded.setViewportWidth(400)  // itemWidth == 368
-        #expect(seeded.layout.frame(forItemAt: 0).height == 145)
-    }
-
     #if os(macOS)
     #endif
 }

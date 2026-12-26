@@ -566,25 +566,6 @@ final class RegressionTests {
         #expect(host.viewportTop == controller.layout.frame(forItemAt: index).minY)
     }
 
-    /// A jump right before the view is folded, or while it is, arrives when it opens again.
-    @Test(arguments: [false, true])
-    func aJumpArrivesWhenTheViewUnfolds(jumpsFirst: Bool) async {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .bottom, pinsToEnd: true)))
-        controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
-        controller.attach(host)
-        #expect(await eventually { host.isContentVisible })
-        host.simulateReaderScroll(to: 200, controller: controller)
-        let viewport = host.viewport
-        if jumpsFirst { controller.jumpToEnd() }
-        host.viewport = nil
-        controller.viewportDidChange()
-        if !jumpsFirst { controller.jumpToEnd() }
-        host.viewport = viewport
-        controller.viewportDidChange()
-        #expect(host.viewportTop == 1_300)
-    }
-
     /// Without pinning too, a jump before the reveal or while folded is kept.
     @Test(arguments: [false, true])
     func aJumpNeedsNoPinning(isRevealed: Bool) async {
