@@ -247,6 +247,33 @@ enum ScrollFollowPolicy {
     }
 }
 
+/// What the app last heard about an edge that it loads pages at.
+///
+/// It hears again when the reader left the edge and is back, or when a page came that left the edge near: more items,
+/// with another group at the edge. A row that shows the app is loading, and goes when no page came, must not have it
+/// load again, as that would never end.
+struct EdgeNotice {
+    private var last: (groupID: String, count: Int, isLeft: Bool)?
+
+    mutating func isDue(at item: (any DisplayItem)?, count: Int, isNear: Bool, _ viewportMoved: Bool) -> Bool {
+        guard isNear, let groupID = item?.groupID else {
+            if viewportMoved || item == nil { last = nil } else { last?.isLeft = true }
+            return false
+        }
+        if let last, !(last.isLeft && viewportMoved), count <= last.count || groupID == last.groupID {
+            self.last?.count = min(count, last.count)
+            return false
+        }
+        last = (groupID, count, false)
+        return true
+    }
+
+    /// `item` is at the edge now that the app was told, and may have added a row there that shows it is loading.
+    mutating func wasGiven(at item: (any DisplayItem)?, isNear: Bool) {
+        if isNear, let groupID = item?.groupID { last?.groupID = groupID } else { last?.isLeft = true }
+    }
+}
+
 extension DisplayMeasuredSizes {
     func size(for item: any DisplayItem) -> CGSize? {
         itemSizes[item.id] ?? (item is any ExpandableDisplayItem ? groupSizes[item.groupID] : nil)
