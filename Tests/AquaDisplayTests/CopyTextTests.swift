@@ -35,19 +35,26 @@ private struct ParagraphsItem: SelectableDisplayItem, Equatable {
     }
 }
 
-/// An unparsed Markdown document: a heading and paragraphs, its source longer than its text.
+/// An unparsed Markdown document, its source longer than its text.
 private struct DocumentPlaceholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable {
     let id: String
-    let heading: String
-    let paragraphs: [String]
+    let parts: [TestTextItem]
 
-    private var parts: [TestTextItem] {
-        [TestTextItem(id: "\(id)#h", text: heading, groupID: id)]
-            + paragraphs.enumerated().map {
-                TestTextItem(id: "\(id)#\($0)", text: $1, groupID: id, copyBreak: .paragraph)
-            }
+    init(id: String, parts: [TestTextItem]) {
+        self.id = id
+        self.parts = parts
     }
-    private var source: String { "# \(heading)\n\n" + paragraphs.joined(separator: "\n\n") }
+
+    init(id: String, heading: String, paragraphs: [String]) {
+        self.init(
+            id: id,
+            parts: [TestTextItem(id: "\(id)#h", text: heading, groupID: id)]
+                + paragraphs.enumerated().map {
+                    TestTextItem(id: "\(id)#\($0)", text: $1, groupID: id, copyBreak: .paragraph)
+                })
+    }
+
+    private var source: String { "# " + parts.map(\.text).joined(separator: "\n\n") }
 
     func expand(context: DisplayContext) -> [any DisplayItem] { parts }
     func renderedSelectableText(context: DisplayContext) -> String? {
@@ -169,5 +176,26 @@ struct CopyTextTests {
         expanded.selectAll()
         #expect(unexpanded.selectedText() == expanded.selectedText())
         #expect(unexpanded.selectedText().contains("First 3.\n\nSecond 3.\n\nTitle 4"))
+    }
+
+    @Test func placeholdersWithEmptyPartsOrLineBreaksCopyIdenticallyToExpanded() {
+        var rng = TestRNG(seed: 0xC091_A550)
+        let texts = ["", "a", "ab", "\n", "a\n", "\na", "\n\n", "line\ntwo"]
+        for trial in 0..<250 {
+            let documents = (0..<rng.int(in: 1..<6)).map { d in
+                DocumentPlaceholder(
+                    id: "d\(d)",
+                    parts: (0..<rng.int(in: 1..<5)).map {
+                        TestTextItem(
+                            id: "d\(d)#\($0)", text: rng.pick(texts), groupID: "d\(d)",
+                            copyBreak: rng.chance(50) ? .paragraph : .line)
+                    })
+            }
+            let unexpanded = makeController(documents.flatMap { rng.chance(50) ? [$0] : $0.parts as [any DisplayItem] })
+            let expanded = makeController(documents.flatMap(\.parts))
+            unexpanded.selectAll()
+            expanded.selectAll()
+            #expect(unexpanded.selectedText() == expanded.selectedText(), "trial \(trial)")
+        }
     }
 }

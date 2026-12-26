@@ -253,7 +253,7 @@ extension DisplayController {
         var copied = CopiedText()
         for i in first...last {
             if !expandedCopies.isEmpty, let fragment = expandedCopies[i] {
-                copied.append(fragment)
+                for part in fragment { copied.append(part.text, breakAfter: part.breakAfter) }
                 continue
             }
             guard let item = items[i] as? any SelectableDisplayItem, item.isSelectable,
@@ -290,17 +290,17 @@ extension DisplayController {
     }
 
     /// Expands `placeholder` once and copies the selected portion of its children as they copy
-    /// themselves, matching ``selectedText()`` after expansion.
+    /// themselves. Returns them apart, as what comes before an empty one decides the break after it.
     private nonisolated static func copiedExpansion(
         of placeholder: any ExpandableDisplayItem, from: Int?, to: Int?, context: DisplayContext
-    ) -> CopiedText {
+    ) -> [(text: String, breakAfter: CopyBreak)] {
         let expanded = placeholder.expand(context: context)
-        var copied = CopiedText()
+        var copied: [(text: String, breakAfter: CopyBreak)] = []
         if from == nil, to == nil {
             for case let item as any SelectableDisplayItem in expanded where item.isSelectable {
                 guard let part = item.selectableText(context: context) else { continue }
                 let range = 0..<part.utf16.count
-                copied.append(item.copiedText(range, of: part, context: context), breakAfter: item.copyBreak)
+                copied.append((item.copiedText(range, of: part, context: context), item.copyBreak))
             }
             return copied
         }
@@ -323,9 +323,7 @@ extension DisplayController {
             let end = start + part.length
             if end >= lower, start <= upper {
                 let selected = (max(lower, start) - start)..<(min(upper, end) - start)
-                copied.append(
-                    part.item.copiedText(selected, of: part.text, context: context),
-                    breakAfter: part.item.copyBreak)
+                copied.append((part.item.copiedText(selected, of: part.text, context: context), part.item.copyBreak))
             }
             start = end + 1
         }
@@ -1067,27 +1065,18 @@ extension DisplayController {
     }
 }
 
-private struct CopiedText: Sendable {
+private struct CopiedText {
     private(set) var text = ""
     private var hasPart = false
     private var owesBlankLine = false
 
     mutating func append(_ part: String, breakAfter: CopyBreak) {
-        append(part, nextOwesBlankLine: !part.isEmpty && breakAfter == .paragraph)
-    }
-
-    mutating func append(_ fragment: CopiedText) {
-        guard fragment.hasPart else { return }
-        append(fragment.text, nextOwesBlankLine: fragment.owesBlankLine)
-    }
-
-    private mutating func append(_ part: String, nextOwesBlankLine: Bool) {
         if hasPart {
             if text.utf8.last != UInt8(ascii: "\n") { text += "\n" }
             if owesBlankLine { text += "\n" }
         }
         text += part
-        owesBlankLine = nextOwesBlankLine
+        owesBlankLine = !part.isEmpty && breakAfter == .paragraph
         hasPart = true
     }
 }
