@@ -669,8 +669,12 @@ public final class DisplayController {
                 let ctx = context
                 // A local: reading the class property per element costs an access check each time.
                 let oldLayout = layout
+                var known = 0
                 let sizes = ids.indices.map { n in
-                    if let size = measuredSizes[ids[n]], size.height.isFinite { return size }
+                    if let size = measuredSizes[ids[n]], size.height.isFinite {
+                        known += 1
+                        return size
+                    }
                     if let old = oldIndices[n] { return oldLayout.size(at: old) }
                     let item = newItems[n]
                     return measuredItemSizes[item.id] ?? remembered?.size(for: item)
@@ -681,6 +685,16 @@ public final class DisplayController {
                 itemVersions = versions
                 let hasCustomGroups = zip(newItems, ids).contains { $0.groupID != $1 }
                 itemIndex.replaceAll(ids: ids, groups: hasCustomGroups ? newItems.map(\.groupID) : nil)
+                // Sharing the app's dictionary is free, but copying it takes milliseconds for a long list.
+                if known == measuredSizes.count, !itemIndex.hasDuplicateIDs,
+                    measuredItemSizes.isEmpty || known == ids.count
+                {
+                    measuredItemSizes = measuredSizes
+                } else {
+                    for (id, size) in measuredSizes where size.height.isFinite && itemIndex.index(for: id) != nil {
+                        measuredItemSizes[id] = size
+                    }
+                }
                 selectableSpans.forget(after: 0)
                 layout.replaceSizes(in: 0..<layout.count, with: sizes)
             }

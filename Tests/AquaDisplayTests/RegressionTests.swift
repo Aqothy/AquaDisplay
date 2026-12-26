@@ -705,6 +705,64 @@ final class RegressionTests {
         #expect(host.selectedTextWillChangeCount == 3)
         #expect(host.selectedTextDidChangeCount == 3)
     }
+
+    /// Sizes given with a list count as measured, unless they prove wrong: then the row that the reader sees
+    /// stays where it is.
+    @Test(arguments: [(100, 50), (140, 90)] as [(CGFloat, CGFloat)])
+    func sizesGivenWithAListCountAsMeasured(actual: CGFloat, top: CGFloat) {
+        let controller = makeController(laysOutItems: false)
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 200)))
+        controller.setItems(
+            [GatedItem(id: "a", height: actual), GatedItem(id: "b", height: 400)],
+            measuredSizes: ["a": CGSize(width: 400, height: 100), "gone": .zero])
+        controller.attach(host)
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 1).prepare())
+        host.simulateReaderScroll(to: 50, controller: controller)
+        #expect(controller.savedPlace()?.anchorID == "a")
+        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        #expect(controller.viewportTop == top)
+        #expect(controller.checkInvariants(checkFullIndex: true).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func unmeasuredItemsAboveTheReadersRowKeepSavedPlaceAfterThemeChange(evictsCache: Bool) {
+        let controller = makeController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 200)))
+        controller.setTheme(30, version: 1)
+        controller.setItems([
+            GatedItem(id: "top", height: 500),
+            ThemedText(id: "mid"),
+            GatedItem(id: "bot", height: 400),
+        ])
+        controller.attach(host)
+        for index in controller.items.indices {
+            controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare())
+        }
+        #expect(!controller.isAwaitingInitialAlignment)
+
+        // Change theme while reading `bot`, so `bot` is measured under the new theme while `top` and `mid` are not.
+        controller.setTheme(90, version: 2)
+        if evictsCache { controller.dropFarPreparedItems(from: 900, screen: 10) }
+        host.setViewportTop(700)
+        controller.viewportDidChange()
+        controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 700, width: 400, height: 200))
+        #expect(controller.measuredItemSizes["bot"] != nil)
+        #expect(controller.measuredItemSizes["top"] == nil)
+
+        // Shrinking `bot` pulls unmeasured `top` and `mid` back into view; saving the place and then preparing them
+        // must keep `bot` in place even though `top`'s height did not change across the theme.
+        let shrunk = GatedItem(id: "bot", height: 20)
+        let shrunkPrepared = shrunk.prepare(
+            for: controller.layout.constraint(forViewportWidth: 400), context: controller.context, previous: nil)
+        controller.updateItems([(2, shrunk)], prepared: ["bot": shrunkPrepared])
+        let place = controller.savedPlace()
+        #expect(place?.anchorID == "bot")
+        controller.ensureVisibleItemsReady(
+            in: CGRect(x: 0, y: controller.viewportTop, width: 400, height: 200))
+        let expected = place.flatMap { controller.offset(for: $0) }
+        #expect(expected.map { abs($0 - controller.viewportTop) <= 0.5 } == true)
+        #expect(controller.checkInvariants(checkFullIndex: true).isEmpty)
+    }
 }
 
 /// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),

@@ -52,7 +52,7 @@ extension DisplayController {
             return
         }
         let old = preparedCache.insert(entry)
-        let unseen: Set<Int> = isUnseen(old, before: entry, at: index) ? [index] : []
+        let unseen: Set<Int> = isUnseen(old, before: entry) ? [index] : []
         if let old { releaseOffMain(consume old) }
         // Keep recorded sizes and layout in sync with a current prepared entry.
         if isCurrent {
@@ -195,7 +195,7 @@ extension DisplayController {
         var discarded: [PreparedEntry] = []
         for (target, entry) in zip(targets, prepared) {
             let old = preparedCache.insert(entry)
-            if isUnseen(old, before: entry, at: target.index) { unseen.insert(target.index) }
+            if isUnseen(old, before: entry) { unseen.insert(target.index) }
             if let old { discarded.append(old) }
             measuredItemSizes[entry.itemID] = entry.size
             if entry.size.height.isFinite { updates.append((target.index, entry.size)) }
@@ -205,11 +205,10 @@ extension DisplayController {
         trimPreparedItems()
     }
 
-    /// Whether `entry` replaces a size that the reader never saw: a guess, or from before the width or theme
-    /// that the items in view were last prepared for.
-    private func isUnseen(_ old: PreparedEntry?, before entry: PreparedEntry, at index: Int) -> Bool {
-        guard entry.size != layout.size(at: index) else { return false }
-        guard let old else { return true }
+    /// Whether `entry` replaces a size that the reader never saw: a guess, by the item or the app, or from
+    /// before the width or theme that the items in view were last prepared for.
+    private func isUnseen(_ old: PreparedEntry?, before entry: PreparedEntry) -> Bool {
+        guard let old else { return measuredItemSizes[entry.itemID] != entry.size }
         return entry.key.constraint == shownFor?.constraint && entry.key.themeVersion == shownFor?.themeVersion
             && (old.key.constraint != entry.key.constraint || old.key.themeVersion != entry.key.themeVersion)
     }
@@ -648,12 +647,12 @@ extension DisplayController {
                     continue
                 }
                 if entry.size.height.isFinite { sizeUpdates.append((i, entry.size)) }
-                measuredItemSizes[entry.itemID] = entry.size
                 let delta = entry.size.height - layout.size(at: i).height
                 heightDeltaSum += abs(delta)
                 netHeightDelta += delta
                 let old = preparedCache.insert(entry)
-                if isUnseen(old, before: entry, at: i) { unseen.insert(i) }
+                if isUnseen(old, before: entry) { unseen.insert(i) }
+                measuredItemSizes[entry.itemID] = entry.size
                 if let old { discarded.append(old.content) }
             }
         }
