@@ -53,6 +53,7 @@ public enum TextRenderer {
             return t
         }
 
+        var shaper = LineShaper(visibleIndices, of: layout, colors: colors)
         for lineIndex in visibleIndices {
             let line = layout.lines[lineIndex]
             let paraModel =
@@ -109,9 +110,7 @@ public enum TextRenderer {
                 continue
             }
 
-            let ctLine = TextLayoutEngine.shapedCTLine(
-                for: prepared, line: line, layoutWidth: layout.availableWidth,
-                colors: colors, includeStyleIndex: line.hasInlineDecorations)
+            let ctLine = shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
 
             var decorations: [TextDecoration] = []
             if line.hasInlineDecorations {

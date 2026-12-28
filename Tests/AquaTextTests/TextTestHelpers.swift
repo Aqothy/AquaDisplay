@@ -81,8 +81,7 @@ enum TextTestRender {
         let ctx = try #require(topDownContext(width: width, height: height, scale: scale))
         ctx.translateBy(x: origin.x, y: origin.y)
         for (index, line) in layout.lines.enumerated() {
-            let ctLine = TextLayoutEngine.shapedCTLine(
-                for: layout.prepared, line: line, layoutWidth: layout.availableWidth, colors: colors, includeStyleIndex: true)
+            let ctLine = layout.shaped(line, colors: colors, includeStyleIndex: true)
             let decorations = layout.decorations(forLineAt: index)
             func paint(behindText: Bool) {
                 for decoration in decorations where decoration.isBehindText == behindText {
@@ -154,5 +153,13 @@ enum TextTestRender {
             Double(differing) / Double(max(1, a.count)) < 0.002,
             "\(differing) of \(a.count) bytes differ")
         #expect(a.contains { $0 != 0 })
+    }
+}
+
+extension TextLayout {
+    /// `line` as Core Text sets it.
+    func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil, includeStyleIndex: Bool = false) -> CTLine {
+        var shaper = LineShaper(lines.indices, of: self, colors: colors)
+        return shaper.shape(line, includeStyleIndex: includeStyleIndex).line
     }
 }

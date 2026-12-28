@@ -469,9 +469,7 @@ struct CoreTextDifferentialOracleTests {
                     let decs = layout.decorations(forLineAt: i)
                     let underlines = decs.filter { $0.kind == .underline }
                     #expect(!underlines.isEmpty)
-                    let ctLine = TextLayoutEngine.shapedCTLine(
-                        for: prepared, line: line, layoutWidth: width, colors: nil,
-                        includeStyleIndex: true)
+                    let ctLine = layout.shaped(line, colors: nil, includeStyleIndex: true)
                     let ctEndX =
                         TextLayoutEngine.visualStartX(of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
                         + CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
@@ -597,9 +595,7 @@ struct CoreTextDifferentialOracleTests {
             ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
             ref.translateBy(x: 8, y: 8)
             for line in layout.lines {
-                let ctLine = TextLayoutEngine.shapedCTLine(
-                    for: layout.prepared, line: line, layoutWidth: layout.availableWidth,
-                    colors: colors, includeStyleIndex: false)
+                let ctLine = layout.shaped(line, colors: colors, includeStyleIndex: false)
                 ref.saveGState()
                 ref.scaleBy(x: 1, y: -1)
                 ref.textMatrix = .identity

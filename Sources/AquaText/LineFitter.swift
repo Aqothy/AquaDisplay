@@ -264,7 +264,7 @@ struct LineFitter {
         }
         var scanEnd = scanSliceEnd(limit: maxChars)
         var sourceRange = (base + start)..<(base + scanEnd)
-        var (ctLine, isFilled) = TextLayoutEngine.truncatedCTLine(
+        var (ctLine, _, isFilled) = TextLayoutEngine.truncatedCTLine(
             for: prepared, range: sourceRange, availableWidth: availableWidth,
             baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
         // If a non-segmented slice hit `maxChars` (e.g. dense zero-width characters) before filling

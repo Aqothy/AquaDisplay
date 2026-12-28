@@ -1,0 +1,154 @@
+import CoreGraphics
+import Foundation
+import Testing
+
+@testable import AquaText
+
+#if canImport(AppKit)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+/// Where carets are on lines that mix directions, and what a point there finds, compared with Apple's text views.
+@MainActor
+struct MixedDirectionTests {
+    private static let scale = max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+    private static let width: CGFloat = 220
+
+    #if canImport(AppKit)
+        /// Its carets are on whole points.
+        private static let tolerance: CGFloat = 1
+        private static func isElsewhereOnIOS(_: Int, in _: TextLine) -> Bool { false }
+        private typealias NativeFont = NSFont
+        /// `NSTextView`, with the text system that says where its carets are.
+        @MainActor private final class Native {
+            private let view = NSTextView(usingTextLayoutManager: false)
+            /// Where each line starts, and its middle.
+            private(set) var lines: [(start: Int, middle: CGFloat)] = []
+
+            init(_ text: String, font: NSFont, rightAligned: [Range<Int>]) {
+                view.frame = CGRect(x: 0, y: 0, width: width, height: 2_000)
+                view.textContainerInset = .zero
+                view.textContainer?.lineFragmentPadding = 0
+                view.string = text
+                view.font = font
+                // By itself it does so only where the system's language is written from the right.
+                for range in rightAligned { view.setAlignment(.right, range: NSRange(range)) }
+                guard let manager = view.layoutManager, let container = view.textContainer else { return }
+                manager.ensureLayout(for: container)
+                manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, glyphs, _ in
+                    self.lines.append((manager.characterIndexForGlyph(at: glyphs.location), rect.midY))
+                }
+            }
+
+            func offset(at point: CGPoint) -> Int { view.characterIndexForInsertion(at: point) }
+
+            func caret(_ offset: Int) -> CGFloat? {
+                var positions = [CGFloat](repeating: 0, count: view.string.utf16.count + 1)
+                var offsets = [Int](repeating: 0, count: positions.count)
+                let count = view.layoutManager?.getLineFragmentInsertionPoints(
+                    forCharacterAt: offset, alternatePositions: false, inDisplayOrder: false, positions: &positions, characterIndexes: &offsets)
+                return offsets.prefix(count ?? 0).firstIndex(of: offset).map { positions[$0] }
+            }
+        }
+    #else
+        /// Its carets are centered on their place, on a whole pixel.
+        private static let tolerance: CGFloat = 1.5
+        /// `UITextView` puts the caret before a line break after the last word, also where that is inside the line, and
+        /// that at a wrapped line's start before its first word.
+        private static func isElsewhereOnIOS(_ offset: Int, in line: TextLine) -> Bool {
+            line.endsWithNewline && offset == line.range.upperBound - 1 || !line.isParagraphStart && offset == line.range.lowerBound
+        }
+        private typealias NativeFont = UIFont
+        @MainActor private final class Native {
+            private let view = UITextView(usingTextLayoutManager: true)
+            private(set) var lines: [(start: Int, middle: CGFloat)] = []
+
+            init(_ text: String, font: UIFont, rightAligned: [Range<Int>]) {
+                view.frame = CGRect(x: 0, y: 0, width: width, height: 2_000)
+                view.textContainerInset = .zero
+                view.textContainer.lineFragmentPadding = 0
+                view.text = text
+                view.font = font
+                view.layoutIfNeeded()
+                for offset in 0..<text.utf16.count {
+                    guard let rect = rect(offset), rect.midY > (lines.last?.middle ?? -1) + 4 else { continue }
+                    lines.append((offset, rect.midY))
+                }
+            }
+
+            private func rect(_ offset: Int) -> CGRect? {
+                view.position(from: view.beginningOfDocument, offset: offset).map(view.caretRect)
+            }
+
+            func offset(at point: CGPoint) -> Int {
+                view.closestPosition(to: point).map { view.offset(from: view.beginningOfDocument, to: $0) } ?? -1
+            }
+
+            func caret(_ offset: Int) -> CGFloat? { rect(offset)?.minX }
+        }
+    #endif
+
+    /// A character of several parts, such as a flag or a letter with vowel signs, has one caret, and no point finds
+    /// a place inside it.
+    @Test(arguments: 0..<UInt64(4))
+    func noCaretIsInsideACharacter(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0xC1_0000 ^ seed)
+        let pieces = HardText.pieces + ["🏴‍☠️", "✌️", "#️⃣ ", "का ", "অপার্টমেন্ট ", "שָׁלוֹם "]
+        for _ in 0..<(10 * fuzzScale) {
+            let text = (0..<rng.int(in: 1..<16)).map { _ in rng.pick(pieces) }.joined()
+            let layout = TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: Self.width)
+            func isInside(_ offset: Int) -> Bool { offset < layout.length && !TextLayoutEngine.startsCluster(text as NSString, at: offset) }
+            for (index, line) in layout.lines.enumerated() {
+                let carets = layout.shapedLine(at: index).caretOffsets
+                for offset in line.range.dropFirst() where isInside(offset) {
+                    let local = offset - line.range.lowerBound
+                    #expect(carets[local] == carets[local - 1], "caret \(offset) of \(line.range) in \(text.debugDescription)")
+                }
+                for x in stride(from: CGFloat(0), to: Self.width, by: 3) {
+                    let offset = layout.offset(closestTo: CGPoint(x: x, y: line.top + line.height / 2))
+                    #expect(!isInside(offset), "\(offset) at \(x) of \(line.range) in \(text.debugDescription)")
+                }
+            }
+        }
+    }
+
+    /// A number inside right-to-left text runs against it. In a left-to-right paragraph, `NSTextView` then finds places
+    /// up to a word away from the point, so there ours need only be as near as those.
+    @Test(arguments: 0..<UInt64(4), [false, true])
+    func caretsAndPointsMatchTheTextView(seed: UInt64, hasNumbers: Bool) throws {
+        var rng = TextTestRNG(seed: 0x0FF5_0000 ^ seed)
+        let font = NativeFont.systemFont(ofSize: 16)
+        let words = ["word", "Hi!", "a-b", "(b)", "שלום", "עולם", "ה-ו", "مرحبا", "é", "日本"] + (hasNumbers ? ["12:30", "(12)", "3.", "ה-3"] : [])
+        var compared = 0
+        for _ in 0..<(10 * Self.scale) {
+            let text = (0..<rng.int(in: 1..<12)).map { _ in rng.pick(words) + (rng.int(in: 0..<8) == 0 ? "\n" : " ") }.joined() + "."
+            let layout = TextLayoutEngine.layout(StyledText(text, font: TextFont(font: font)), width: Self.width)
+            let native = Native(text, font: font, rightAligned: layout.lines.filter(\.bidiIsRTL).map(\.range))
+            // Beside right-to-left text, a text view can also wrap a line whose last space doesn't fit.
+            guard native.lines.map(\.start) == layout.lines.map(\.range.lowerBound) else { continue }
+            for (line, middle) in zip(layout.lines, native.lines.map(\.middle)) {
+                compared += 1
+                func caret(_ offset: Int) throws -> CGFloat { try #require(layout.caretRect(for: offset)).minX }
+                for offset in line.range where !Self.isElsewhereOnIOS(offset, in: line) {
+                    let (ours, theirs) = (try caret(offset), try #require(native.caret(offset)))
+                    #expect(abs(ours - theirs) < Self.tolerance, "caret \(offset) at \(ours), not \(theirs), of \(line.range) in \(text.debugDescription)")
+                }
+                for x in stride(from: CGFloat(0.3), to: Self.width, by: 2.7) {
+                    let near = [x, x - 0.6, x + 0.6].map { layout.offset(closestTo: CGPoint(x: $0, y: line.top + line.height / 2)) }
+                    let (ours, theirs) = (near[0], native.offset(at: CGPoint(x: x, y: middle)))
+                    // The end of a wrapped line is also the next one's start, so a text view can stop before its last space.
+                    let isPastWrap = !line.endsWithNewline && abs(ours - theirs) == 1 && max(ours, theirs) == line.range.upperBound
+                    // Right of a number that starts a right-to-left line, `NSTextView` goes to the line above.
+                    let isLineAbove = theirs == line.range.lowerBound - 1 && ours == line.range.lowerBound
+                    let isAsNear = try hasNumbers && line.range.contains(theirs) && abs(caret(ours) - x) <= abs(caret(theirs) - x) + 0.6
+                    // Where two places meet, `NSTextView` can go to the line's end for a tenth of a point.
+                    func agreesBeside() -> Bool { [x - 0.3, x + 0.3].contains { near.contains(native.offset(at: CGPoint(x: $0, y: middle))) } }
+                    #expect(near.contains(theirs) || isPastWrap || isLineAbove || isAsNear || agreesBeside(), "\(ours), not \(theirs), at \(x) of \(line.range) in \(text.debugDescription)")
+                }
+            }
+        }
+        #expect(compared > 5)
+    }
+}

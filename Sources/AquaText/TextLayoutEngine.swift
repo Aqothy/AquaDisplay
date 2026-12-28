@@ -203,40 +203,6 @@ public enum TextLayoutEngine {
         }
     }
 
-    static func shapedCTLine(
-        for prepared: PreparedText,
-        line: TextLine,
-        layoutWidth: CGFloat,
-        colors: (any TextColorResolving)?,
-        includeStyleIndex: Bool
-    ) -> CTLine {
-        let baseDir: CTWritingDirection? =
-            if prepared.paragraphs.indices.contains(line.paragraphIndex),
-                prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
-            {
-                line.bidiIsRTL ? .rightToLeft : .leftToRight
-            } else {
-                nil
-            }
-        if line.isTruncated {
-            let lineAvailW = lineAvailableWidth(
-                for: line, in: prepared, layoutWidth: layoutWidth)
-            return truncatedCTLine(
-                for: prepared, range: line.range, availableWidth: lineAvailW,
-                baseWritingDirection: baseDir, colors: colors,
-                includeStyleIndex: includeStyleIndex
-            ).line
-        }
-        let attr = StyledText.attributedSlice(
-            of: prepared.text as NSString, range: line.range, runs: prepared.runs, colors: colors,
-            includeStyleIndex: includeStyleIndex, baseWritingDirection: baseDir)
-        let ctLine = CTLineCreateWithAttributedString(attr)
-        if line.isJustified, line.width > 0 {
-            return CTLineCreateJustifiedLine(ctLine, 1.0, Double(line.width)) ?? ctLine
-        }
-        return ctLine
-    }
-
     /// Visual x-origin of the leftmost glyph run in `ctLine`, accounting for Core Text's negative
     /// left shift on RTL lines with trailing spaces (while leaving unshifted RTL trailing tabs at `lineX`).
     @inline(__always)
@@ -266,8 +232,8 @@ public enum TextLayoutEngine {
 
     private static let clearColor = CGColor(gray: 0, alpha: 0)
 
-    /// The text in `range` cut to `availableWidth` with a token at its end. It is filled if the text alone is
-    /// wider than that, so more text wouldn't change it.
+    /// The text in `range` cut to `availableWidth` with a token at its end, whose indices count from `origin`. It is
+    /// filled if the text alone is wider than that, so more text wouldn't change it.
     static func truncatedCTLine(
         for prepared: PreparedText,
         range: Range<Int>,
@@ -275,7 +241,7 @@ public enum TextLayoutEngine {
         baseWritingDirection: CTWritingDirection?,
         colors: (any TextColorResolving)?,
         includeStyleIndex: Bool
-    ) -> (line: CTLine, isFilled: Bool) {
+    ) -> (line: CTLine, origin: Int, isFilled: Bool) {
         let ns = prepared.text as NSString
         let runs = prepared.runs
         let tokenString = prepared.options.truncationToken
@@ -302,10 +268,18 @@ public enum TextLayoutEngine {
             }
         }
         let trimmedRange = range.lowerBound..<trimmedEnd
+        // The text before the line decides its order where text runs in both directions.
+        let origin = baseWritingDirection == nil ? range.lowerBound : LineShaper.contextStart(of: range.lowerBound, in: ns)
+        let lead = range.lowerBound - origin
+        func makeLine(_ attributed: NSAttributedString) -> CTLine {
+            guard lead > 0 else { return CTLineCreateWithAttributedString(attributed) }
+            return CTTypesetterCreateLine(
+                CTTypesetterCreateWithAttributedString(attributed), CFRange(location: lead, length: attributed.length - lead))
+        }
         let baseAttr = StyledText.attributedSlice(
-            of: ns, range: trimmedRange, runs: runs, colors: colors,
+            of: ns, range: origin..<trimmedEnd, runs: runs, colors: colors,
             includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection)
-        let baseLine = CTLineCreateWithAttributedString(baseAttr)
+        let baseLine = makeLine(baseAttr)
 
         let isRTL = baseWritingDirection == .rightToLeft
         let finiteLimit = hasFiniteWidth(availableWidth)
@@ -318,32 +292,28 @@ public enum TextLayoutEngine {
             } else {
                 let cut = CTLineGetStringIndexForPosition(
                     baseLine, CGPoint(x: max(0, availableWidth), y: 0))
-                let localSample =
-                    cut > 0 && cut != kCFNotFound
-                    ? min(cut - 1, max(0, trimmedRange.count - 1))
-                    : 0
-                sampleOffset = trimmedRange.lowerBound + localSample
+                sampleOffset = min(max(trimmedRange.lowerBound, origin + cut - 1), max(trimmedRange.lowerBound, trimmedEnd - 1))
             }
             let tokenLine = makeToken(samplingAt: sampleOffset)?.1
             let line =
                 CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
                 ?? tokenLine ?? baseLine
-            return (line, true)
+            return (line, origin, true)
         }
 
         // Hard-break truncation: the line fits on its own, so append the token.
         let sampleOffset = trimmedEnd > range.lowerBound ? trimmedEnd - 1 : range.lowerBound
         guard let (tokenAttr, tokenLine) = makeToken(samplingAt: sampleOffset) else {
-            return (baseLine, false)
+            return (baseLine, origin, false)
         }
         let combined = NSMutableAttributedString(attributedString: baseAttr)
         combined.append(tokenAttr)
-        let combinedLine = CTLineCreateWithAttributedString(combined)
+        let combinedLine = makeLine(combined)
         if finiteLimit, LineFitter.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
             let line = CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
-            return (line ?? tokenLine, false)
+            return (line ?? tokenLine, origin, false)
         }
-        return (combinedLine, false)
+        return (combinedLine, origin, false)
     }
 
     private static func run(at offset: Int, in runs: [StyledRun]) -> StyledRun? {
@@ -390,19 +360,17 @@ public enum TextLayoutEngine {
         !CTRunGetStatus(run).isDisjoint(with: [.rightToLeft, .nonMonotonic])
     }
 
+    /// The carets of `string`, which is `range` of the text that `line` was set from.
     static func caretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,
         isRTL: Bool
     ) -> [CGFloat] {
         var offsets = [CGFloat](repeating: .nan, count: range.count + 1)
-        let start = range.lowerBound
-        let strLen = string.length
         CTLineEnumerateCaretOffsets(line) { offset, index, leadingEdge, _ in
-            let targetIndex = leadingEdge ? index : index + 1
-            let position = targetIndex - start
+            let position = (leadingEdge ? index : index + 1) - range.lowerBound
             guard offsets.indices.contains(position) else { return }
             guard leadingEdge || offsets[position].isNaN else { return }
-            if targetIndex < strLen, !startsCluster(string, at: targetIndex) { return }
+            if position < range.count, !startsCluster(string, at: position) { return }
             offsets[position] = indent + CGFloat(offset)
         }
         var last = isRTL ? indent + width : indent

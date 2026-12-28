@@ -11,16 +11,22 @@ struct ShapedLineInfo: Sendable {
         let range: Range<Int>
         let linkIndex: Int?
         let isRightToLeft: Bool
-        /// Visual advance width in points.
-        let visualWidth: CGFloat
+        /// Where it is drawn, in layout coordinates.
+        let left: CGFloat
+        let right: CGFloat
     }
 
     /// Caret x-positions in layout coordinates for every line-local UTF-16 offset (`0...line.range.count`).
     let caretOffsets: [CGFloat]
     let runs: [Run]
     let hasComplexBiDi: Bool
-    /// Visual x-origin of `runs[0]` in layout coordinates (shifted left by trailing whitespace on RTL lines).
-    let visualStartX: CGFloat
+
+    /// Where `offset` is in `run`. At the run's ends, the text beside it can put the same offset elsewhere on the line.
+    func caretX(_ offset: Int, in run: Run, lineStart: Int) -> CGFloat {
+        if offset == run.range.lowerBound { return run.isRightToLeft ? run.right : run.left }
+        if offset == run.range.upperBound { return run.isRightToLeft ? run.left : run.right }
+        return caretOffsets[offset - lineStart]
+    }
 }
 
 /// An immutable laid-out block of text fitted to a specific column width.
@@ -152,44 +158,78 @@ public struct TextLayout: Sendable {
             lineIndex: index)
         if let cached = ShapedLineCache.shared.info(for: key) { return cached }
         let line = lines[index]
-        let ctLine = TextLayoutEngine.shapedCTLine(
-            for: prepared, line: line, layoutWidth: availableWidth, colors: nil,
-            includeStyleIndex: true)
-        let lineString =
-            (prepared.text as NSString).substring(
-                with: NSRange(location: line.range.lowerBound, length: line.range.count))
-            as NSString
+        var shaper = LineShaper(index..<(index + 1), of: self)
+        let (ctLine, origin) = shaper.shape(line, includeStyleIndex: true, includeLineBreak: false)
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
-        let lineComplexBiDi = ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
-        let carets = TextLayoutEngine.caretOffsets(
-            of: ctLine, range: 0..<line.range.count, string: lineString,
+        let lineComplexBiDi = line.bidiIsRTL || ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
+        // A copy, as reading single characters of a long Swift string is slow.
+        let string = (prepared.text as NSString).substring(with: NSRange(line.range)) as NSString
+        var carets = TextLayoutEngine.caretOffsets(
+            of: ctLine, range: (line.range.lowerBound - origin)..<(line.range.upperBound - origin), string: string,
             indent: line.x, width: line.width, isRTL: line.bidiIsRTL)
         var runInfos: [ShapedLineInfo.Run] = []
         runInfos.reserveCapacity(ctRuns.count)
-        let lineLen = line.range.count
+        // Trailing whitespace is left of a right-to-left line.
+        var left = TextLayoutEngine.visualStartX(of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
         for run in ctRuns where CTRunGetGlyphCount(run) > 0 {
+            let right = left + CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
+            defer { left = right }
             let styleIdx =
                 ((CTRunGetAttributes(run) as NSDictionary)[StyledText.styleKey.rawValue]
                 as? NSNumber)?.intValue
             let linkIndex = styleIdx.flatMap { prepared.runs[$0].style.linkIndex }
             let sr = CTRunGetStringRange(run)
-            let localStart = min(max(0, sr.location), lineLen)
-            let localEnd = min(max(localStart, sr.location + sr.length), lineLen)
-            let start = line.range.lowerBound + localStart
+            let start = min(max(line.range.lowerBound, origin + sr.location), line.range.upperBound)
+            let end = min(max(start, origin + sr.location + sr.length), line.range.upperBound)
             runInfos.append(
                 .init(
-                    range: start..<(line.range.lowerBound + localEnd),
+                    range: start..<end,
                     linkIndex: linkIndex,
-                    isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft),
-                    visualWidth: CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))))
+                    isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft), left: left, right: right))
         }
-        let visualStartX = TextLayoutEngine.visualStartX(
-            of: ctLine, lineX: line.x, isRTL: line.bidiIsRTL)
-        let info = ShapedLineInfo(
-            caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi,
-            visualStartX: visualStartX)
+        if line.bidiIsRTL || runInfos.contains(where: \.isRightToLeft) { placeCarets(&carets, betweenRuns: runInfos, of: line, string) }
+        let info = ShapedLineInfo(caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
         ShapedLineCache.shared.insert(info, for: key)
         return info
+    }
+
+    /// Where two runs meet that differ in direction, one offset has two places. As in a text view, its caret goes with
+    /// the text in the paragraph's direction. A number in Hebrew has that direction too in an English paragraph, but
+    /// what isn't inside other text goes first. The line's ends are the paragraph's own.
+    private func placeCarets(
+        _ carets: inout [CGFloat], betweenRuns runs: [ShapedLineInfo.Run], of line: TextLine, _ string: NSString
+    ) {
+        guard let first = runs.first, let last = runs.last else { return }
+        let isRTL = line.bidiIsRTL
+        func place(_ offset: Int, at x: CGFloat) {
+            let position = offset - line.range.lowerBound
+            guard position == string.length || TextLayoutEngine.startsCluster(string, at: position) else { return }
+            // All of a character has its caret.
+            var next = position
+            repeat {
+                carets[next] = x
+                next += 1
+            } while next < string.length && !TextLayoutEngine.startsCluster(string, at: next)
+        }
+        func isInParagraphOrder(_ index: Int) -> Bool {
+            let (before, after) = isRTL ? (runs[(index + 1)...], runs[..<index]) : (runs[..<index], runs[(index + 1)...])
+            return before.allSatisfy { $0.range.upperBound <= runs[index].range.lowerBound }
+                && after.allSatisfy { $0.range.lowerBound >= runs[index].range.upperBound }
+        }
+        let ranks = runs.indices.map { runs[$0].isRightToLeft != isRTL ? 0 : isInParagraphOrder($0) ? 2 : 1 }
+        let (start, end) = isRTL ? (last.right, first.left) : (first.left, last.right)
+        for rank in 0...2 {
+            for (run, itsRank) in zip(runs, ranks) where itsRank == rank {
+                place(run.range.lowerBound, at: run.isRightToLeft ? run.right : run.left)
+                place(run.range.upperBound, at: run.isRightToLeft ? run.left : run.right)
+            }
+            if rank == 0 { place(line.range.lowerBound, at: start) }
+        }
+        // The line break is after the text, wherever that ends.
+        for offset in line.range.reversed() where TextLayoutEngine.endsLine(string.character(at: offset - line.range.lowerBound)) {
+            place(offset, at: end)
+        }
+        carets[carets.count - 1] = end
     }
 
     /// Computes inline background, underline, and strikethrough decorations for the line at `index`.
@@ -199,9 +239,8 @@ public struct TextLayout: Sendable {
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
         let line = lines[index]
         guard line.hasInlineDecorations else { return [] }
-        let ctLine = TextLayoutEngine.shapedCTLine(
-            for: prepared, line: line, layoutWidth: availableWidth, colors: nil,
-            includeStyleIndex: true)
+        var shaper = LineShaper(index..<(index + 1), of: self)
+        let ctLine = shaper.shape(line, includeStyleIndex: true).line
         var result: [TextDecoration] = []
         TextRenderer.appendInlineDecorations(
             of: ctLine, runs: prepared.runs,
@@ -319,9 +358,13 @@ extension TextLayout {
             while idx > 0, carets[idx - 1] == carets[idx] { idx -= 1 }
             best = idx
         } else {
-            best =
-                carets.enumerated().min { abs($0.element - point.x) < abs($1.element - point.x) }?
-                .offset ?? 0
+            // Where two carets share a place, the one in the text under the point.
+            let run = shaped.runs.first { $0.left <= point.x && point.x < $0.right }
+            func distance(_ index: Int) -> CGFloat {
+                let isUnderPoint = run.map { ($0.range.lowerBound...$0.range.upperBound).contains(line.range.lowerBound + index) } ?? true
+                return abs(carets[index] - point.x) + (isUnderPoint ? 0 : 0.01)
+            }
+            best = carets.indices.min { distance($0) < distance($1) } ?? 0
         }
         let offset = line.range.lowerBound + best
         if line.endsWithNewline, offset >= line.range.upperBound - 1 {
@@ -352,19 +395,12 @@ extension TextLayout {
         let shaped = shapedLine(at: index)
         var (first, found) = (start, min(caret, line.range.upperBound - 1))
         if shaped.hasComplexBiDi {
-            var left = shaped.visualStartX
-            for run in shaped.runs {
-                let right = left + run.visualWidth
-                defer { left = right }
-                guard left <= point.x, point.x < right else { continue }
-                var x = run.isRightToLeft ? right : left
+            if let run = shaped.runs.first(where: { $0.left <= point.x && point.x < $0.right }) {
                 first = run.range.lowerBound
                 for offset in run.range {
-                    let isLast = offset + 1 == run.range.upperBound
-                    let next =
-                        isLast ? (run.isRightToLeft ? left : right) : shaped.caretOffsets[offset + 1 - start]
+                    let x = shaped.caretX(offset, in: run, lineStart: start)
+                    let next = shaped.caretX(offset + 1, in: run, lineStart: start)
                     if min(x, next) <= point.x, point.x < max(x, next) { found = offset }
-                    x = next
                 }
             }
         } else {
@@ -525,24 +561,12 @@ extension TextLayout {
         let shaped = shapedLine(at: index)
         if shaped.hasComplexBiDi {
             var lineRects: [CGRect] = []
-            var runLeft = shaped.visualStartX
             for run in shaped.runs {
-                let runRight = runLeft + run.visualWidth
-                defer { runLeft = runRight }
-                let (lo, hi) = (
-                    max(selected.lowerBound, run.range.lowerBound),
-                    min(selected.upperBound, run.range.upperBound)
-                )
-                guard lo < hi else { continue }
-                let loX =
-                    lo == run.range.lowerBound
-                    ? (run.isRightToLeft ? runRight : runLeft)
-                    : shaped.caretOffsets[lo - line.range.lowerBound]
-                let hiX =
-                    hi == run.range.upperBound
-                    ? (run.isRightToLeft ? runLeft : runRight)
-                    : shaped.caretOffsets[hi - line.range.lowerBound]
-                let (minX, maxX) = (min(loX, hiX), max(loX, hiX))
+                let shown = selected.clamped(to: run.range)
+                guard !shown.isEmpty else { continue }
+                let start = shaped.caretX(shown.lowerBound, in: run, lineStart: line.range.lowerBound)
+                let end = shaped.caretX(shown.upperBound, in: run, lineStart: line.range.lowerBound)
+                let (minX, maxX) = (min(start, end), max(start, end))
                 guard maxX > minX else { continue }
                 let rect = CGRect(
                     x: minX, y: line.top, width: maxX - minX, height: bottom - line.top)
@@ -580,14 +604,7 @@ extension TextLayout {
         guard line.hasInlineDecorations, point.y >= line.top, point.y < line.bottom else {
             return nil
         }
-        let shaped = shapedLine(at: index)
-        var runLeft = shaped.visualStartX
-        for run in shaped.runs {
-            let runRight = runLeft + run.visualWidth
-            defer { runLeft = runRight }
-            guard let link = run.linkIndex, links.indices.contains(link) else { continue }
-            if point.x >= runLeft, point.x < runRight { return links[link] }
-        }
-        return nil
+        return shapedLine(at: index).runs.lazy.filter { $0.left <= point.x && point.x < $0.right }
+            .compactMap(\.linkIndex).first { links.indices.contains($0) }.map { links[$0] }
     }
 }

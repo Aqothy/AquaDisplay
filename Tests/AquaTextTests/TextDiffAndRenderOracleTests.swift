@@ -182,6 +182,21 @@ struct TextDiffAndRenderOracleTests {
         #expect(TextDiff.unchangedHeight(layouts[0], layouts[1]) == .infinity)
     }
 
+    /// What is appended to text that mixes directions redraws only its last line, unless it decides the order of more.
+    @Test(arguments: [("word", false), ("שלום", false), ("(שלום) 12.", false), ("שלום)", true), ("\u{2067}", true)])
+    func appendedTextTurnsOnlyWhatItDecidesAround(appended: String, turnsAll: Bool) {
+        let text = "שלום word (" + String(repeating: "more words ", count: 20)
+        func layout(_ text: String) -> TextLayout {
+            TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: 200)
+        }
+        func order(_ layout: TextLayout) -> [CGFloat?] { (0...12).map { layout.caretRect(for: $0)?.minX } }
+        let (before, after) = (layout(text), layout(text + appended))
+        let unchanged = TextDiff.unchangedHeight(before, after)
+        #expect(turnsAll ? unchanged <= 0 : unchanged > before.size.height - 3 * before.lines[0].height)
+        #expect(turnsAll || order(before) == order(after))
+        if appended.last == ")" { #expect(order(before) != order(after)) }
+    }
+
     @Test(arguments: 0..<3)
     func textDiffUnchangedHeightMatchesActualRenderedPixels(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xD1FF_0000 ^ seed)
