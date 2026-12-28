@@ -52,7 +52,8 @@ private struct ChatRow: AccessibleDisplayItem, Equatable {
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
-        let height = (height * 200 / constraint.width).rounded()
+        // Never lower than its buttons, which would then start above it and be read first.
+        let height = max(20, (height * 200 / constraint.width).rounded())
         return Prepared(
             size: CGSize(width: constraint.width, height: height),
             slots: buttonIDs.enumerated().map { index, id in
