@@ -127,8 +127,8 @@ public enum TextLayoutEngine {
     }
 
     /// Returns whether `u` falls in a Unicode block or format range that can trigger right-to-left
-    /// reordering. A superset of the units of every right-to-left character in
-    /// ``strongClassRuns`` and every explicit directional control.
+    /// reordering. A superset of the units of every right-to-left character and every explicit
+    /// directional control.
     static func isBiDiCodeUnit(_ u: unichar) -> Bool {
         (u >= 0x0590 && u <= 0x08FF) || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
             || (u >= 0x2066 && u <= 0x2069) || (u >= 0xD802 && u <= 0xD803)
@@ -138,46 +138,17 @@ public enum TextLayoutEngine {
             || (u >= 0xFB1D && u <= 0xFDFF) || (u >= 0xFE70 && u <= 0xFEFE)
     }
 
-    /// Whether `scalar` is strong right-to-left (`true`), strong left-to-right (`false`), or
-    /// neither (`nil`), by its bidi class in ``strongClassRuns``.
-    static func strongDirection(of scalar: UInt32) -> Bool? {
-        var (low, high) = (0, strongClassRuns.count)
-        // The last run starting at or before `scalar`.
-        while high - low > 1 {
-            let mid = (low + high) / 2
-            if strongClassRuns[mid] >> 2 <= scalar { low = mid } else { high = mid }
-        }
-        switch strongClassRuns[low] & 3 {
-        case 0: return false
-        case 1: return true
-        default: return nil
-        }
-    }
-
-    /// Resolves whether the paragraph starting at UTF-16 offset `start` is right-to-left by its
-    /// first strong character (UAX #9 P2/P3), as Core Text does: the scan stops at the paragraph's
-    /// end and skips text inside isolates. A paragraph without one is left-to-right.
+    /// Whether the paragraph that starts at UTF-16 offset `start` runs from right to left, by its first strong
+    /// character (UAX #9), as in Core Text. A paragraph without one is left-to-right.
     static func paragraphIsRTL(_ string: NSString, startingAt start: Int) -> Bool {
-        let length = string.length
-        var isolateDepth = 0
-        var i = max(0, start)
-        while i < length {
-            let u = string.character(at: i)
-            if isBiDiParagraphSeparator(u) { return false }
-            var scalar = UInt32(u)
-            i += 1
-            if UTF16.isLeadSurrogate(u), i < length, UTF16.isTrailSurrogate(string.character(at: i)) {
-                scalar = 0x10000 + (UInt32(u - 0xD800) << 10) + UInt32(string.character(at: i) - 0xDC00)
-                i += 1
-            }
-            switch scalar {
-            case 0x2066...0x2068: isolateDepth += 1  // LRI, RLI, FSI
-            case 0x2069: isolateDepth = max(0, isolateDepth - 1)  // PDI
-            default:
-                if isolateDepth == 0, let isRTL = strongDirection(of: scalar) { return isRTL }
-            }
-        }
-        return false
+        let count = NSMaxRange(string.paragraphRange(for: NSRange(location: start, length: 0))) - start
+        guard count > 0 else { return false }
+        let paragraph = NSAttributedString(string: string.substring(with: NSRange(location: start, length: count)))
+        var levels = [UInt8](repeating: 0, count: count)
+        var directions = levels
+        _ = CFAttributedStringGetBidiLevelsAndResolvedDirections(
+            paragraph, CFRange(location: 0, length: count), CTWritingDirection.natural.rawValue, &levels, &directions)
+        return directions[0] == CTWritingDirection.rightToLeft.rawValue
     }
 
     static let unboundedWidth: CGFloat = 1e9

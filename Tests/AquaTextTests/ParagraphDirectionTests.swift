@@ -164,35 +164,18 @@ struct ParagraphDirectionTests {
         #expect(TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0) == Self.coreTextIsRTL(text))
     }
 
-    /// The generated table agrees with Core Text at both ends of every run, and the bidi gate lets
-    /// through every right-to-left character. Fails when an OS update changes Unicode's classes:
-    /// run `scripts/generate-bidi-classes.py` again.
-    @Test func paragraphDirectionTableMatchesCoreText() {
-        let runs = TextLayoutEngine.strongClassRuns
-        let starts = runs.map { $0 >> 2 }
-        let boundaries = Set(starts + starts.dropFirst().map { $0 - 1 } + [0x10FFFF])
-        // Paragraph separators and isolate controls are not first-strong candidates.
-        let skipped: Set<UInt32> = [0x0A, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2029, 0x2066, 0x2067, 0x2068, 0x2069]
-        var mismatches: [String] = []
-        for value in boundaries.sorted() where !skipped.contains(value) {
-            guard let scalar = Unicode.Scalar(value) else { continue }
-            for follower in ["\u{0628}", "a"] {
-                let text = String(Character(scalar)) + follower
-                if TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0) != Self.coreTextIsRTL(text) {
-                    mismatches.append("U+\(String(value, radix: 16, uppercase: true)) before \(follower)")
-                }
-            }
-        }
-        #expect(mismatches.isEmpty, "\(mismatches.prefix(20))")
-
-        for (index, run) in runs.enumerated() where run & 3 == 1 {
-            let end = index + 1 < runs.count ? runs[index + 1] >> 2 : 0x110000
-            for value in (run >> 2)..<end {
-                guard let scalar = Unicode.Scalar(value) else { continue }
-                #expect(
-                    String(scalar).utf16.contains(where: TextLayoutEngine.isBiDiCodeUnit),
-                    "U+\(String(value, radix: 16, uppercase: true)) is right-to-left but not a bidi unit")
-            }
-        }
+    /// The direction of text without such units is never asked for: it is laid out from left to right.
+    @Test func everyRightToLeftCharacterHasABidiUnit() {
+        var text = String.UnicodeScalarView()
+        text.append(contentsOf: (0...0x10FFFF).lazy.compactMap(Unicode.Scalar.init).filter { scalar in
+            UTF16.encode(scalar)?.contains(where: TextLayoutEngine.isBiDiCodeUnit) == false
+        })
+        let attributed = NSAttributedString(string: String(text))
+        var levels = [UInt8](repeating: 0, count: attributed.length)
+        var directions = levels
+        _ = CFAttributedStringGetBidiLevelsAndResolvedDirections(
+            attributed, CFRange(location: 0, length: levels.count), CTWritingDirection.leftToRight.rawValue, &levels, &directions)
+        let rightToLeft = levels.indices.filter { levels[$0] % 2 == 1 }
+        #expect(rightToLeft.isEmpty, "\(rightToLeft.prefix(20))")
     }
 }
