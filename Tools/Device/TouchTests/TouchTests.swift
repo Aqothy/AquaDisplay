@@ -175,7 +175,10 @@ import XCTest
 
     /// Row by row from the first. In the first seconds after an app opens, VoiceOver can start over and miss a key.
     private func goToRow(_ index: Int) {
-        for _ in 0..<20 where focused.last != "Row \(index)" { _ = press(.rightArrow, [.control, .option]) }
+        var missed = 0
+        while focused.last != "Row \(index)", missed < 3 {
+            if !press(.rightArrow, [.control, .option]) { missed += 1 }
+        }
         XCTAssertEqual(focused.last, "Row \(index)")
     }
 
