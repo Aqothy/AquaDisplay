@@ -126,56 +126,73 @@ final class DisplayItemMounter {
         return false
     }
 
+    /// What one call of `place` shows, and how.
+    @MainActor private struct Placement {
+        let controller: DisplayController
+        let visible: CGRect
+        let drawn: CGRect
+        let isDownward: Bool
+        let appearance: DisplayAppearance
+        let scale: CGFloat
+        let colorSpace: CGColorSpace
+        let showsContent: Bool
+        let frameDraws = FrameBandDraws()
+    }
+
     func place(
         _ controller: DisplayController, visible: CGRect, documentWidth: CGFloat,
         appearance: DisplayAppearance,
         scale: CGFloat, colorSpace: CGColorSpace? = nil, showsContent: Bool
     ) {
-        let space = colorSpace ?? DisplayRasterizer.defaultColorSpace
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
         if failedImageReloads != controller.failedImageReloads {
             failedImageReloads = controller.failedImageReloads
             for image in mounted.values.flatMap(\.imageLayers) { image.forgetFailure() }
         }
-        let geometry = controller.layout
-        let screen = max(1, visible.height)
-        let downward: Bool
-        if abs(visible.minY - lastTop) > DisplayController.scrollDirectionThreshold {
-            downward = visible.minY > lastTop
-        } else {
-            downward = controller.isScrollingDown
-        }
+        let isDownward =
+            abs(visible.minY - lastTop) > DisplayController.scrollDirectionThreshold
+            ? visible.minY > lastTop : controller.isScrollingDown
         lastTop = visible.minY
         placedTop = visible.minY
-        var drawn = CGRect(
-            x: 0, y: visible.minY - (downward ? Self.drawnScreensBehind : Self.drawnScreensAhead) * screen,
-            width: documentWidth, height: visible.height + (Self.drawnScreensAhead + Self.drawnScreensBehind) * screen)
-        placedOnlyVisible = controller.drawsOnlyVisible
-        if placedOnlyVisible {
-            drawn = CGRect(x: 0, y: visible.minY, width: documentWidth, height: visible.height)
-        } else if !preparedRect.isNull, preparedRect.height > 0 {
-            let limit = visible.insetBy(dx: 0, dy: -Self.preparedDrawScreens * screen)
-            let clamped = preparedRect.intersection(limit)
-            if !clamped.isNull, clamped.height > 0 {
-                drawn = drawn.union(clamped)
-            } else {
-                preparedRect = .null
-            }
-        }
-        placedDrawn = drawn
         placedWidth = visible.width
-        let kept = drawn.insetBy(dx: 0, dy: -Self.keptScreensBeyondDrawn * screen)
+        placedOnlyVisible = controller.drawsOnlyVisible
+        placedDrawn = drawnRect(around: visible, width: documentWidth, isDownward: isDownward)
         stamp &+= 1
+        let placement = Placement(
+            controller: controller, visible: visible, drawn: placedDrawn, isDownward: isDownward, appearance: appearance,
+            scale: scale, colorSpace: colorSpace ?? DisplayRasterizer.defaultColorSpace, showsContent: showsContent)
+        mountDrawnItems(placement)
+        moveOrUnmountOthers(placement)
+        if !placedOnlyVisible, imageHost.provider != nil { prefetchImages(placement) }
+        imageHost.updateLoads()
+        showNewOverlays()
+    }
 
-        var spanTop = drawn.minY
-        var spanBottom = drawn.maxY
+    /// More in the direction of the scroll, and what the platform view asked to have ready.
+    private func drawnRect(around visible: CGRect, width: CGFloat, isDownward: Bool) -> CGRect {
+        guard !placedOnlyVisible else { return CGRect(x: 0, y: visible.minY, width: width, height: visible.height) }
+        let screen = max(1, visible.height)
+        let drawn = CGRect(
+            x: 0, y: visible.minY - (isDownward ? Self.drawnScreensBehind : Self.drawnScreensAhead) * screen,
+            width: width, height: visible.height + (Self.drawnScreensAhead + Self.drawnScreensBehind) * screen)
+        guard !preparedRect.isNull, preparedRect.height > 0 else { return drawn }
+        let clamped = preparedRect.intersection(visible.insetBy(dx: 0, dy: -Self.preparedDrawScreens * screen))
+        guard !clamped.isNull, clamped.height > 0 else {
+            preparedRect = .null
+            return drawn
+        }
+        return drawn.union(clamped)
+    }
+
+    private func mountDrawnItems(_ placement: Placement) {
+        let (controller, visible, drawn) = (placement.controller, placement.visible, placement.drawn)
+        let geometry = controller.layout
+        var (spanTop, spanBottom) = (drawn.minY, drawn.maxY)
         var missingLayouts: [Int] = []
-        let frameDraws = FrameBandDraws()
-        activeFrameDraws = frameDraws
-        let trackMetrics = tracksPlacementMetrics
-        var staleVisibleItems = 0
-        var visibleWidthLag: CGFloat = 0
+        activeFrameDraws = placement.frameDraws
+        placementMetrics.staleVisibleItems = 0
+        placementMetrics.visibleWidthLag = 0
         func noteUnready(_ index: Int, _ frame: CGRect) {
             missingLayouts.append(index)
             if frame.maxY <= visible.minY {
@@ -198,34 +215,21 @@ final class DisplayItemMounter {
             {
                 noteUnready(itemIndex, frame)
             }
-            if trackMetrics, frame.intersects(visible) {
-                let expectedWidth = controller.itemWidth
-                if entry.key.width != expectedWidth {
-                    staleVisibleItems += 1
-                    visibleWidthLag = max(
-                        visibleWidthLag, abs(entry.key.width - expectedWidth))
-                }
-                if entry.height != frame.height {
-                    placementMetrics.misplacedItems += 1
-                }
+            if tracksPlacementMetrics, frame.intersects(visible) {
+                placementMetrics.note(entry, height: frame.height, width: controller.itemWidth)
             }
-            mount(
-                controller.items[itemIndex], index: itemIndex, frame: frame, entry: entry,
-                controller: controller,
-                visible: visible, drawn: drawn,
-                appearance: appearance,
-                scale: scale,
-                colorSpace: space, showsContent: showsContent, frameDraws: frameDraws)
+            mount(itemIndex, frame: frame, entry: entry, placement)
         }
         activeFrameDraws = nil
-        frameDraws.draw()
+        placement.frameDraws.draw()
         readySpan = spanTop <= spanBottom ? spanTop...spanBottom : nil
-        if trackMetrics {
-            placementMetrics.staleVisibleItems = staleVisibleItems
-            placementMetrics.visibleWidthLag = visibleWidthLag
-        }
         if !missingLayouts.isEmpty { controller.prefetch(missingLayouts) }
+    }
 
+    /// Items beside the drawn part keep their layers for when the reader turns around.
+    private func moveOrUnmountOthers(_ placement: Placement) {
+        let controller = placement.controller
+        let kept = placement.drawn.insetBy(dx: 0, dy: -Self.keptScreensBeyondDrawn * max(1, placement.visible.height))
         var oldestKept = Int.max
         if keepsPlaceForVoiceOver {
             let stamps = mounted.values.map(\.placementStamp).sorted(by: >)
@@ -236,7 +240,7 @@ final class DisplayItemMounter {
                 unmount(id, layer)
                 continue
             }
-            let frame = geometry.frame(forItemAt: index)
+            let frame = controller.layout.frame(forItemAt: index)
             // Moving keeps the size the layer was drawn at. An item whose size changed
             // outside the drawn rect (re-prepared after a width change) would cover or
             // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
@@ -250,57 +254,57 @@ final class DisplayItemMounter {
                 unmount(id, layer)
                 continue
             }
-            // Only one kept for VoiceOver can be. Its overlays get their new places when it is drawn again, and until
-            // then none may be among the next items.
-            let isResized = layer.mounted.placedFrame.size != frame.size
-            if isResized || layer.mounted.placedFrame.origin != frame.origin {
-                layer.mounted.placedFrame.origin = frame.origin
-                layer.frame = layer.mounted.placedFrame
-                let origin = layer.mounted.placedFrame.origin
-                if layer.mounted.hasOverlays {
-                    layer.mounted.overlaysOrigin = isResized ? nil : origin
-                    delegate?.moveOverlays(itemID: id, origin: origin, bottom: isResized ? frame.maxY : .infinity)
-                }
-                if layer.mounted.hasScrollableRegion,
-                    let entry = controller.preparedEntry(forItemID: id),
-                    let region = (entry.content as? any ScrollableRegionPreparedItem)?
-                        .scrollableRegion
-                {
-                    delegate?.showScrollableRegion(
-                        itemID: id, region: region, key: entry.key, origin: origin,
-                        drawn: drawn,
-                        visible: visible)
-                }
-            }
+            move(id, layer, to: frame, placement)
         }
+    }
 
-        if !controller.drawsOnlyVisible, imageHost.provider != nil {
-            let preload = CGRect(
-                x: 0,
-                y: visible.minY
-                    - (downward ? Self.preloadScreensBehind : Self.preloadScreensAhead) * screen,
-                width: documentWidth,
-                height: visible.height
-                    + (Self.preloadScreensAhead + Self.preloadScreensBehind) * screen)
-            var prefetches: [(DisplayImageRequest, CGFloat)] = []
-            for itemIndex in geometry.indices(overlapping: preload) {
-                let frame = geometry.frame(forItemAt: itemIndex)
-                let itemID = controller.items[itemIndex].id
-                guard !frame.intersects(drawn), mounted[itemID] == nil,
-                    let entry = controller.preparedEntry(forItemAt: itemIndex),
-                    let imageItem = entry.content as? any ImagePreparedItem
-                else { continue }
-                for slot in imageItem.imageSlots() {
-                    let slotFrame = slot.frame.offsetBy(dx: frame.minX, dy: frame.minY)
-                    guard case .key(let key, _) = slot.source, slotFrame.intersects(preload) else { continue }
-                    let request = DisplayImageRequest(key: key, slot: slot, scale: scale)
-                    prefetches.append((request, slotFrame.verticalDistance(to: visible)))
-                }
-            }
-            imageHost.prefetch(Dictionary(prefetches, uniquingKeysWith: min))
+    private func move(_ id: String, _ layer: DisplayItemLayer, to frame: CGRect, _ placement: Placement) {
+        // Only one kept for VoiceOver can be. Its overlays get their new places when it is drawn again, and until
+        // then none may be among the next items.
+        let isResized = layer.mounted.placedFrame.size != frame.size
+        guard isResized || layer.mounted.placedFrame.origin != frame.origin else { return }
+        let origin = frame.origin
+        layer.mounted.placedFrame.origin = origin
+        layer.frame = layer.mounted.placedFrame
+        if layer.mounted.hasOverlays {
+            layer.mounted.overlaysOrigin = isResized ? nil : origin
+            delegate?.moveOverlays(itemID: id, origin: origin, bottom: isResized ? frame.maxY : .infinity)
         }
-        imageHost.updateLoads()
-        // Last, as the app's provider can change the list, or have it placed again.
+        if layer.mounted.hasScrollableRegion, let entry = placement.controller.preparedEntry(forItemID: id),
+            let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
+        {
+            delegate?.showScrollableRegion(
+                itemID: id, region: region, key: entry.key, origin: origin, drawn: placement.drawn, visible: placement.visible)
+        }
+    }
+
+    /// Loads the images of items that are near the drawn part.
+    private func prefetchImages(_ placement: Placement) {
+        let (controller, visible) = (placement.controller, placement.visible)
+        let screen = max(1, visible.height)
+        let preload = CGRect(
+            x: 0,
+            y: visible.minY - (placement.isDownward ? Self.preloadScreensBehind : Self.preloadScreensAhead) * screen,
+            width: placement.drawn.width,
+            height: visible.height + (Self.preloadScreensAhead + Self.preloadScreensBehind) * screen)
+        var prefetches: [(DisplayImageRequest, CGFloat)] = []
+        for itemIndex in controller.layout.indices(overlapping: preload) {
+            let frame = controller.layout.frame(forItemAt: itemIndex)
+            guard !frame.intersects(placement.drawn), mounted[controller.items[itemIndex].id] == nil,
+                let imageItem = controller.preparedEntry(forItemAt: itemIndex)?.content as? any ImagePreparedItem
+            else { continue }
+            for slot in imageItem.imageSlots() {
+                let slotFrame = slot.frame.offsetBy(dx: frame.minX, dy: frame.minY)
+                guard case .key(let key, _) = slot.source, slotFrame.intersects(preload) else { continue }
+                let request = DisplayImageRequest(key: key, slot: slot, scale: placement.scale)
+                prefetches.append((request, slotFrame.verticalDistance(to: visible)))
+            }
+        }
+        imageHost.prefetch(Dictionary(prefetches, uniquingKeysWith: min))
+    }
+
+    /// Comes last, as the app's provider can change the list, or have it placed again.
+    private func showNewOverlays() {
         for itemID in exchange(&newOverlays, with: []) {
             guard let layer = mounted[itemID], let slots = layer.mounted.overlaysToShow, let origin = layer.mounted.overlaysOrigin
             else { continue }
@@ -323,13 +327,9 @@ final class DisplayItemMounter {
         }
     }
 
-    private func mount(
-        _ item: any DisplayItem, index: Int, frame: CGRect, entry: PreparedEntry,
-        controller: DisplayController,
-        visible: CGRect, drawn: CGRect, appearance: DisplayAppearance,
-        scale: CGFloat,
-        colorSpace: CGColorSpace, showsContent: Bool, frameDraws: FrameBandDraws
-    ) {
+    private func mount(_ index: Int, frame: CGRect, entry: PreparedEntry, _ placement: Placement) {
+        let (controller, visible, drawn) = (placement.controller, placement.visible, placement.drawn)
+        let item = controller.items[index]
         let layer: DisplayItemLayer
         if let existing = mounted[item.id] {
             layer = existing
@@ -348,23 +348,23 @@ final class DisplayItemMounter {
         }
         let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion
         layer.show(
-            itemID: item.id, entry: entry, appearance: appearance,
-            scale: scale, colorSpace: colorSpace)
+            itemID: item.id, entry: entry, appearance: placement.appearance,
+            scale: placement.scale, colorSpace: placement.colorSpace)
         if drawsSelection {
             layer.showSelection(
                 hasSelection ? controller.selectedRange(inItemAt: index) : nil,
                 color: selectionColor)
         }
         let local = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        let localVisible = showsContent ? visible.offsetBy(dx: -frame.minX, dy: -frame.minY) : .null
-        layer.drawBands(in: local, visible: localVisible, frameDraws: frameDraws)
+        let localVisible = placement.showsContent ? visible.offsetBy(dx: -frame.minX, dy: -frame.minY) : .null
+        layer.drawBands(in: local, visible: localVisible, frameDraws: placement.frameDraws)
         let kept = local.insetBy(dx: 0, dy: -visible.height)
         layer.releaseBands(outside: kept)
         var imageSlots = (entry.content as? any ImagePreparedItem)?.imageSlots() ?? []
         if !imageSlots.isEmpty || !layer.imageLayers.isEmpty {
             imageSlots.removeAll { !$0.frame.intersects(kept) }
             imageHost.show(
-                imageSlots, in: layer, appearance: appearance, scale: scale, visible: localVisible,
+                imageSlots, in: layer, appearance: placement.appearance, scale: placement.scale, visible: localVisible,
                 isResizing: controller.isResizing)
         }
         let origin = frame.origin
@@ -394,7 +394,7 @@ final class DisplayItemMounter {
             layer.mounted.hasScrollableRegion = true
             delegate?.showScrollableRegion(
                 itemID: item.id, region: region, key: entry.key, origin: origin, drawn: drawn,
-                visible: showsContent ? visible : .null)
+                visible: placement.showsContent ? visible : .null)
             if drawsSelection {
                 delegate?.showScrollableRegionSelection(
                     itemID: item.id,

@@ -91,4 +91,13 @@ public struct DisplayPlacementMetrics: Sendable {
     public var misplacedItems = 0
 
     public init() {}
+
+    /// Notes a visible item that the layout has at `height`, for a constraint of `width`.
+    mutating func note(_ entry: PreparedEntry, height: CGFloat, width: CGFloat) {
+        if entry.key.width != width {
+            staleVisibleItems += 1
+            visibleWidthLag = max(visibleWidthLag, abs(entry.key.width - width))
+        }
+        if entry.height != height { misplacedItems += 1 }
+    }
 }

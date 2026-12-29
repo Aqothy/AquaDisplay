@@ -820,9 +820,7 @@ public final class DisplayController {
         old.reserveCapacity(range.count)
         for i in range { old[items[i].id] = (items[i], itemVersions[i], layout.size(at: i)) }
         let defaultConstraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
-        let currentConstraint = viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
         let hasMatchingRemembered = rememberedSizes(matching: itemWidth) != nil
-        let themeVersion = appearance.themeVersion
         var newVersions: [Int] = []
         newVersions.reserveCapacity(replacement.count)
         var newSizes: [CGSize] = []
@@ -842,15 +840,8 @@ public final class DisplayController {
             }
             newVersions.append(version)
             let preparedContent = prepared[id]
-            if let preparedContent, let currentConstraint {
-                let entry = PreparedEntry(
-                    itemID: id,
-                    key: LayoutKey(
-                        contentVersion: version, constraint: currentConstraint,
-                        themeVersion: themeVersion),
-                    content: preparedContent)
-                if let replaced = preparedCache.insert(entry) { discardedEntries.append(replaced) }
-                measuredItemSizes[id] = entry.size
+            if let preparedContent, let replaced = keep(preparedContent, for: id, version: version) {
+                discardedEntries.append(replaced)
             }
             let resolved =
                 sizes[id] ?? preparedContent?.size ?? (sameContent ? previous?.size : nil)
@@ -897,9 +888,6 @@ public final class DisplayController {
         updating {
             var resolvedSizes = sizes
             var needsPreparation = false
-            let currentConstraint =
-                viewportWidth > 0 ? layout.constraint(forViewportWidth: viewportWidth) : nil
-            let themeVersion = appearance.themeVersion
             var discardedEntries: [PreparedEntry] = []
             var discardedItems: [any DisplayItem] = []
 
@@ -940,18 +928,8 @@ public final class DisplayController {
                         }
                         items[index] = item
                         if let preparedContent {
-                            if let currentConstraint {
-                                let entry = PreparedEntry(
-                                    itemID: item.id,
-                                    key: LayoutKey(
-                                        contentVersion: itemVersions[index],
-                                        constraint: currentConstraint,
-                                        themeVersion: themeVersion),
-                                    content: preparedContent)
-                                if let replaced = preparedCache.insert(entry) {
-                                    discardedEntries.append(replaced)
-                                }
-                                measuredItemSizes[item.id] = entry.size
+                            if let replaced = keep(preparedContent, for: item.id, version: itemVersions[index]) {
+                                discardedEntries.append(replaced)
                             }
                             resolvedSizes[item.id] = preparedContent.size
                         }
@@ -971,6 +949,16 @@ public final class DisplayController {
             }
             noteActivity()
         }
+    }
+
+    /// Caches `content`, which the app prepared for the current width and theme, and returns the entry it replaces.
+    private func keep(_ content: any DisplayPreparedItem, for id: String, version: Int) -> PreparedEntry? {
+        guard viewportWidth > 0 else { return nil }
+        let key = LayoutKey(
+            contentVersion: version, constraint: layout.constraint(forViewportWidth: viewportWidth),
+            themeVersion: appearance.themeVersion)
+        measuredItemSizes[id] = content.size
+        return preparedCache.insert(PreparedEntry(itemID: id, key: key, content: content))
     }
 
     private static func contiguousUpdateRuns(
