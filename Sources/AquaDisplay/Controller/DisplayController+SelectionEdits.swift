@@ -8,9 +8,7 @@ import Foundation
 // changed items around it, joined as for copying: it keeps its place when the text before it
 // survives; it shifts with the edit when the text from just before it to the run's end survives at
 // the end, or exactly once after the first change; else it moves to where the changed text begins,
-// as DOM range boundaries do (https://dom.spec.whatwg.org/#concept-cd-replace). The texts are
-// compared from either end only as far as they agree, so an edit costs what it leaves unchanged
-// around the ends.
+// as DOM range boundaries do (https://dom.spec.whatwg.org/#concept-cd-replace).
 //
 // UIKit's input delegate must hear textWillChange before the document changes and textDidChange
 // after, and each pair dismisses the edit menu, so the controller predicts from the items about to
@@ -172,12 +170,11 @@ extension DisplayController {
         if bound.index >= range.upperBound { return (bound.index + splice.items.count - range.count, bound.offset) }
         if let kept = texts.keptIndex(ofOld: bound.index) { return (kept, bound.offset) }
         let hunk = texts.hunk(around: bound.index)
-        switch streamBound(bound, isEnd: isEnd, hunk, texts) {
-        // No text on the bound's side within the change: it stays beside the text outside it.
-        case .start where isEnd, .end where !isEnd:
-            break
-        case let place:
-            if let landed = textLanding(of: place, isEnd: isEnd, hunk, texts) { return landed }
+        let old = JoinedText(hunk.old, texts.old)
+        if let position = old.position(of: bound, isEnd: isEnd),
+            let landed = landing(of: position, isEnd: isEnd, from: old, to: JoinedText(hunk.new, texts.new))
+        {
+            return landed
         }
         // Nothing selectable on the bound's side: it goes to the text beside the changed items.
         if isEnd {
@@ -193,249 +190,35 @@ extension DisplayController {
         return nil
     }
 
-    private enum StreamBound {
-        case start, end
-        case at(index: Int, byte: Int)
-    }
+    /// Where `position` in the text before an edit is in the text after it.
+    private func landing(of position: Int, isEnd: Bool, from old: JoinedText, to new: JoinedText) -> SelectionBound? {
+        // The text before it survives: it keeps its place. If a mark or emoji after it now joins the character
+        // before it, the selection takes in all of that character.
+        let same = TextDiff.firstDifferingUTF16(old.text, new.text)
+        if position <= same { return new.bound(at: new.rounded(position, up: isEnd)) }
+        let editStart = new.rounded(same)
 
-    private func streamBound(_ bound: SelectionBound, isEnd: Bool, _ hunk: Hunk, _ texts: SpliceTexts) -> StreamBound {
-        if let source = texts.old(bound.index) {
-            return .at(index: bound.index, byte: source.utf8Offset(of: bound.offset))
+        // The text from just before it to the end survives at the end, so it shifts with the edit. Or it does so
+        // exactly once after the first change, as when text streams in after it at the same time. A text that fits
+        // more than one place moves nothing.
+        let (before, after) = (old.text as NSString, new.text as NSString)
+        let isPair = position > 1 && UTF16.isTrailSurrogate(before.character(at: position - 1))
+        let kept = before.substring(from: position - (isPair ? 2 : 1))
+        func find(from start: Int, _ options: NSString.CompareOptions) -> Int? {
+            let range = NSRange(location: start, length: after.length - start)
+            let found = after.range(of: kept, options: options.union(.literal), range: range).location
+            return found == NSNotFound ? nil : found
         }
-        // An end in an item without text sits after the text before it; a start, before the text
-        // after it.
-        if isEnd {
-            for i in stride(from: bound.index - 1, through: hunk.old.lowerBound, by: -1) {
-                if let source = texts.old(i) { return .at(index: i, byte: source.text.utf8.count) }
-            }
-            return .start
+        func shifted(_ found: Int) -> SelectionBound? {
+            let landing = found + (isPair ? 2 : 1)
+            return landing >= editStart && new.rounded(landing) == landing ? new.bound(at: landing) : nil
         }
-        for i in (bound.index + 1)..<hunk.old.upperBound where texts.old(i) != nil {
-            return .at(index: i, byte: 0)
+        if let landed = find(from: 0, [.anchored, .backwards]).flatMap(shifted) { return landed }
+        if let found = find(from: editStart, []), find(from: found + 1, []) == nil, let landed = shifted(found) {
+            return landed
         }
-        return .end
-    }
-
-    private func textLanding(
-        of bound: StreamBound, isEnd: Bool, _ hunk: Hunk, _ texts: SpliceTexts
-    ) -> SelectionBound? {
-        let none = hunk.old.lowerBound..<hunk.old.lowerBound
-        var (before, after, cut) = (hunk.old, hunk.old, (index: Int, byte: Int)?.none)
-        switch bound {
-        case .start: before = none
-        case .end: after = none
-        case .at(let index, let byte): cut = (index, byte)
-        }
-
-        // The text before the bound survives: the bound keeps its place. If a mark or emoji after it now
-        // joins the character before it, the selection takes in all of that character.
-        var oldFront = ChunkReader(texts, isOld: true, before, backward: false, cut: cut)
-        var newFront = ChunkReader(texts, isOld: false, hunk.new, backward: false, cut: nil)
-        let front = match(&oldFront, &newFront)
-        guard let frontStop = front.stop else { return nil }
-        if front.matchesAll { return selectionBound(at: rounded(frontStop, up: isEnd, texts), texts) }
-        let editStart = rounded(frontStop, texts)
-
-        // The text from just before the bound to the end survives: the bound shifts with the edit.
-        var oldBack = ChunkReader(texts, isOld: true, after, backward: true, cut: cut)
-        var newBack = ChunkReader(texts, isOld: false, hunk.new, backward: true, cut: nil)
-        let back = match(&oldBack, &newBack)
-        if back.matchesAll, let landing = back.stop, landing >= editStart,
-            rounded(landing, texts) == landing,
-            let character = characterBefore(bound, hunk, texts),
-            character == characterBefore(.at(index: landing.index, byte: landing.byte), isOld: false, hunk, texts)
-        {
-            return selectionBound(at: landing, texts)
-        }
-        if let landing = tailLanding(of: bound, from: editStart, hunk, texts) { return landing }
-        // The bound was in the changed text: it goes to where that begins.
-        return selectionBound(at: editStart, texts)
-    }
-
-    /// Where a bound lands when the text from just before it to the end of the changed text
-    /// appears exactly once after the first change, as when a change before the bound comes with
-    /// text streaming in after it. A text that fits more than one place moves nothing.
-    private func tailLanding(
-        of bound: StreamBound, from editStart: (index: Int, byte: Int), _ hunk: Hunk, _ texts: SpliceTexts
-    ) -> SelectionBound? {
-        guard let character = characterBefore(bound, hunk, texts) else { return nil }
-        var needle = String(character)
-        if case .at(let index, let byte) = bound {
-            for i in index..<hunk.old.upperBound {
-                guard let text = texts.text(at: i, true) else { continue }
-                if i == index {
-                    needle += text[text.utf8.index(text.startIndex, offsetBy: byte)...]
-                } else {
-                    needle += "\n"
-                    needle += text
-                }
-            }
-        }
-        var haystack = ""
-        var starts: [(index: Int, start: Int)] = []
-        for i in hunk.new {
-            guard let text = texts.text(at: i, false) else { continue }
-            if !starts.isEmpty { haystack += "\n" }
-            starts.append((i, haystack.utf8.count))
-            haystack += text
-        }
-        guard let from = starts.first(where: { $0.index == editStart.index }).map({ $0.start + editStart.byte })
-        else { return nil }
-        let found = haystack.withUTF8 { h in
-            needle.withUTF8 { n -> Int? in
-                guard let base = h.baseAddress, let key = n.baseAddress else { return nil }
-                func find(from offset: Int) -> Int? {
-                    guard offset < h.count,
-                        let hit = memmem(base + offset, h.count - offset, key, n.count)
-                    else { return nil }
-                    return UnsafeRawPointer(hit) - UnsafeRawPointer(base)
-                }
-                guard let first = find(from: from), find(from: first + 1) == nil else { return nil }
-                return first
-            }
-        }
-        guard let first = found else { return nil }
-        let landing = first + String(character).utf8.count
-        guard let piece = starts.last(where: { $0.start <= landing }) else { return nil }
-        let candidate = (piece.index, landing - piece.start)
-        guard rounded(candidate, texts) == candidate else { return nil }
-        return selectionBound(at: candidate, texts)
-    }
-
-    private func selectionBound(at position: (index: Int, byte: Int), _ texts: SpliceTexts) -> SelectionBound? {
-        texts.new(position.index).map { (position.index, $0.utf16Offset(ofUTF8: position.byte)) }
-    }
-
-    /// `position`, or the start of the character it is inside, or with `up` the end.
-    private func rounded(
-        _ position: (index: Int, byte: Int), up: Bool = false, _ texts: SpliceTexts
-    ) -> (index: Int, byte: Int) {
-        guard let text = texts.new(position.index)?.text, position.byte > 0, position.byte < text.utf8.count
-        else { return position }
-        let (utf8, utf16) = (text.utf8, text.utf16)
-        let index = utf8.index(utf8.startIndex, offsetBy: position.byte)
-        // Of all pairs of ASCII characters, only CRLF is one character.
-        if utf8[index] < 0x80, utf8[index] != 0x0A, utf8[utf8.index(before: index)] < 0x80 { return position }
-        let offset = utf16.distance(from: utf16.startIndex, to: index)
-        let character = TextLayoutEngine.clusterRange(in: text as NSString, at: offset)
-        let edge = up && offset > character.location ? NSMaxRange(character) : character.location
-        return (position.index, utf8.distance(from: utf8.startIndex, to: utf16.index(utf16.startIndex, offsetBy: edge)))
-    }
-
-    /// The character just before a place in the changed text: in its item's text, or the separator
-    /// after an earlier item.
-    private func characterBefore(
-        _ bound: StreamBound, isOld: Bool = true, _ hunk: Hunk, _ texts: SpliceTexts
-    ) -> Unicode.Scalar? {
-        let range = isOld ? hunk.old : hunk.new
-        let index: Int
-        let byte: Int
-        switch bound {
-        case .start:
-            return nil
-        case .end:
-            guard let last = range.reversed().first(where: { texts.text(at: $0, isOld) != nil }),
-                let text = texts.text(at: last, isOld)
-            else { return nil }
-            (index, byte) = (last, text.utf8.count)
-        case .at(let i, let b):
-            (index, byte) = (i, b)
-        }
-        if byte > 0, let text = texts.text(at: index, isOld) {
-            let scalars = text.unicodeScalars
-            return scalars[scalars.index(before: text.utf8.index(text.startIndex, offsetBy: byte))]
-        }
-        for i in stride(from: index - 1, through: range.lowerBound, by: -1) where texts.text(at: i, isOld) != nil {
-            return "\n"
-        }
-        return nil
-    }
-
-    // MARK: Comparing touched text
-
-    fileprivate struct Chunk {
-        // `nil` for a synthetic inter-item newline separator.
-        let index: Int?
-        let text: Substring
-    }
-
-    /// Reads `a` and `b` in step until `a` runs out or they differ. Returns whether all of `a`
-    /// matched, and where `b` stopped, as a UTF-8 offset into one of its items' text (`nil` when
-    /// `b` has no text).
-    private func match(
-        _ a: inout ChunkReader, _ b: inout ChunkReader
-    ) -> (matchesAll: Bool, stop: (index: Int, byte: Int)?) {
-        let backward = a.backward
-        var x = a.read()
-        var y = b.read()
-        var (xUsed, yUsed) = (0, 0)
-        var lastPiece: Chunk?
-        var matchesAll = false
-        while true {
-            guard let cx = x else {
-                matchesAll = true
-                break
-            }
-            let xLeft = cx.text.utf8.count - xUsed
-            if xLeft == 0 {
-                (x, xUsed) = (a.read(), 0)
-                continue
-            }
-            guard let cy = y else { break }
-            let yLeft = cy.text.utf8.count - yUsed
-            if yLeft == 0 {
-                if cy.index != nil { lastPiece = cy }
-                (y, yUsed) = (b.read(), 0)
-                continue
-            }
-            let n = min(xLeft, yLeft)
-            let same = Self.commonRun(cx.text, xUsed, cy.text, yUsed, n, backward: backward)
-            xUsed += same
-            yUsed += same
-            if same < n { break }
-        }
-        func edge(of piece: Chunk?, atEnd: Bool) -> (index: Int, byte: Int)? {
-            guard let piece, let index = piece.index else { return nil }
-            return (index, atEnd ? piece.text.utf8.count : 0)
-        }
-        guard let cy = y else { return (matchesAll, edge(of: lastPiece, atEnd: !backward)) }
-        if let index = cy.index { return (matchesAll, (index, backward ? cy.text.utf8.count - yUsed : yUsed)) }
-        // In a separator: on its near side is the edge of the piece read before it, on its far
-        // side the edge of the next.
-        if yUsed == 0 { return (matchesAll, edge(of: lastPiece, atEnd: !backward)) }
-        return (matchesAll, edge(of: b.read(), atEnd: backward))
-    }
-
-    /// How many of the `n` bytes after `aUsed` and `bUsed` (before them, counting from the ends,
-    /// when `backward`) agree, from the reading end.
-    fileprivate static func commonRun(
-        _ a: Substring, _ aUsed: Int, _ b: Substring, _ bUsed: Int, _ n: Int, backward: Bool
-    ) -> Int {
-        let aStart = backward ? a.utf8.count - aUsed - n : aUsed
-        let bStart = backward ? b.utf8.count - bUsed - n : bUsed
-        func run(_ x: UnsafeBufferPointer<UInt8>, _ y: UnsafeBufferPointer<UInt8>) -> Int {
-            guard let p = x.baseAddress, let q = y.baseAddress else { return 0 }
-            if memcmp(p, q, n) == 0 { return n }
-            var k = 0
-            if backward {
-                while k < n, x[n - 1 - k] == y[n - 1 - k] { k += 1 }
-            } else {
-                while k < n, x[k] == y[k] { k += 1 }
-            }
-            return k
-        }
-        let result = a.utf8.withContiguousStorageIfAvailable { x in
-            b.utf8.withContiguousStorageIfAvailable { y in
-                run(
-                    UnsafeBufferPointer(rebasing: x[aStart..<(aStart + n)]),
-                    UnsafeBufferPointer(rebasing: y[bStart..<(bStart + n)]))
-            }
-        }
-        if case let result?? = result { return result }
-        // Bridged text without contiguous UTF-8.
-        let x = Array(a.utf8.dropFirst(aStart).prefix(n))
-        let y = Array(b.utf8.dropFirst(bStart).prefix(n))
-        return x.withUnsafeBufferPointer { x in y.withUnsafeBufferPointer { y in run(x, y) } }
+        // It was in the changed text: it goes to where that begins.
+        return new.bound(at: editStart)
     }
 
     // MARK: Selected text
@@ -471,15 +254,7 @@ extension DisplayController {
         let oldLength = oldParts.reduce(oldParts.count - 1) { $0 + $1.utf8.count }
         let newLength = newParts.reduce(newParts.count - 1) { $0 + $1.utf8.count }
         guard oldLength == newLength else { return true }
-        if oldParts.count == 1, newParts.count == 1 { return !Self.sameCodeUnits(oldParts[0], newParts[0]) }
-        return !Self.sameCodeUnits(
-            Substring(oldParts.joined(separator: "\n")), Substring(newParts.joined(separator: "\n")))
-    }
-
-    // Valid Unicode has one UTF-8 and one UTF-16 encoding, so equal UTF-8 means equal UTF-16
-    // offsets for the platform.
-    private static func sameCodeUnits(_ a: Substring, _ b: Substring) -> Bool {
-        a.utf8.count == b.utf8.count && commonRun(a, 0, b, 0, a.utf8.count, backward: false) == a.utf8.count
+        return TextDiff.firstDifferingUTF16(oldParts.joined(separator: "\n"), newParts.joined(separator: "\n")) != .max
     }
 
     private func hasSelectedText(from start: SelectionBound, to end: SelectionBound) -> Bool {
@@ -587,8 +362,6 @@ extension DisplayController {
         return source
     }
 
-    func text(at index: Int, _ isOld: Bool) -> String? { (isOld ? old(index) : new(index))?.text }
-
     func isSelectable(new index: Int) -> Bool {
         let k = index - splice.range.lowerBound
         guard splice.items.indices.contains(k) else {
@@ -640,48 +413,40 @@ extension DisplayController {
     }
 }
 
-@MainActor private struct ChunkReader {
-    let texts: SpliceTexts
-    let isOld: Bool
-    let backward: Bool
-    private var next: Int
-    private let end: Int
-    private let cut: (index: Int, byte: Int)?
-    private var needsSeparator = false
-    private var held: DisplayController.Chunk?
+/// The text of some items, joined as for copying.
+@MainActor private struct JoinedText {
+    private(set) var text = ""
+    private var pieces: [(index: Int, start: Int, source: DisplayController.SelectionSource)] = []
 
-    init(_ texts: SpliceTexts, isOld: Bool, _ range: Range<Int>, backward: Bool, cut: (index: Int, byte: Int)?) {
-        self.texts = texts
-        self.isOld = isOld
-        self.backward = backward
-        next = backward ? range.upperBound - 1 : range.lowerBound
-        end = backward ? range.lowerBound - 1 : range.upperBound
-        self.cut = cut.flatMap { range.contains($0.index) ? $0 : nil }
+    init(_ range: Range<Int>, _ source: (Int) -> DisplayController.SelectionSource?) {
+        var start = 0
+        for index in range {
+            guard let source = source(index) else { continue }
+            if !pieces.isEmpty { text += "\n" }
+            pieces.append((index, start, source))
+            text += source.text
+            start += source.text.utf16.count + 1
+        }
     }
 
-    mutating func read() -> DisplayController.Chunk? {
-        if let chunk = held {
-            held = nil
-            return chunk
+    /// In an item without text, an end sits after the text before it, and a start before the text after it.
+    func position(of bound: DisplayController.SelectionBound, isEnd: Bool) -> Int? {
+        if let piece = pieces.first(where: { $0.index == bound.index }) {
+            return piece.start + piece.source.offsetInText(bound.offset)
         }
-        while next != end {
-            let index = next
-            next += backward ? -1 : 1
-            guard let text = texts.text(at: index, isOld) else { continue }
-            var piece = text[...]
-            if let cut, cut.index == index {
-                let at = text.utf8.index(text.startIndex, offsetBy: cut.byte)
-                piece = backward ? text[at...] : text[..<at]
-                next = end
-            }
-            let chunk = DisplayController.Chunk(index: index, text: piece)
-            guard needsSeparator else {
-                needsSeparator = true
-                return chunk
-            }
-            held = chunk
-            return DisplayController.Chunk(index: nil, text: "\n")
-        }
-        return nil
+        if !isEnd { return pieces.first { $0.index > bound.index }?.start }
+        return pieces.last { $0.index < bound.index }.map { $0.start + $0.source.text.utf16.count }
+    }
+
+    func bound(at position: Int) -> DisplayController.SelectionBound? {
+        pieces.last { $0.start <= position }.map { ($0.index, $0.source.offset(inText: position - $0.start)) }
+    }
+
+    /// `position`, or the start of the character it is inside, or with `up` the end.
+    func rounded(_ position: Int, up: Bool = false) -> Int {
+        guard let piece = pieces.last(where: { $0.start <= position }) else { return position }
+        let character = TextLayoutEngine.clusterRange(in: piece.source.text as NSString, at: position - piece.start)
+        let isInside = position > piece.start + character.location
+        return piece.start + (up && isInside ? NSMaxRange(character) : character.location)
     }
 }

@@ -65,7 +65,7 @@ public enum TextDiff {
     }
 
     /// Where the first character starts that isn't the same in both, or `Int.max` if they are equal.
-    static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
+    package static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
         var (a, b) = (a, b)
         let byte = a.withUTF8 { a in
             b.withUTF8 { b -> Int? in

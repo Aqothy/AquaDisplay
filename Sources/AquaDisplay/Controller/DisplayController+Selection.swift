@@ -380,17 +380,9 @@ extension DisplayController {
             offset == renderedLength ? count : min(max(0, offset), count)
         }
 
-        func utf8Offset(of offset: Int) -> Int {
-            let utf16 = text.utf16
-            let index = utf16.index(utf16.startIndex, offsetBy: clamped(offset, utf16.count))
-            return text.utf8.distance(from: text.startIndex, to: index)
-        }
+        func offsetInText(_ offset: Int) -> Int { clamped(offset, text.utf16.count) }
 
-        func utf16Offset(ofUTF8 byte: Int) -> Int {
-            let index = text.utf8.index(text.startIndex, offsetBy: byte)
-            if index == text.endIndex, let renderedLength { return renderedLength }
-            return text.utf16.distance(from: text.startIndex, to: index)
-        }
+        func offset(inText offset: Int) -> Int { offset == text.utf16.count ? renderedLength ?? offset : offset }
 
         func part(from: Int?, to: Int?) -> Substring? {
             if from == nil, to == nil { return text[...] }
