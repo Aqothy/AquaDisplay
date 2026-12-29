@@ -1,4 +1,8 @@
 import CoreText
+import Foundation
+
+/// How many times longer than usual the random tests run.
+let fuzzScale = max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
 
 /// The text that is hard to lay out, for every test that builds random text. Both test targets compile it.
 enum HardText {

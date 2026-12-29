@@ -13,7 +13,6 @@ import Testing
 /// Where carets are on lines that mix directions, and what a point there finds, compared with Apple's text views.
 @MainActor
 struct MixedDirectionTests {
-    private static let scale = max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
     private static let width: CGFloat = 220
 
     #if canImport(AppKit)
@@ -122,7 +121,7 @@ struct MixedDirectionTests {
         let font = NativeFont.systemFont(ofSize: 16)
         let words = ["word", "Hi!", "a-b", "(b)", "שלום", "עולם", "ה-ו", "مرحبا", "é", "日本"] + (hasNumbers ? ["12:30", "(12)", "3.", "ה-3"] : [])
         var compared = 0
-        for _ in 0..<(10 * Self.scale) {
+        for _ in 0..<(10 * fuzzScale) {
             let text = (0..<rng.int(in: 1..<12)).map { _ in rng.pick(words) + (rng.int(in: 0..<8) == 0 ? "\n" : " ") }.joined() + "."
             let layout = TextLayoutEngine.layout(StyledText(text, font: TextFont(font: font)), width: Self.width)
             let native = Native(text, font: font, rightAligned: layout.lines.filter(\.bidiIsRTL).map(\.range))

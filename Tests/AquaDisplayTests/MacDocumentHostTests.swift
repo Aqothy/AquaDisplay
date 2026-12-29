@@ -557,7 +557,7 @@
         /// VoiceOver goes by where elements are, and reads what is inside one before it. So a row must not contain its
         /// buttons, wherever they are, but still be as large as they allow.
         @Test(
-            arguments: 0..<UInt64(5 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
+            arguments: 0..<UInt64(5 * fuzzScale))
         func rowsDoNotContainTheirButtonsForVoiceOver(seed: UInt64) async throws {
             var rng = TestRNG(seed: seed)
             var items: [AccessibleOverlayItem] = []

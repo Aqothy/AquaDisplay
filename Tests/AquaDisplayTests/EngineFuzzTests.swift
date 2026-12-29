@@ -8,10 +8,6 @@ import Testing
 @testable import AquaText
 
 struct EngineFuzzTests {
-    private static let scale: Int = {
-        max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-    }()
-
     @MainActor
     @Test(arguments: 0..<3)
     func preparedTextMatchesCoreTextLineBreaksAcrossScripts(seed: UInt64) {
@@ -31,7 +27,7 @@ struct EngineFuzzTests {
         // ASCII is measured and drawn without Core Text, so a third of the texts are ASCII only.
         let asciiPieces = pieces.filter { $0.utf8.allSatisfy { $0 < 0x80 } }
         let widths: [CGFloat] = [48, 120, 240, 420, 680]
-        let iterations = 200 * Self.scale
+        let iterations = 200 * fuzzScale
 
         for _ in 0..<iterations {
             var styled = StyledText()
@@ -185,7 +181,7 @@ struct EngineFuzzTests {
             }
             return TextPosition(itemID: controller.items[idx].id, offset: offset)
         }
-        for _ in 0..<(30 * Self.scale) {
+        for _ in 0..<(30 * fuzzScale) {
             let posA = randomPosition()
             let posB = randomPosition()
 
@@ -222,7 +218,7 @@ struct EngineFuzzTests {
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
         layer.show(itemID: "f", entry: entry, appearance: .testAppearance, scale: 2)
 
-        for _ in 0..<(20 * Self.scale) {
+        for _ in 0..<(20 * fuzzScale) {
             let maxY = max(1, Int(entry.height) - 300)
             let y = CGFloat(rng.int(in: 0..<maxY))
             let visible = CGRect(x: 0, y: y, width: 420, height: 300)

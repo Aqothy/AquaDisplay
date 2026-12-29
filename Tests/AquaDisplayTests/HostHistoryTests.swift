@@ -63,9 +63,6 @@ struct HostHistoryTests {
         private static let blendTolerance = 62
     #endif
 
-    nonisolated private static let scale = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     /// One item's identity; its content follows from it, so runs replay exactly.
     private struct Row {
         let id: Int
@@ -393,7 +390,7 @@ struct HostHistoryTests {
     /// `AQUADISPLAY_FUZZ_SEED` runs the seeds it lists, to replay a failure.
     nonisolated private static let seeds: [UInt64] =
         ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SEED"].map { $0.split(separator: ",").compactMap { UInt64($0) } }
-        ?? Array(0..<UInt64(10 * scale))
+        ?? Array(0..<UInt64(10 * fuzzScale))
 
     @Test(arguments: seeds)
     func settledHostMatchesANewHost(seed: UInt64) async {

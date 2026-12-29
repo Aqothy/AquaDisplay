@@ -221,11 +221,8 @@ struct URLDisplayImageProviderTests {
         #expect(await provider.loadImage(for: request, priority: .visible) == nil)
     }
 
-    nonisolated private static let scale = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     /// Errors that may pass are tried again, twice at most, and all others end the load at once.
-    @Test(arguments: 0..<UInt64(40 * scale))
+    @Test(arguments: 0..<UInt64(40 * fuzzScale))
     func randomFailuresAreTriedAgainIfTheyMayPass(seed: UInt64) async throws {
         var rng = TestRNG(seed: 0x4E7_FA11 ^ seed)
         let passing: [StubURLProtocol.Failure] = [
@@ -257,7 +254,7 @@ struct URLDisplayImageProviderTests {
     }
 
     /// Requests for one file at any sizes share its download, which ends early only if none wants it any more.
-    @Test(arguments: 0..<UInt64(20 * scale))
+    @Test(arguments: 0..<UInt64(20 * fuzzScale))
     func oneDownloadServesAllThatWantIt(seed: UInt64) async throws {
         var rng = TestRNG(seed: 0x0DD_10AD ^ seed)
         let url = try #require(URL(string: "https://example.test/shared-\(UUID().uuidString).png"))

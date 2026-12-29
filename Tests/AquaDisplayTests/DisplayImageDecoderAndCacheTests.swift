@@ -76,7 +76,7 @@ struct DisplayImageDecoderAndCacheTests {
     /// Every way through the decoder gives what ImageIO's own thumbnail shows, also of damaged files.
     @Test(
         arguments:
-            0..<UInt64(40 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
+            0..<UInt64(40 * fuzzScale))
     func randomImagesDecodeAsImageIOScalesThem(seed: UInt64) throws {
         var rng = TestRNG(seed: 0xDEC0_DE00 ^ seed)
         let (width, height) = (rng.int(in: 1..<260), rng.int(in: 1..<260))

@@ -8,9 +8,6 @@ import Testing
 /// Pixel-level `TextDiff.unchangedHeight` oracle, `TextRenderer` real-`CGContext` raster + hit-test
 /// round-trip oracle, and `PreparedText(code:)` differential oracle.
 struct TextDiffAndRenderOracleTests {
-    private static let scale: Int = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     private static let colors: TextColorMap = {
         let primary = CGColor(srgbRed: 0.1, green: 0.1, blue: 0.12, alpha: 1)
         let secondary = CGColor(srgbRed: 0.15, green: 0.45, blue: 0.85, alpha: 1)
@@ -210,7 +207,7 @@ struct TextDiffAndRenderOracleTests {
         let widths: [CGFloat] = [140, 220, 320]
         let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
 
-        for iteration in 0..<(10 * Self.scale) {
+        for iteration in 0..<(10 * fuzzScale) {
             // A line limit cuts most of a short text, and its first lines are often empty.
             let limit = rng.pick([0, 0, 1, 2, 3])
             let chunkCount = rng.int(in: limit == 0 ? 4..<12 : 1..<6)
@@ -305,7 +302,7 @@ struct TextDiffAndRenderOracleTests {
             "/* 日本語 */ ", "// مرحبا ", "😀 ", "\r\n", "\n", "\r",
         ]
 
-        for iteration in 0..<(8 * Self.scale) {
+        for iteration in 0..<(8 * fuzzScale) {
             var code = ""
             // Include at least one very wide ASCII line (>300 chars) to exercise `visibleASCIICodeSlice`.
             if iteration.isMultiple(of: 2) {
@@ -456,7 +453,7 @@ struct TextDiffAndRenderOracleTests {
             CGContext(
                 data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        for _ in 0..<(10 * Self.scale) {
+        for _ in 0..<(10 * fuzzScale) {
             let text = (0..<rng.int(in: 0..<12)).map { _ in rng.pick(pieces) }.joined()
             for prepared in [
                 PreparedText(StyledText(text, font: .system(size: 14))), PreparedText(code: text, font: .system(size: 12)),

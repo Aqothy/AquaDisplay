@@ -7,9 +7,6 @@ import Testing
 
 /// Random text in many scripts, fonts, and options, compared with what Core Text does with it.
 struct CoreTextDifferentialOracleTests {
-    private static let scale: Int = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     private static let corpusPieces: [String] = [
         "alpha ", "beta-gamma ", "12:34 ", "$(.5) ", "AVToWaVe ", "office fluffy ",
         "日本語の文章。", "「引用」", "Кириллица ",
@@ -94,7 +91,7 @@ struct CoreTextDifferentialOracleTests {
         var rng = TextTestRNG(seed: 0x0AAC_1000 ^ seed)
         let widths: [CGFloat] = [85, 160, 310, 540]
         let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
-        let iterations = 16 * Self.scale
+        let iterations = 16 * fuzzScale
 
         for _ in 0..<iterations {
             var styled = Self.randomStyled(
@@ -238,7 +235,7 @@ struct CoreTextDifferentialOracleTests {
     func randomDecoratedTextIsDrawnLikeCoreText(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 0xDEC0_1000 ^ seed)
         let pieces = ["word ", "AVA", "fi", " ", "  ", "f(x)", "10:45", "T.", "\tcol", "a,b;c ", "\n", "\r\n", "é ", "— "]
-        for _ in 0..<(12 * Self.scale) {
+        for _ in 0..<(12 * fuzzScale) {
             var styled = StyledText("start ", font: TextTestFonts.body)
             for _ in 0..<rng.int(in: 2..<12) {
                 // Seldom more than one odd piece, so that most lines are plain letters.
@@ -377,7 +374,7 @@ struct CoreTextDifferentialOracleTests {
     func coreTextLineHeightAndBreakParityOracle(seed: UInt64) {
         var rng = TextTestRNG(seed: 0xC07E_5000 ^ seed)
         let widths: [CGFloat] = [95, 190, 380]
-        let iterations = 15 * Self.scale
+        let iterations = 15 * fuzzScale
 
         for _ in 0..<iterations {
             // Focus on single-paragraph and multi-paragraph non-custom-shaping lines where Core Text
@@ -573,7 +570,7 @@ struct CoreTextDifferentialOracleTests {
         }
 
         // 3. Random pixel parity against direct CTLineDraw across scripts, CRLF, alignment, and truncation.
-        let pixelCases = 4 * Self.scale
+        let pixelCases = 4 * fuzzScale
         for _ in 0..<pixelCases {
             var styled = Self.randomStyled(
                 &rng, includeLineEndings: true, allowCustomShaping: false, allowDecorations: false)

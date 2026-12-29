@@ -279,7 +279,7 @@ struct SelectionEditTests {
     // A missed change leaves UIKit's text input state stale; an extra one dismisses the edit menu
     // for nothing. So the host hears exactly the mutations that change the selected text.
     @Test(
-        arguments: 0..<3 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1))
+        arguments: 0..<3 * fuzzScale)
     func theHostHearsExactlyTheSelectedTextChanges(seed: Int) {
         var rng = TestRNG(seed: 0x5E1_EC7 &+ UInt64(seed))
         var nextID = 0

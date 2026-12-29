@@ -288,12 +288,9 @@ struct ImageLoadingTests {
         }
     }
 
-    nonisolated private static let scale = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     /// Scrolls, edits, memory warnings, and loads that end in any order leave only wanted loads, and every slot
     /// with its own image.
-    @Test(arguments: 0..<UInt64(15 * scale))
+    @Test(arguments: 0..<UInt64(15 * fuzzScale))
     func randomHistoriesLoadWhatTheSlotsNearTheViewWant(seed: UInt64) async throws {
         var rng = TestRNG(seed: 0x1111_A6E5 ^ seed)
         func album(_ id: Int) -> Album {
@@ -387,7 +384,7 @@ struct ImageLoadingTests {
 
     /// Against a list of what was used last. A hit is about as sharp as decoding again, and what was just decoded is
     /// always a hit, unless it is too large to keep.
-    @Test(arguments: 0..<UInt64(20 * scale))
+    @Test(arguments: 0..<UInt64(20 * fuzzScale))
     nonisolated func randomUseMatchesASimpleCache(seed: UInt64) throws {
         struct Entry { let key: DisplayImageKey, image: CGImage }
         var rng = TestRNG(seed: 0xCAC4_E000 ^ seed)

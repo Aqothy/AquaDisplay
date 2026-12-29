@@ -102,7 +102,7 @@ struct TextDocumentTests {
     }
 
     @Test(
-        arguments: 0..<UInt64(6 * max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)))
+        arguments: 0..<UInt64(6 * fuzzScale))
     func caretsAndHitsAgree(seed: UInt64) async {
         var rng = TestRNG(seed: 0xCA7E_0000 ^ seed)
         let document = await Document(&rng)

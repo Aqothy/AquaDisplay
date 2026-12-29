@@ -235,7 +235,7 @@ struct ReaderInputTests {
         #if os(iOS)
             4
         #else
-            max(1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
+            fuzzScale
         #endif
     }()
 

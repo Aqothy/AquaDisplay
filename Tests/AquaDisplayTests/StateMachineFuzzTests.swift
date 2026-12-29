@@ -9,9 +9,6 @@ import Testing
 
 /// Random edits to the parts of `DisplayController`, each compared with a simple slow version.
 @Suite struct DataStructureOracleTests {
-    private static let scale: Int = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     @Test(arguments: 0..<6)
     func itemIndexMatchesNaiveArrayModel(seed: UInt64) {
         var rng = TestRNG(seed: 0x1D30_0000 ^ seed)
@@ -38,7 +35,7 @@ import Testing
             return (ids, groups, spans)
         }
 
-        for step in 0..<(150 * Self.scale) {
+        for step in 0..<(150 * fuzzScale) {
             let n = modelIDs.count
             switch rng.int(in: 0..<10) {
             case 0:
@@ -97,7 +94,7 @@ import Testing
         var sizes = randomSizes(40..<41)
         layout.replaceSizes(in: 0..<0, with: sizes)
 
-        for step in 0..<(100 * Self.scale) {
+        for step in 0..<(100 * fuzzScale) {
             let count = sizes.count
             switch rng.int(in: 0..<10) {
             case 0..<5:
@@ -186,9 +183,6 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct StateMachineFuzzTests {
-    private static let scale: Int = max(
-        1, Int(ProcessInfo.processInfo.environment["AQUADISPLAY_FUZZ_SCALE"] ?? "") ?? 1)
-
     enum Action: Sendable {
         case append(count: Int, customGroup: Bool)
         case replace(loFrac: Int, removeCount: Int, addCount: Int)
@@ -632,7 +626,7 @@ struct StateMachineFuzzTests {
     @Test(arguments: 0..<6)
     func controllerStateMachineFuzzAndConvergence(seed: UInt64) async {
         let pinsToEnd = seed.isMultiple(of: 2)
-        let actions = Self.generateActions(seed: seed, count: 60 * Self.scale)
+        let actions = Self.generateActions(seed: seed, count: 60 * fuzzScale)
         if let error = await Self.replay(actions, pinsToEnd: pinsToEnd) {
             let (minimal, shrunkError) = await Self.shrink(actions, pinsToEnd: pinsToEnd)
             Issue.record(
