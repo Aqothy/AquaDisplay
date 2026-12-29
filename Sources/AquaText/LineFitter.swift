@@ -5,10 +5,6 @@ import Foundation
 // Greedy line breaking over a paragraph's prepared segments. Mutating methods avoid Swift's dynamic exclusivity
 // checks (`swift_beginAccess`) that nested closures over mutable locals otherwise pay inside the hot loop.
 struct LineFitter {
-    private static let minTruncationSlice = 128
-    private static let unboundedTruncationSlice = 4_096
-    // Segment widths are measured independently and can differ slightly from the shaped truncated line.
-    private static let truncationWidthSlack = 32.0
     private static let breakContextLength = 64
 
     let prepared: PreparedText
@@ -208,81 +204,27 @@ struct LineFitter {
         }
     }
 
+    /// The line from `start` cut short, and how much of the text it was made from. More text than usually fits is only
+    /// shaped if the line isn't full.
     @inline(never)
     private func truncatedLineGeometry(from start: Int, availableWidth: CGFloat) -> (
         range: Range<Int>, width: CGFloat, metrics: LineFontMetrics
     ) {
-        let isFiniteLimit = TextLayoutEngine.hasFiniteWidth(availableWidth)
-        var maxChars =
-            isFiniteLimit ? max(Self.minTruncationSlice, Int(ceil(availableWidth))) : Self.unboundedTruncationSlice
-        // Bound the Core Text input slice using pre-measured segment widths so long lines do not
-        // shape hundreds of hidden tail characters only to truncate them away.
-        if isFiniteLimit, !hasBiDiUnits,
-            case .segments(let segments) = prepared.paragraphs[paragraphIndex].content,
-            !segments.isEmpty
-        {
-            var lo = 0
-            var hi = segments.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if Int(segments[mid].end) <= start { lo = mid + 1 } else { hi = mid }
-            }
-            var cumW = 0.0
-            let limitW = Double(availableWidth) + Self.truncationWidthSlack
-            var idx = lo
-            if idx < segments.count {
-                let firstStart = idx == 0 ? 0 : Int(segments[idx - 1].end)
-                if firstStart < start { idx += 1 }
-            }
-            var segmentBound: Int?
-            while idx < segments.count {
-                let seg = segments[idx]
-                if seg.isHardBreak {
-                    segmentBound = max(1, Int(seg.end) - start)
-                    break
-                }
-                let visW = seg.visibleWidth > 0 ? cumW + Double(seg.visibleWidth) : cumW
-                if visW > limitW {
-                    segmentBound = max(1, Int(seg.end) - start)
-                    break
-                }
-                cumW += Double(seg.totalWidth)
-                idx += 1
-            }
-            maxChars = min(
-                Self.unboundedTruncationSlice,
-                segmentBound ?? max(1, paragraphLength - start))
-        }
-        func scanSliceEnd(limit: Int) -> Int {
+        var length = TextLayoutEngine.hasFiniteWidth(availableWidth) ? 2 * usualLineLength(in: availableWidth) : paragraphLength - start
+        while true {
             var end = start
-            while end < min(paragraphLength, start + limit), !TextLayoutEngine.endsLine(ns.character(at: base + end)) {
-                end += 1
+            while end < min(paragraphLength, start + length), !TextLayoutEngine.endsLine(ns.character(at: base + end)) { end += 1 }
+            let isWhole = end == paragraphLength || TextLayoutEngine.endsLine(ns.character(at: base + end))
+            if !isWhole, UTF16.isTrailSurrogate(ns.character(at: base + end)) { end += 1 }
+            let range = (base + start)..<(base + end)
+            let (line, _, isFilled) = TextLayoutEngine.truncatedCTLine(
+                for: prepared, range: range, availableWidth: availableWidth,
+                baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
+            if isFilled || isWhole {
+                return (range, max(0, CGFloat(Self.visibleWidth(of: line, isRTL: bidiIsRTL))), Self.metrics(of: line))
             }
-            let splitsPair =
-                end > start && end < paragraphLength && UTF16.isLeadSurrogate(ns.character(at: base + end - 1))
-            return splitsPair ? end + 1 : end
+            length *= 2
         }
-        var scanEnd = scanSliceEnd(limit: maxChars)
-        var sourceRange = (base + start)..<(base + scanEnd)
-        var (ctLine, _, isFilled) = TextLayoutEngine.truncatedCTLine(
-            for: prepared, range: sourceRange, availableWidth: availableWidth,
-            baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false)
-        // If a non-segmented slice hit `maxChars` (e.g. dense zero-width characters) before filling
-        // `availableWidth` or reaching a line break, expand up to the safety cap once.
-        if !isFilled, isFiniteLimit, maxChars < Self.unboundedTruncationSlice,
-            scanEnd < paragraphLength, !TextLayoutEngine.endsLine(ns.character(at: base + scanEnd))
-        {
-            scanEnd = scanSliceEnd(limit: Self.unboundedTruncationSlice)
-            sourceRange = (base + start)..<(base + scanEnd)
-            ctLine = TextLayoutEngine.truncatedCTLine(
-                for: prepared, range: sourceRange, availableWidth: availableWidth,
-                baseWritingDirection: baseDirection, colors: nil, includeStyleIndex: false).line
-        }
-        return (
-            sourceRange,
-            max(0, CGFloat(Self.visibleWidth(of: ctLine, isRTL: bidiIsRTL))),
-            Self.metrics(of: ctLine)
-        )
     }
 
     // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to Core Text.
@@ -305,7 +247,7 @@ struct LineFitter {
     /// Returns where that is.
     private mutating func breakWithCoreText(from start: Int, past end: Int) -> Int {
         var lineStart = start
-        var lineLength = Int(min(10_000, 2.75 * availableWidth / defaultMetrics.lineHeight))
+        var lineLength = usualLineLength(in: availableWidth)
         while lineStart < end, !reachedLineLimit {
             // Letters can join or be kerned with what is before them.
             var low = max(0, lineStart - Self.breakContextLength)
@@ -343,6 +285,11 @@ struct LineFitter {
             }
         }
         return lineStart
+    }
+
+    /// How many Latin letters are about as wide as `width`. A wrong guess only costs time.
+    private func usualLineLength(in width: CGFloat) -> Int {
+        max(1, Int(min(10_000, 2.75 * width / defaultMetrics.lineHeight)))
     }
 
     /// How long Core Text makes the line at `local` in a typesetter for the text from `origin`, with the rest

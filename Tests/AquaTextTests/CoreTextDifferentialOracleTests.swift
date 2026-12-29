@@ -355,6 +355,58 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
+    /// We measure and break a long paragraph a piece at a time, which must not show where the pieces meet. Core Text breaks
+    /// Thai and Khmer by a dictionary, and picks fonts and spaces punctuation by what is beside it.
+    @Test(arguments: 0..<UInt64(4))
+    func longParagraphsAreSetLikeCoreTextSetsThemWhole(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0x10_4600 ^ seed)
+        let sentences = [
+            "ภาษาไทยเป็นภาษาที่มีระดับเสียงของคำแน่นอน", "ការសរសេរភាសាខ្មែរមិនដកឃ្លាទេ", "日本語の文章は、「単語」の間に空白がない。",
+            "ພາສາລາວເປັນພາສາທາງການ", "👨‍👩‍👧👩🏽‍💻🇨🇦", String(repeating: "longword", count: 40),
+        ]
+        let pieces = [sentences[Int(seed)]] + sentences + HardText.pieces.filter { !$0.contains(where: \.isNewline) }
+        for _ in 0..<fuzzScale {
+            var text = ""
+            while text.utf16.count < 6_000 { text += rng.pick(pieces) }
+            let styled = StyledText(text, font: TextTestFonts.body)
+            let isRTL = TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0)
+            let whole = CTTypesetterCreateWithAttributedString(
+                StyledText.attributedSlice(
+                    of: text as NSString, range: 0..<styled.length, runs: styled.runs,
+                    baseWritingDirection: isRTL ? .rightToLeft : .leftToRight))
+            let width = CGFloat(rng.int(in: 80..<700))
+            for line in TextLayoutEngine.layout(styled, width: width).lines {
+                let start = line.range.lowerBound
+                let count = CTTypesetterSuggestLineBreak(whole, start, Double(width))
+                #expect(line.range.count == count, "\(width) \(line.range) of \(text.debugDescription)")
+                let widths = CTTypesetterCreateLine(whole, CFRange(location: start, length: count)).visibleWidths(isRTL: isRTL)
+                #expect(widths.contains { abs($0 - line.width) < 0.05 }, "\(width) \(line) \(widths)")
+            }
+        }
+    }
+
+    /// However little of it shows, or however much.
+    @Test func linesAreCutLikeCoreTextCutsThemWhole() throws {
+        let font = TextTestFonts.body
+        for unit in ["i", "word ", "日本", "a" + String(repeating: "\u{301}", count: 60), "ab" + String(repeating: "\u{200B}", count: 20)] {
+            let text = String(repeating: unit, count: 6_000 / unit.utf16.count) + "x"
+            let attributes: [NSAttributedString.Key: Any] = [.init(kCTFontAttributeName as String): font.font]
+            let whole = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+            let token = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+            for wraps in [true, false] {
+                let prepared = PreparedText(StyledText(text + "\nmore", font: font), options: .init(wraps: wraps, maximumNumberOfLines: 1))
+                for width in [40, 300, 3_000] as [CGFloat] {
+                    let cut = CTLineCreateTruncatedLine(whole, Double(width), .end, token) ?? whole
+                    let isCut = CTLineGetTypographicBounds(whole, nil, nil, nil) > Double(width)
+                    let expected = CTLineGetTypographicBounds(isCut ? cut : whole, nil, nil, nil) + (isCut ? 0 : CTLineGetTypographicBounds(token, nil, nil, nil))
+                    #expect(abs(prepared.fit(width: width).lines[0].width - expected) < 0.05, "\(unit) \(wraps) \(width)")
+                }
+                let line = prepared.fit(width: TextLayoutEngine.unboundedWidth).lines[0]
+                #expect(line.range.count == text.utf16.count, "\(unit) \(wraps)")
+            }
+        }
+    }
+
     /// Measured words are remembered for their font, which a word in two fonts has not.
     @Test func aWordInTwoFontsIsNotRemembered() {
         let (small, large) = (TextFont.system(size: 13), TextFont.system(size: 31))

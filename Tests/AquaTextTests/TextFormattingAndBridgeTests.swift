@@ -68,6 +68,17 @@ struct TextFormattingAndBridgeTests {
         }
     }
 
+    /// However many they are.
+    @Test func everySelectedLineIsHighlightedAsWideAsItIs() {
+        let text = (0..<2_000).map { String(repeating: "x", count: $0 % 7) }.joined(separator: "\n")
+        let layout = TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.code), width: 400)
+        let rects = layout.selectionRects(for: 0..<text.utf16.count)
+        #expect(rects.count == 1_999 || rects.count == 2_000)
+        for (line, rect) in zip(layout.lines, rects.dropLast()) {
+            #expect(rect.minY == line.top && rect.width == line.width + line.height / 3)
+        }
+    }
+
     // MARK: - maximumNumberOfLines & Truncation
 
     /// The cut line is shaped from about as much text as it shows, however much follows.

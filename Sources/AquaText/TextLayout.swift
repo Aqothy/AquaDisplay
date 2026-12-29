@@ -39,7 +39,6 @@ struct ShapedLineInfo: Sendable {
 /// on demand and is shared across layouts in a bounded LRU cache.
 public struct TextLayout: Sendable {
     private static let lineCountHeadroom = 1.05
-    private static let maxPerLineSelectionRects = 512
     // A divisor, not a fraction: `1.0 / 3` differs by 1 ulp from `/ 3`.
     private static let lineBreakSelectionDivisor: CGFloat = 3
     private static let selectionGapTolerance: CGFloat = 4
@@ -460,27 +459,13 @@ extension TextLayout {
 
     /// Returns highlight rectangles in layout coordinates covering the UTF-16 `range`.
     ///
-    /// Produces disjoint per-run rectangles on mixed bidirectional lines. For selections spanning
-    /// more than 512 lines, coalesces the interior lines into a single bounding rectangle to keep
-    /// highlight construction O(1).
+    /// Produces disjoint per-run rectangles on mixed bidirectional lines.
     public func selectionRects(for range: Range<Int>) -> [CGRect] {
         guard !range.isEmpty, !lines.isEmpty else { return [] }
         let low = firstLine { $0.range.upperBound > range.lowerBound }
         guard low < lines.count, lines[low].range.lowerBound < range.upperBound else { return [] }
         let last = firstLine { $0.range.lowerBound >= range.upperBound } - 1
         var rects: [CGRect] = []
-        if last - low > Self.maxPerLineSelectionRects {
-            appendSelectionRects(forLineAt: low, range: range, to: &rects)
-            let (midTop, midBottom) = (lines[low + 1].top, lines[last].top)
-            if midBottom > midTop {
-                rects.append(
-                    CGRect(
-                        x: 0, y: midTop, width: max(size.width, lines[low].height / Self.lineBreakSelectionDivisor),
-                        height: midBottom - midTop))
-            }
-            appendSelectionRects(forLineAt: last, range: range, to: &rects)
-            return rects
-        }
         rects.reserveCapacity(last - low + 1)
         for index in low...last { appendSelectionRects(forLineAt: index, range: range, to: &rects) }
         return rects
