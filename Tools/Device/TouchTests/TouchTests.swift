@@ -179,13 +179,15 @@ import XCTest
         app.launchArguments = ["-mode", mode]
         app.launch()
         wait(for: "ready=\(mode)")
-        if state("voiceover") == "false" {
-            let siri = XCUIDevice.shared.siriService
-            siri.activate(voiceRecognitionText: "Turn on VoiceOver")
+        #if !targetEnvironment(simulator)
+            // Also if an earlier run left it on, as no other test works with it.
             addTeardownBlock { @MainActor in
-                siri.activate(voiceRecognitionText: "Turn off VoiceOver")
+                XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Turn off VoiceOver")
                 self.wait(for: "voiceover=false", timeout: 20)
             }
+        #endif
+        if state("voiceover") == "false" {
+            XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Turn on VoiceOver")
             wait(for: "voiceover=true", timeout: 20)
             // VoiceOver is on no row after Siri, in Apple's views too. In an app that opens it goes to the first.
             app.launch()
