@@ -85,7 +85,7 @@ public struct ListLayout: DisplayLayout, Sendable {
         let maxY = rect.maxY
         guard maxY > 0, minY < height else { return [] }
         let first = index(atY: minY)
-        let last = index(atY: max(minY, maxY - 0.001))
+        let last = index(atY: max(minY, maxY.nextDown))
         return Array(first...max(first, last))
     }
 
@@ -98,7 +98,7 @@ public struct ListLayout: DisplayLayout, Sendable {
 
     public func indexClosest(to point: CGPoint) -> Int? {
         guard !heights.isEmpty else { return nil }
-        return index(atY: min(max(0, point.y), max(0, height - 0.001)))
+        return index(atY: max(0, point.y))
     }
 
     /// Item covering vertical offset `y`, clamped to the last item past the end. Requires a

@@ -272,11 +272,11 @@ final class DisplayItemLayer: CALayer {
         let minCol = max(0, Int(floor((rect.minX - mounted.paintedRect.minX) / Self.bandWidth)))
         let maxCol = min(
             mounted.colCount - 1,
-            Int(floor((rect.maxX - mounted.paintedRect.minX - 0.001) / Self.bandWidth)))
+            Int(floor((rect.maxX - mounted.paintedRect.minX) / Self.bandWidth)))
         let minRow = max(0, Int(floor((rect.minY - mounted.paintedRect.minY) / Self.bandHeight)))
         let maxRow = min(
             mounted.rowCount - 1,
-            Int(floor((rect.maxY - mounted.paintedRect.minY - 0.001) / Self.bandHeight)))
+            Int(floor((rect.maxY - mounted.paintedRect.minY) / Self.bandHeight)))
         guard minCol <= maxCol, minRow <= maxRow else { return }
         for row in minRow...maxRow {
             for col in minCol...maxCol {
