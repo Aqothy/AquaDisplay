@@ -142,7 +142,7 @@ extension SelectablePreparedItem {
         let segments = textSegments
         let segment =
             segments.first { $0.hitRect?.contains(point) == true }
-            ?? segments.min { Self.segmentDistance(point, $0) < Self.segmentDistance(point, $1) }
+            ?? segments.min { Self.distance(point, $0) < Self.distance(point, $1) }
         return segment.map { ($0, CGPoint(x: point.x - $0.origin.x, y: point.y - $0.origin.y)) }
     }
 
@@ -252,11 +252,12 @@ extension SelectablePreparedItem {
         return nil
     }
 
-    private static func segmentDistance(_ point: CGPoint, _ segment: TextSegment) -> CGFloat {
+    /// A segment beside `point` is closer than any above or below it.
+    private static func distance(_ point: CGPoint, _ segment: TextSegment) -> (CGFloat, CGFloat) {
         let box = segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)
         let dx = max(box.minX - point.x, 0, point.x - box.maxX)
         let dy = max(box.minY - point.y, 0, point.y - box.maxY)
-        return dy * 1_000 + dx
+        return (dy, dx)
     }
 }
 

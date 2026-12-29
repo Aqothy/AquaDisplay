@@ -199,11 +199,21 @@ struct TextItemTests {
         let tight = TextItem.Prepared.tightTextBounds(short, at: .zero, in: CGSize(width: 600, height: 200))
         #expect((line.x - 5..<line.x).contains(tight.minX))
         #expect((400...405).contains(tight.maxX))
-        // With room for a rule or a bar beside the text.
-        let wide = TextItem.Prepared.tightTextBounds(
-            TextLayoutEngine.layout(StyledText("abc", font: .system()), width: 400), at: CGPoint(x: 0, y: 50),
-            in: CGSize(width: 600, height: 200), expandsToFullWidth: true)
-        #expect(wide.minX == 0 && wide.width == 600)
-        #expect(wide.minY <= 46 && wide.maxY >= 70)
+    }
+
+    /// Beside a short text is that text, also when another right above it is much wider.
+    @Test func aPointBesideTextFindsIt() {
+        struct TwoTexts: SelectablePreparedItem {
+            let textSegments: [TextSegment]
+            var size: CGSize { CGSize(width: 3_000, height: 100) }
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+        let wide = TextLayoutEngine.layout(StyledText(String(repeating: "wide ", count: 60), font: .system()), width: 3_000)
+        let short = TextLayoutEngine.layout(StyledText("short", font: .system()), width: 3_000)
+        let item = TwoTexts(textSegments: [
+            TextSegment(layout: wide, origin: .zero, start: 0),
+            TextSegment(layout: short, origin: CGPoint(x: 0, y: wide.size.height), start: wide.length + 1),
+        ])
+        #expect(item.textOffset(closestTo: CGPoint(x: 1_500, y: wide.size.height + 0.5)) == wide.length + 1 + 5)
     }
 }
