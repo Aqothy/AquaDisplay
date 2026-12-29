@@ -357,6 +357,10 @@ struct CoreTextDifferentialOracleTests {
 
     /// We measure and break a long paragraph a piece at a time, which must not show where the pieces meet. Core Text breaks
     /// Thai and Khmer by a dictionary, and picks fonts and spaces punctuation by what is beside it.
+    ///
+    /// With Chinese among the languages of the device, it also narrows the punctuation that ends a line. But in a paragraph with
+    /// marks such as a byte order mark, it does so only in some parts. So there, a line is also right if Core Text sets it so
+    /// in the text beside it.
     @Test(arguments: 0..<UInt64(4))
     func longParagraphsAreSetLikeCoreTextSetsThemWhole(seed: UInt64) {
         var rng = TextTestRNG(seed: 0x10_4600 ^ seed)
@@ -370,17 +374,26 @@ struct CoreTextDifferentialOracleTests {
             while text.utf16.count < 6_000 { text += rng.pick(pieces) }
             let styled = StyledText(text, font: TextTestFonts.body)
             let isRTL = TextLayoutEngine.paragraphIsRTL(text as NSString, startingAt: 0)
-            let whole = CTTypesetterCreateWithAttributedString(
-                StyledText.attributedSlice(
-                    of: text as NSString, range: 0..<styled.length, runs: styled.runs,
-                    baseWritingDirection: isRTL ? .rightToLeft : .leftToRight))
+            func typesetter(_ range: Range<Int>) -> CTTypesetter {
+                CTTypesetterCreateWithAttributedString(
+                    StyledText.attributedSlice(
+                        of: text as NSString, range: range, runs: styled.runs,
+                        baseWritingDirection: isRTL ? .rightToLeft : .leftToRight))
+            }
+            let whole = typesetter(0..<styled.length)
             let width = CGFloat(rng.int(in: 80..<700))
             for line in TextLayoutEngine.layout(styled, width: width).lines {
-                let start = line.range.lowerBound
-                let count = CTTypesetterSuggestLineBreak(whole, start, Double(width))
-                #expect(line.range.count == count, "\(width) \(line.range) of \(text.debugDescription)")
-                let widths = CTTypesetterCreateLine(whole, CFRange(location: start, length: count)).visibleWidths(isRTL: isRTL)
-                #expect(widths.contains { abs($0 - line.width) < 0.05 }, "\(width) \(line) \(widths)")
+                func isSet(by typesetter: CTTypesetter, from start: Int) -> Bool {
+                    let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(width))
+                    let widths = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count)).visibleWidths(isRTL: isRTL)
+                    return line.range.count == count && widths.contains { abs($0 - line.width) < 0.05 }
+                }
+                let shown = (text as NSString).substring(with: NSRange(line.range)).trimmingCharacters(in: .whitespaces)
+                let nearby = line.range.lowerBound..<min(styled.length, line.range.upperBound + 64)
+                #expect(
+                    isSet(by: whole, from: line.range.lowerBound)
+                        || (shown.last.map("、。」".contains) ?? false) && isSet(by: typesetter(nearby), from: 0),
+                    "\(width) \(line) of \(text.debugDescription)")
             }
         }
     }
