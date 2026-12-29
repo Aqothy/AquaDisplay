@@ -7,8 +7,6 @@ extension PreparedText {
     /// wrap, and fitting reshapes those anyway.
     private static let measuredWrappingLineLength = 256
 
-    // Inlined, this cold path slows the non-ASCII one by 2%.
-    @inline(never)
     static func measureCoreTextHardLines(
         units: [UInt16], pStart: Int, nsString: NSString, runs: [StyledRun],
         runSlice: Range<Int>, tables: [FontWidthTable], hasBiDi: Bool, wraps: Bool

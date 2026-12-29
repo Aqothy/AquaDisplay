@@ -40,28 +40,12 @@ public enum TextRenderer {
         let prepared = layout.prepared
         let ns = prepared.text as NSString
         let runs = prepared.runs
-        var cachedFont: CTFont?
-        var cachedTable: FontWidthTable?
-        func tableFor(_ font: CTFont) -> FontWidthTable {
-            if let cf = cachedFont, let ct = cachedTable, cf === font || CFEqual(cf, font) {
-                return ct
-            }
-            let t = FontWidthTable.table(for: font)
-            cachedFont = font
-            cachedTable = t
-            return t
-        }
-
         var shaper = LineShaper(visibleIndices, of: layout, colors: colors)
         for lineIndex in visibleIndices {
             let line = layout.lines[lineIndex]
             let paraModel =
                 prepared.paragraphs.indices.contains(line.paragraphIndex)
                 ? prepared.paragraphs[line.paragraphIndex] : nil
-
-            if !line.hasInlineDecorations, isFullyTransparent(range: line.range, runs: runs) {
-                continue
-            }
 
             // Only the columns in view of a line that is very wide, such as minified JSON.
             var (range, x) = (line.range, line.x)
@@ -79,8 +63,7 @@ public enum TextRenderer {
                 !range.isEmpty, range.count <= 1_024,
                 drawFastASCIIProseLine(
                     ns: ns, range: range, originX: x, tabOriginX: line.x,
-                    baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank,
-                    tableFor: tableFor, in: context)
+                    baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank, in: context)
             {
                 continue
             }
@@ -106,20 +89,6 @@ public enum TextRenderer {
         }
 
         context.restoreGState()
-    }
-
-    private static func isFullyTransparent(range: Range<Int>, runs: [StyledRun]) -> Bool {
-        guard !range.isEmpty, !runs.isEmpty else { return false }
-        let low = StyledRun.firstIndex(endingAfter: range.lowerBound, in: runs)
-        guard low < runs.count else { return false }
-        var idx = low
-        var sawAny = false
-        while idx < runs.count, runs[idx].range.lowerBound < range.upperBound {
-            if runs[idx].style.color != .clear { return false }
-            sawAny = true
-            idx += 1
-        }
-        return sawAny
     }
 
     private static func drawCTLine(
@@ -152,8 +121,7 @@ public enum TextRenderer {
     // positions as CTLineDraw without shaping the line (1.6-2.3x faster bands on E-cores).
     private static func drawFastASCIIProseLine(
         ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
-        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, isBlank: Bool,
-        tableFor: (CTFont) -> FontWidthTable, in context: CGContext
+        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, isBlank: Bool, in context: CGContext
     ) -> Bool {
         var lineEnd = range.upperBound
         while lineEnd > range.lowerBound {
@@ -191,7 +159,7 @@ public enum TextRenderer {
             let s = max(lineStart, run.range.lowerBound) - lineStart
             let e = min(lineEnd, run.range.upperBound) - lineStart
             guard s < e else { continue }
-            let tbl = tableFor(run.font.font)
+            let tbl = FontWidthTable.table(for: run.font)
             guard !tbl.hasASCIILigatures else { return false }
             for i in s..<e {
                 let u = units[i]

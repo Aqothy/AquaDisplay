@@ -74,15 +74,13 @@ extension DisplayController {
                 let constraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
                 let remembered = rememberedSizes(matching: itemWidth)
                 let ctx = context
-                // A local: reading the class property per element costs an access check each time.
-                let oldLayout = layout
                 var known = 0
                 let sizes = ids.indices.map { n in
                     if let size = measuredSizes[ids[n]], size.height.isFinite {
                         known += 1
                         return size
                     }
-                    if let old = oldIndices[n] { return oldLayout.size(at: old) }
+                    if let old = oldIndices[n] { return layout.size(at: old) }
                     let item = newItems[n]
                     return measuredItemSizes[item.id] ?? remembered?.size(for: item)
                         ?? item.estimatedSize(for: constraint, context: ctx)
@@ -143,8 +141,7 @@ extension DisplayController {
 
     private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
         guard !updates.isEmpty else { return }
-        let skipPlacement = areUpdatesBelowKeptBand(updates)
-        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth, skipsPlacement: skipPlacement) {
+        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth) {
             layout.setSizes(updates)
         }
     }
@@ -158,42 +155,11 @@ extension DisplayController {
     /// corrects a guess, so the document didn't grow by it.
     func isNewSinceCredit(at index: Int) -> Bool { itemVersions[index] > creditedVersion }
 
-    private func keptBandBottom() -> CGFloat? {
-        guard !isAwaitingInitialAlignment, !isFollowingEnd,
-            let viewport = host?.viewport,
-            layout is ListLayout || layout is WaterfallLayout
-        else { return nil }
-        return viewportTop + viewport.visibleHeight + Self.keptScreensBelow * viewport.visibleHeight
-    }
-
-    private func areUpdatesBelowKeptBand(_ updates: [(index: Int, size: CGSize)]) -> Bool {
-        guard let keepBottom = keptBandBottom() else { return false }
-        for update in updates where layout.frame(forItemAt: update.index).minY <= keepBottom {
-            return false
-        }
-        return true
-    }
-
-    private func areItemUpdatesBelowKeptBand(
-        _ updates: [(index: Int, item: any DisplayItem)]
-    ) -> Bool {
-        guard let keepBottom = keptBandBottom() else { return false }
-        for (index, item) in updates
-        where items.indices.contains(index) && items[index].id == item.id {
-            if layout.frame(forItemAt: index).minY <= keepBottom { return false }
-        }
-        return true
-    }
-
-    // A loop, not `compactMap`: a main-actor closure pays a runtime executor check per call, and
-    // this runs on every streaming size update.
     private func indexed(_ sizes: [String: CGSize]) -> [(index: Int, size: CGSize)] {
-        var updates: [(index: Int, size: CGSize)] = []
-        updates.reserveCapacity(sizes.count)
-        for (id, size) in sizes where size.height.isFinite {
-            if let index = itemIndex.index(for: id) { updates.append((index, size)) }
+        sizes.compactMap { id, size in
+            guard size.height.isFinite, let index = itemIndex.index(for: id) else { return nil }
+            return (index, size)
         }
-        return updates
     }
 
     /// Splices `replacement` into `range` of ``items`` while anchoring scroll position and keeping
@@ -298,10 +264,7 @@ extension DisplayController {
             var discardedEntries: [PreparedEntry] = []
             var discardedItems: [any DisplayItem] = []
 
-            let skipPlacement =
-                areItemUpdatesBelowKeptBand(updates)
-                && (sizes.isEmpty || areUpdatesBelowKeptBand(indexed(sizes)))
-            changeGeometry(preservesIDs: true, skipsPlacement: skipPlacement) {
+            changeGeometry(preservesIDs: true) {
                 let tracksSelection = selection != nil || dragAnchor != nil
                 let batches =
                     tracksSelection
@@ -352,7 +315,7 @@ extension DisplayController {
             if !prepared.isEmpty { trimPreparedItems() }
             if needsPreparation {
                 backfill = .needsRebuild
-                if !skipPlacement { requestWork() }
+                requestWork()
             }
             noteActivity()
         }

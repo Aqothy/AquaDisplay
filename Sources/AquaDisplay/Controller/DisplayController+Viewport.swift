@@ -171,7 +171,7 @@ extension DisplayController {
     /// `isGrowth` unless the change only replaces guessed sizes with real ones.
     func changeGeometry(
         preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, unseen: Set<Int> = [],
-        isGrowth: Bool = true, skipsPlacement: Bool = false, _ change: () -> Void
+        isGrowth: Bool = true, _ change: () -> Void
     ) {
         let follows = isFollowingEnd
         let top = viewportTop
@@ -212,7 +212,7 @@ extension DisplayController {
             if target == nil { lostPlace = place }
         }
         alignInitialIfPossible()
-        if !skipsPlacement { requestPlacement() }
+        requestPlacement()
     }
 
     /// Scrolls to the bottom of the document and resumes end-following when

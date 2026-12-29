@@ -162,15 +162,10 @@ public final class PreparedText: Sendable {
                 && $0.options.alignsRTLToWidth == options.alignsRTLToWidth ? $0 : nil
         }
         let sharedPrefix =
-            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text, aUTF16Length: $0.length) }
+            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) }
             ?? 0
 
-        var fontTableCache: [(font: CTFont, table: FontWidthTable)] = []
-        // Bridging a large text that isn't ASCII goes through all of it (Swift's `_StringBreadcrumbs`). So while
-        // text streams in, paragraphs in its second half are read from the UTF-8 instead.
-        var fullNS: NSString? = reusable != nil && styled.length > 4096 ? nil : (styled.text as NSString)
-        var reusableTokenizer: CFStringTokenizer?
-        var trailingCursor: (utf16: Int, byte: Int)?
+        let string = styled.text as NSString
         let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
         var runCursor = 0
         for pIdx in styledParagraphs.indices {
@@ -190,40 +185,20 @@ public final class PreparedText: Sendable {
             }
             let runSlice = runCursor..<runEnd
 
-            // Its own exit: sharing the tail below costs streaming updates 5%.
-            if pIdx < oldParagraphs.count {
-                let old = oldParagraphs[pIdx]
-                if old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
-                    Self.sameRuns(
-                        oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
+            let old = pIdx < oldParagraphs.count ? oldParagraphs[pIdx] : nil
+            let para =
+                if let old, old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
+                    Self.sameRuns(oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
                 {
-                    builtParagraphs.append(
-                        old.runSlice == runSlice ? old : old.withRunSlice(runSlice))
-                    bytes += Self.paragraphBytes(old)
-                    continue
+                    old.withRunSlice(runSlice)
+                } else {
+                    Self.prepareParagraph(
+                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs, nsString: string,
+                        options: options)
                 }
-            }
-            let para: Paragraph
-            if fullNS == nil, styled.length - pStart < pStart,
-                let trailing = Self.prepareTrailingParagraphFromUTF8(
-                    styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
-                    text: styled.text, textLength: styled.length, options: options,
-                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache,
-                    trailingCursor: &trailingCursor)
-            {
-                para = trailing
-            } else {
-                let ns = fullNS ?? (styled.text as NSString)
-                fullNS = ns
-                para = Self.prepareParagraph(
-                    styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs,
-                    nsString: ns, options: options,
-                    reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
-            }
             bytes += Self.paragraphBytes(para)
             builtParagraphs.append(para)
         }
-        if let reusableTokenizer { Self.tokenizers.checkIn(reusableTokenizer) }
 
         paragraphs = builtParagraphs
         overhang = builtParagraphs.reduce(into: GlyphOverhang()) { $0.formMax($1.overhang) }
@@ -278,10 +253,7 @@ public final class PreparedText: Sendable {
         private var backgroundInset: CGFloat = 0
         /// How far the baseline goes up and down.
         private var (raise, drop) = (CGFloat(0), CGFloat(0))
-        init(
-            _ runSlice: Range<Int>, of runs: [StyledRun],
-            cache: inout [(font: CTFont, table: FontWidthTable)]
-        ) {
+        init(_ runSlice: Range<Int>, of runs: [StyledRun]) {
             tables.reserveCapacity(runSlice.count)
             for run in runs[runSlice] {
                 let s = run.style
@@ -292,22 +264,10 @@ public final class PreparedText: Sendable {
                 if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
                 (raise, drop) = (max(raise, s.baselineOffset), max(drop, -s.baselineOffset))
                 if s.backgroundColor != nil { backgroundInset = max(backgroundInset, s.backgroundInsets.vertical) }
-                tables.append(Self.table(for: run.font.font, cache: &cache))
+                tables.append(FontWidthTable.table(for: run.font))
             }
         }
 
-        static func table(
-            for font: CTFont, cache: inout [(font: CTFont, table: FontWidthTable)]
-        ) -> FontWidthTable {
-            for i in cache.indices {
-                if cache[i].font === font || CFEqual(cache[i].font, font) {
-                    return cache[i].table
-                }
-            }
-            let table = FontWidthTable.table(for: font)
-            cache.append((font, table))
-            return table
-        }
         var defaultMetrics: LineFontMetrics { tables[0].baseMetrics }
 
         func overhang(
@@ -335,98 +295,12 @@ public final class PreparedText: Sendable {
         }
     }
 
-    private static func prepareTrailingParagraphFromUTF8(
-        styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
-        text: String, textLength: Int, options: TextLayoutOptions,
-        reusableTokenizer: inout CFStringTokenizer?,
-        fontTableCache: inout [(font: CTFont, table: FontWidthTable)],
-        trailingCursor: inout (utf16: Int, byte: Int)?
-    ) -> Paragraph? {
-        let result = text.utf8.withContiguousStorageIfAvailable { bytes -> Paragraph? in
-            func advanceForward(from start: (utf16: Int, byte: Int), to targetUTF16: Int) -> Int? {
-                var idx = start.byte
-                var u16 = start.utf16
-                while u16 < targetUTF16, idx < bytes.count {
-                    let b = bytes[idx]
-                    if b < 0x80 {
-                        u16 += 1
-                        idx += 1
-                    } else if b >= 0xF0 {
-                        u16 += 2
-                        idx += 4
-                    } else if b >= 0xE0 {
-                        u16 += 1
-                        idx += 3
-                    } else {
-                        u16 += 1
-                        idx += 2
-                    }
-                }
-                return u16 == targetUTF16 && idx <= bytes.count ? idx : nil
-            }
-            func walkBackward(utf16FromEnd: Int) -> Int? {
-                var idx = bytes.count
-                var rem = utf16FromEnd
-                while rem > 0, idx > 0 {
-                    idx -= 1
-                    let b = bytes[idx]
-                    if b < 0x80 {
-                        rem -= 1
-                    } else if b >= 0xF0 {
-                        rem -= 2
-                    } else if b >= 0xC0 {
-                        rem -= 1
-                    }
-                }
-                return rem == 0 ? idx : nil
-            }
-            let byteStart: Int
-            if let cursor = trailingCursor, cursor.utf16 <= range.lowerBound,
-                let pos = advanceForward(from: cursor, to: range.lowerBound)
-            {
-                byteStart = pos
-            } else if let pos = walkBackward(utf16FromEnd: textLength - range.lowerBound) {
-                byteStart = pos
-            } else {
-                return nil
-            }
-            guard
-                let byteEnd = advanceForward(
-                    from: (range.lowerBound, byteStart), to: range.upperBound),
-                byteStart <= byteEnd
-            else { return nil }
-            trailingCursor = (range.upperBound, byteEnd)
-            let slice = UnsafeBufferPointer(rebasing: bytes[byteStart..<byteEnd])
-            let pStart = range.lowerBound
-            let pLen = range.count
-            let localRuns = allRuns[runSlice].map { r in
-                StyledRun(
-                    range: max(0, r.range.lowerBound - pStart)..<min(pLen, r.range.upperBound - pStart),
-                    font: r.font, style: r.style, tabInterval: r.tabInterval)
-            }
-            let localNS = String(decoding: slice, as: UTF8.self) as NSString
-            let local = prepareParagraph(
-                styled: styled, range: 0..<pLen, runSlice: localRuns.indices, allRuns: localRuns,
-                nsString: localNS, options: options,
-                reusableTokenizer: &reusableTokenizer, fontTableCache: &fontTableCache)
-            return Paragraph(
-                styled: local.styled, range: range, runSlice: runSlice, isRTL: local.isRTL,
-                defaultMetrics: local.defaultMetrics, extraMetrics: local.extraMetrics,
-                content: local.content,
-                hasInlineDecorations: local.hasInlineDecorations, hasBiDiUnits: local.hasBiDiUnits,
-                overhang: local.overhang)
-        }
-        return result.flatMap { $0 }
-    }
-
     private static func prepareParagraph(
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
-        nsString: NSString, options: TextLayoutOptions,
-        reusableTokenizer: inout CFStringTokenizer?,
-        fontTableCache: inout [(font: CTFont, table: FontWidthTable)]
+        nsString: NSString, options: TextLayoutOptions
     ) -> Paragraph {
         let (pStart, pLen) = (range.lowerBound, range.count)
-        let fonts = RunFonts(runSlice, of: allRuns, cache: &fontTableCache)
+        let fonts = RunFonts(runSlice, of: allRuns)
         var units = [UInt16](repeating: 0, count: pLen)
         nsString.getCharacters(&units, range: NSRange(location: pStart, length: pLen))
 
@@ -460,8 +334,7 @@ public final class PreparedText: Sendable {
                     lineMetrics: hardLines.map(\.metrics)))
         }
 
-        let primaryOpps = tokenizeRange(
-            nsString, range: CFRange(location: pStart, length: pLen), reusable: &reusableTokenizer)
+        let primaryOpps = tokenizeRange(nsString, range: CFRange(location: pStart, length: pLen))
         var measurer = ParagraphMeasurer(
             units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
             tables: fonts.tables, hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount)
@@ -542,14 +415,11 @@ public final class PreparedText: Sendable {
                 lineMetrics: segmentMetrics.extras))
     }
 
-    static func tokenizeRange(
-        _ text: NSString, range: CFRange, reusable: inout CFStringTokenizer?
-    ) -> [Int] {
+    static func tokenizeRange(_ text: NSString, range: CFRange) -> [Int] {
         let tok: CFStringTokenizer =
-            reusable ?? tokenizers.checkOut()
-            ?? CFStringTokenizerCreate(nil, text, range, kCFStringTokenizerUnitLineBreak, nil)
+            tokenizers.checkOut() ?? CFStringTokenizerCreate(nil, text, range, kCFStringTokenizerUnitLineBreak, nil)
+        defer { tokenizers.checkIn(tok) }
         CFStringTokenizerSetString(tok, text, range)
-        reusable = tok
         var out: [Int] = []
         out.reserveCapacity(max(8, range.length / 5))
         while !CFStringTokenizerAdvanceToNextToken(tok).isEmpty {

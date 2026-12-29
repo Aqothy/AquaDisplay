@@ -529,57 +529,6 @@ extension DisplayControllerTests {
         #expect(!controller.isResizing)
     }
 
-    @Test func backfillBelowKeptBandUpdatesHeightWithoutRePlacing() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 200)))
-        // 80 tall items: items near the bottom are well past `keptScreensBelow` (4 screens = 800 pt).
-        let items: [any DisplayItem] = (0..<80).map {
-            TestTextItem(id: "r\($0)", text: "Row \($0) " + String(repeating: "word ", count: 25))
-        }
-        controller.setItems(items)
-        controller.attach(host)
-        let revealDeadline = ContinuousClock.now + .seconds(60)
-        while !host.isContentVisible, ContinuousClock.now < revealDeadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(host.isContentVisible)
-
-        let placementsAfterReveal = host.placementRequests
-        let heightBefore = host.documentHeight
-        controller.setSizes(["r79": CGSize(width: 500, height: 240)])
-        #expect(host.documentHeight != heightBefore)
-        #expect(host.placementRequests == placementsAfterReveal)
-    }
-
-    @Test func updateItemsBelowKeptBandSkipsPlacementUnlessSizesHitVisibleItem() async throws {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)),
-            appearance: .testAppearance)
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        let items: [any DisplayItem] = (0..<200).map {
-            TestTextItem(id: "u\($0)", text: "Row \($0)")
-        }
-        controller.setItems(items)
-        controller.attach(host)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !host.isContentVisible, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-
-        let placementsBefore = host.placementRequests
-        controller.updateItems([(199, TestTextItem(id: "u199", text: "Updated tail"))])
-        #expect(host.placementRequests == placementsBefore)
-
-        // If `sizes` includes a visible item, placement must NOT be skipped.
-        controller.updateItems(
-            [(199, TestTextItem(id: "u199", text: "Updated tail 2"))],
-            sizes: ["u0": CGSize(width: 400, height: 120)])
-        #expect(host.placementRequests > placementsBefore)
-    }
-
     @Test func reattachBeforeLayoutRestartsBackfillAfterDetachWithNilViewport() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(

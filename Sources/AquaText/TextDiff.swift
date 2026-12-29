@@ -17,11 +17,7 @@ public enum TextDiff {
         guard before.prepared.options == after.prepared.options else { return -overhang }
 
         let firstDiffUTF16 =
-            before.prepared === after.prepared
-            ? Int.max
-            : firstDifferingUTF16(
-                before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
-                newRuns: after.prepared.runs, aUTF16Length: before.prepared.length)
+            before.prepared === after.prepared ? Int.max : firstDifferingUTF16(before.prepared, after.prepared)
         /// The top of line `index`, the first that differs. Where text runs in both directions, a change can turn the
         /// text above it around too, so there the top of its paragraph.
         func top(ofLine index: Int, _ line: TextLine) -> CGFloat {
@@ -51,88 +47,31 @@ public enum TextDiff {
         return top(ofLine: shared, extra) - overhang
     }
 
-    private static func firstDifferingUTF16(
-        _ a: String, _ b: String, oldRuns: [StyledRun], newRuns: [StyledRun],
-        aUTF16Length: Int? = nil
-    ) -> Int {
-        let textDiff = firstDifferingUTF16(a, b, aUTF16Length: aUTF16Length)
-        var runDiff = Int.max
-        let sharedRuns = min(oldRuns.count, newRuns.count)
-        for i in 0..<sharedRuns {
-            let x = oldRuns[i]
-            let y = newRuns[i]
-            if x != y {
-                if x.style == y.style && x.tabInterval == y.tabInterval
-                    && x.font == y.font
-                    && x.range.lowerBound == y.range.lowerBound
-                {
-                    runDiff = min(x.range.upperBound, y.range.upperBound)
-                } else {
-                    runDiff = min(x.range.lowerBound, y.range.lowerBound)
-                }
-                break
-            }
+    /// Where the text or its style first differs, or `Int.max` if neither does.
+    private static func firstDifferingUTF16(_ a: PreparedText, _ b: PreparedText) -> Int {
+        let text = firstDifferingUTF16(a.text, b.text)
+        guard let run = zip(a.runs, b.runs).first(where: { $0 != $1 }) else {
+            let extra = (a.runs.count < b.runs.count ? b.runs[a.runs.count...] : a.runs[b.runs.count...]).first
+            return min(text, extra?.range.lowerBound ?? .max)
         }
-        if runDiff == Int.max && oldRuns.count != newRuns.count {
-            let extra = sharedRuns < oldRuns.count ? oldRuns[sharedRuns] : newRuns[sharedRuns]
-            runDiff = extra.range.lowerBound
-        }
-        return min(textDiff, runDiff)
+        var longer = run.0
+        longer.range = run.1.range
+        // One that only got longer or shorter differs from where the shorter one ends.
+        return longer == run.1 && run.0.range.lowerBound == run.1.range.lowerBound
+            ? min(text, run.0.range.upperBound, run.1.range.upperBound)
+            : min(text, run.0.range.lowerBound, run.1.range.lowerBound)
     }
 
-    static func firstDifferingUTF16(_ a: String, _ b: String, aUTF16Length: Int? = nil) -> Int {
-        guard let byte = firstDifferingByte(a, b) else { return Int.max }
-        var a = a
-        return a.withUTF8 { bytes in
-            var start = byte
-            while start > 0, start < bytes.count, UTF8.isContinuation(bytes[start]) { start -= 1 }
-            if let total = aUTF16Length {
-                if start == bytes.count { return total }
-                if bytes.count - start < start {
-                    return total - utf16Length(of: bytes[start..<bytes.count])
-                }
-            }
-            return utf16Length(of: bytes[..<start])
-        }
-    }
-
-    private static func utf16Length(of bytes: Slice<UnsafeBufferPointer<UInt8>>) -> Int {
-        var count = 0
-        for b in bytes {
-            if b < 0x80 {
-                count += 1
-            } else if b >= 0xF0 {
-                count += 2
-            } else if b >= 0xC0 {
-                count += 1
-            }
-        }
-        return count
-    }
-
-    /// Returns the UTF-8 byte offset of the first byte where `a` and `b` differ, or `nil` when
-    /// the strings are equal.
-    public static func firstDifferingByte(_ a: String, _ b: String) -> Int? {
-        var a = a
-        var b = b
-        return a.withUTF8 { x in
-            b.withUTF8 { y in
-                let shared = min(x.count, y.count)
-                guard shared > 0, let xBase = x.baseAddress, let yBase = y.baseAddress else {
-                    return x.count == y.count ? nil : 0
-                }
-                if memcmp(xBase, yBase, shared) == 0 { return x.count == y.count ? nil : shared }
-                var low = 0
-                var high = shared
-                while low < high {
-                    let mid = (low + high) / 2
-                    if memcmp(xBase + low, yBase + low, mid - low + 1) == 0 {
-                        low = mid + 1
-                    } else {
-                        high = mid
-                    }
-                }
-                return low
+    /// Where the first character starts that isn't the same in both, or `Int.max` if they are equal.
+    static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
+        var (a, b) = (a, b)
+        return a.withUTF8 { a in
+            b.withUTF8 { b in
+                let shared = min(a.count, b.count)
+                guard var end = (0..<shared).first(where: { a[$0] != b[$0] }) ?? (a.count == b.count ? nil : shared)
+                else { return .max }
+                while end > 0, end < a.count, UTF8.isContinuation(a[end]) { end -= 1 }
+                return a[..<end].reduce(0) { $0 + (UTF8.isContinuation($1) ? 0 : $1 >= 0xF0 ? 2 : 1) }
             }
         }
     }
