@@ -179,19 +179,16 @@ struct TextDiffAndRenderOracleTests {
         #expect(TextDiff.unchangedHeight(layouts[0], layouts[1]) == .infinity)
     }
 
-    /// What is appended to text that mixes directions redraws only its last line, unless it decides the order of more.
-    @Test(arguments: [("word", false), ("שלום", false), ("(שלום) 12.", false), ("שלום)", true), ("\u{2067}", true)])
-    func appendedTextTurnsOnlyWhatItDecidesAround(appended: String, turnsAll: Bool) {
-        let text = "שלום word (" + String(repeating: "more words ", count: 20)
-        func layout(_ text: String) -> TextLayout {
-            TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: 200)
+    /// What is appended to text that mixes directions can turn all of its paragraph around, and nothing above that.
+    @Test func appendedTextTurnsItsParagraphAround() {
+        let above = "שלום word\n"
+        func layout(_ appended: String) -> TextLayout {
+            let text = above + "שלום word (" + String(repeating: "more words ", count: 20) + appended
+            return TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: 200)
         }
-        func order(_ layout: TextLayout) -> [CGFloat?] { (0...12).map { layout.caretRect(for: $0)?.minX } }
-        let (before, after) = (layout(text), layout(text + appended))
-        let unchanged = TextDiff.unchangedHeight(before, after)
-        #expect(turnsAll ? unchanged <= 0 : unchanged > before.size.height - 3 * before.lines[0].height)
-        #expect(turnsAll || order(before) == order(after))
-        if appended.last == ")" { #expect(order(before) != order(after)) }
+        let (before, after) = (layout(""), layout("שלום)"))
+        #expect(before.caretRect(for: above.utf16.count + 11) != after.caretRect(for: above.utf16.count + 11))
+        #expect(TextDiff.unchangedHeight(before, after) == before.lines[1].top - after.prepared.overhang.above)
     }
 
     @Test(arguments: 0..<3)

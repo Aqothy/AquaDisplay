@@ -22,21 +22,17 @@ public enum TextDiff {
             : firstDifferingUTF16(
                 before.prepared.text, after.prepared.text, oldRuns: before.prepared.runs,
                 newRuns: after.prepared.runs, aUTF16Length: before.prepared.length)
-        /// The top of line `index`, the first that differs, or of the first above it whose order the change decides too.
+        /// The top of line `index`, the first that differs. Where text runs in both directions, a change can turn the
+        /// text above it around too, so there the top of its paragraph.
         func top(ofLine index: Int, _ line: TextLine) -> CGFloat {
             guard firstDiffUTF16 != .max else { return line.top }
-            func isBiDi(_ layout: TextLayout, _ line: TextLine) -> Bool { layout.prepared.paragraphs[line.paragraphIndex].hasBiDiUnits }
-            let (old, new) = (before.prepared.text as NSString, after.prepared.text as NSString)
+            let string = before.prepared.text as NSString
             var first = index
             while first > 0, case let above = before.lines[first - 1], !above.range.isEmpty,
-                isBiDi(before, above) || isBiDi(after, above),
-                !TextLayoutEngine.isBiDiParagraphSeparator(old.character(at: above.range.upperBound - 1))
+                [before, after].contains(where: { $0.prepared.paragraphs[above.paragraphIndex].hasBiDiUnits }),
+                !TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: above.range.upperBound - 1))
             { first -= 1 }
-            guard first < index else { return line.top }
-            let paragraph = before.lines[first]
-            guard isBiDi(before, paragraph) == isBiDi(after, paragraph) else { return paragraph.top }
-            let start = orderStart(in: paragraph.range.lowerBound..<firstDiffUTF16, old, new)
-            return before.lines[first..<index].first { $0.range.upperBound > start }?.top ?? line.top
+            return first < index ? before.lines[first].top : line.top
         }
         let shared = min(before.lines.count, after.lines.count)
         for index in 0..<shared {
@@ -53,34 +49,6 @@ public enum TextDiff {
         if before.lines.count == after.lines.count { return .infinity }
         let extra = shared < before.lines.count ? before.lines[shared] : after.lines[shared]
         return top(ofLine: shared, extra) - overhang
-    }
-
-    /// Where in `shared` text can start to turn around when what follows it changes, by the Unicode Bidirectional
-    /// Algorithm. `shared` starts a paragraph.
-    ///
-    /// Numbers and punctuation take their direction from the nearest letters, so that is after the last letter. But a
-    /// closing bracket decides that of its opening one, and directional controls that of the whole paragraph.
-    private static func orderStart(in shared: Range<Int>, _ old: NSString, _ new: NSString) -> Int {
-        for text in [old, new] {
-            var (open, end) = ([UInt32](), shared.lowerBound)
-            for scalar in text.substring(from: shared.lowerBound).unicodeScalars {
-                let value = scalar.value
-                if value <= 0x2029, TextLayoutEngine.isBiDiParagraphSeparator(unichar(value)) { break }
-                if (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value) { return shared.lowerBound }
-                end += UTF16.width(scalar)
-                guard end > shared.upperBound else { continue }
-                switch scalar.properties.generalCategory {
-                case .openPunctuation: open.append(value)
-                case .closePunctuation:
-                    // The brackets of a pair are at most two apart in Unicode.
-                    guard let last = open.popLast(), value > last, value - last <= 2 else { return shared.lowerBound }
-                default: break
-                }
-            }
-        }
-        let scalars = old.substring(with: NSRange(shared)).unicodeScalars
-        let others = scalars.reversed().prefix { TextLayoutEngine.strongDirection(of: $0.value) == nil }
-        return shared.upperBound - others.reduce(0) { $0 + UTF16.width($1) }
     }
 
     private static func firstDifferingUTF16(
