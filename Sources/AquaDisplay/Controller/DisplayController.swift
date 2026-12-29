@@ -265,7 +265,7 @@ public final class DisplayController {
         self.configuration = configuration
         self.layout = configuration.layout
         self.appearance = appearance
-        follow = FollowState(isFollowing: configuration.scrollBehavior.pinsToEnd)
+        follow = FollowState(pinsToEnd: configuration.scrollBehavior.pinsToEnd)
     }
 
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
@@ -324,10 +324,10 @@ public final class DisplayController {
     }
 
     /// Whether the controller is currently pinned to follow new content at the document end.
-    public var isFollowing: Bool { configuration.scrollBehavior.pinsToEnd && follow.isFollowing }
+    public var isFollowing: Bool { follow.isFollowing }
     var isUpdating: Bool { isAdjusting || updateDepth > 0 }
     var isFollowingEnd: Bool {
-        configuration.scrollBehavior.pinsToEnd && (isAwaitingInitialAlignment || follow.isFollowing)
+        follow != .off && (isAwaitingInitialAlignment || follow.isFollowing)
     }
 
     /// Batches multiple item or geometry mutations: preparation is scheduled once and items are

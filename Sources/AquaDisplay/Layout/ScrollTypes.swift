@@ -165,30 +165,30 @@ public struct DisplayMeasuredSizes: Equatable, Sendable {
 }
 
 enum FollowState: Equatable, Sendable {
+    /// For good, in a list that doesn't pin to its end.
+    case off
     case following
     case pausedForExpansion
     case detached
 
-    init(isFollowing: Bool = true) {
-        self = isFollowing ? .following : .detached
+    init(pinsToEnd: Bool = true) {
+        self = pinsToEnd ? .following : .off
     }
 
     var isFollowing: Bool { self == .following }
 
     mutating func note(_ scroll: ScrollFollowPolicy.ReaderScroll) {
-        self = scroll == .reachedEnd ? .following : .detached
+        change(to: scroll == .reachedEnd ? .following : .detached)
     }
 
     mutating func noteEndVisible(_ isVisible: Bool) {
         if isVisible, self == .pausedForExpansion { self = .following }
     }
 
-    mutating func noteExpansion() {
-        self = .pausedForExpansion
-    }
+    mutating func noteExpansion() { change(to: .pausedForExpansion) }
 
-    mutating func noteJumpToEnd() {
-        self = .following
+    private mutating func change(to state: FollowState) {
+        if self != .off { self = state }
     }
 }
 

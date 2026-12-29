@@ -397,7 +397,7 @@ extension DisplayController {
         let credit = liveScrollCredit
         guard credit != .init() else { return }
         resetLiveScrollCredit()
-        guard configuration.scrollBehavior.pinsToEnd, !isFollowing, !isAwaitingInitialAlignment,
+        guard follow != .off, !isFollowing, !isAwaitingInitialAlignment,
             !hasNonEmptySelection, !items.isEmpty, let viewport = host?.viewport,
             credit.shouldReattach(top: viewportTop, endTop: endTop(viewport))
         else { return }

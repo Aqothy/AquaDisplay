@@ -92,7 +92,7 @@ extension DisplayController {
                 } else if makeUnseenJump() {
                     // It moved the view.
                 } else if isFollowingEnd
-                    || (configuration.scrollBehavior.pinsToEnd
+                    || (follow != .off
                         && viewport.bottomInset != last.bottomInset
                         && isNearEnd(top: baselineTop, last))
                 {
@@ -124,13 +124,11 @@ extension DisplayController {
                 from: from, to: top, endTop: endTop(viewport),
                 isNearBottom: isNearEnd(top: top, viewport))
         {
-            if configuration.scrollBehavior.pinsToEnd {
-                follow.note(scroll)
-                if isLiveScrolling, !follow.isFollowing {
-                    liveScrollCredit.noteReaderMove(from: from, to: top, endTop: endTop(viewport))
-                } else {
-                    resetLiveScrollCredit()
-                }
+            follow.note(scroll)
+            if isLiveScrolling, !follow.isFollowing {
+                liveScrollCredit.noteReaderMove(from: from, to: top, endTop: endTop(viewport))
+            } else {
+                resetLiveScrollCredit()
             }
             onReaderScroll?(scroll)
         } else if !isLiveScrolling {
@@ -200,7 +198,7 @@ extension DisplayController {
                 let target = place.flatMap { offset(for: $0) } ?? top
                 // Hosts keep a live scroll's position past an edge, which only a stretch needs.
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
-                if isGrowth, isLiveScrolling, configuration.scrollBehavior.pinsToEnd, let oldEnd {
+                if isGrowth, isLiveScrolling, let oldEnd {
                     liveScrollCredit.noteEndChange(
                         oldEnd: oldEnd, newEnd: endTop(viewport), anchorShift: baselineTop - top)
                 }
@@ -221,7 +219,7 @@ extension DisplayController {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
         resetLiveScrollCredit()
-        if configuration.scrollBehavior.pinsToEnd { follow.noteJumpToEnd() }
+        follow.note(.reachedEnd)
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
             // In the last point of the last item, the end of a view of any height.
@@ -280,7 +278,7 @@ extension DisplayController {
             scheduleWork()
             alignInitialIfPossible()
         } else {
-            if configuration.scrollBehavior.pinsToEnd { follow.note(isEndVisible ? .reachedEnd : .awayFromEnd) }
+            follow.note(isEndVisible ? .reachedEnd : .awayFromEnd)
             requestPlacement()
             viewportDidMove()
         }
@@ -362,6 +360,8 @@ extension DisplayController {
         layout.totalHeight - (top + viewport.visibleHeight) <= ScrollFollowPolicy.nearEndDistance
     }
 
+    /// The only place that moves the view. Call ``viewportDidMove(jumped:)`` and ``requestPlacement()`` after it, once
+    /// the items are where they belong.
     private func move(to top: CGFloat) {
         guard let host else { return }
         adjusting { host.setViewportTop(top) }
@@ -418,7 +418,7 @@ extension DisplayController {
         }
         let visible = isNearEnd(top: host.viewportTop, viewport)
         if isEndVisible != visible { isEndVisible = visible }
-        if configuration.scrollBehavior.pinsToEnd { follow.noteEndVisible(visible) }
+        follow.noteEndVisible(visible)
     }
 
     func alignInitialIfPossible() {
@@ -434,7 +434,7 @@ extension DisplayController {
         if target.restored, let place = reveal.pendingRestore {
             // After the timeout, what is in view may not be ready.
             arrive(at: place, alignment: reveal.pendingAlignment, viewport)
-            if configuration.scrollBehavior.pinsToEnd, !isEndVisible { follow.note(.awayFromEnd) }
+            if !isEndVisible { follow.note(.awayFromEnd) }
         }
         host.setContentVisible(true)
         requestPlacement()

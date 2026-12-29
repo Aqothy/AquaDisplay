@@ -23,7 +23,7 @@ extension DisplayController {
         selection = newSelection
         // A drag that autoscrolls to the end resumes following; pausing again at each later step
         // made the view chase the end in steps while the end's visibility flipped.
-        if configuration.scrollBehavior.pinsToEnd, let newSelection, !newSelection.isEmpty,
+        if let newSelection, !newSelection.isEmpty,
             old.map({ $0.isEmpty || ($0.anchor != newSelection.anchor && dragAnchor == nil) }) ?? true
         {
             follow.note(.awayFromEnd)
@@ -184,6 +184,7 @@ extension DisplayController {
         return (p0.index, p0.offset) <= (p1.index, p1.offset) ? (p0, p1) : (p1, p0)
     }
 
+    /// A caret is a selection too, of nothing.
     var hasNonEmptySelection: Bool {
         orderedSelection().map { $0.start != $0.end } ?? false
     }

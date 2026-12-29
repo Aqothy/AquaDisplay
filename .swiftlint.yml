@@ -99,9 +99,9 @@ custom_rules:
 
   no_raw_lf_only_split_in_controller:
     name: "No Raw 0x0A Paragraph Split"
-    included: "Sources/AquaDisplay/Controller/.*\\.swift"
+    included: "Sources/AquaDisplay/.*\\.swift"
     regex: "character\\(at:[^\\)]+\\)\\s*==\\s*0x0A"
-    message: "Do not split paragraphs on 0x0A alone; use NSString.getParagraphStart or TextLayoutEngine.endsLine so CRLF, CR, and U+2029 are handled."
+    message: "Do not split paragraphs on 0x0A alone; use NSString.getParagraphStart or TextLayoutEngine.endsLine, which also know CRLF, CR, U+2028, and U+2029."
     severity: error
 
   no_new_unchecked_concurrency:
@@ -142,6 +142,13 @@ custom_rules:
     excluded: "Sources/AquaDisplay/Controller/DisplayController(\\+Items)?\\.swift"
     regex: "\\bitemVersions(\\[\\w+\\])?\\s*=[^=]|\\b(items|itemVersions)\\.replaceSubrange|\\blastContentVersion\\s*[&+]?\\+?=[^=]"
     message: "Only setItems, splice, and updateItems change the items, and their versions, index, and sizes with them."
+    severity: error
+
+  a_caret_is_a_selection:
+    name: "A Caret Is a Selection"
+    included: "Sources/.*\\.swift"
+    regex: "orderedSelection\\(\\)\\s*!=\\s*nil|\\bif let _ = .*orderedSelection\\(\\)"
+    message: "This is also true for a caret, which selects nothing. Ask hasNonEmptySelection."
     severity: error
 
   no_long_sleeps_in_tests:
