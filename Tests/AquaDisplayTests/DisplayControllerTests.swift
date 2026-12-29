@@ -500,6 +500,23 @@ struct DisplayControllerTests {
         if entryPoint == "replace" { #expect(controller.layout.size(at: 0) != size) }
     }
 
+    @Test(arguments: ["set", "replace", "update"])
+    func aKnownSizeThatIsNotFiniteIsIgnored(entryPoint: String) {
+        func height(knownAs sizes: [String: CGSize]) -> CGFloat {
+            let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+            controller.setViewportWidth(600)
+            let item = TestTextItem(id: "a", text: "words")
+            if entryPoint != "set" { controller.setItems([TestTextItem(id: "a", text: "old")]) }
+            switch entryPoint {
+            case "set": controller.setItems([item], measuredSizes: sizes)
+            case "replace": controller.replaceItems(0..<1, with: [item], sizes: sizes)
+            default: controller.updateItems([(0, item)], sizes: sizes)
+            }
+            return controller.layout.size(at: 0).height
+        }
+        #expect(height(knownAs: ["a": CGSize(width: 600, height: CGFloat.infinity)]) == height(knownAs: [:]))
+    }
+
     @Test func aGroupIsSavedOnlyOnceAllItsItemsAreMeasured() {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(600)

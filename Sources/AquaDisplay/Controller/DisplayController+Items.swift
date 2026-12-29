@@ -217,7 +217,8 @@ extension DisplayController {
                 discardedEntries.append(replaced)
             }
             let resolved =
-                sizes[id] ?? preparedContent?.size ?? (sameContent ? previous?.size : nil)
+                sizes[id].flatMap { $0.height.isFinite ? $0 : nil } ?? preparedContent?.size
+                ?? (sameContent ? previous?.size : nil)
                 ?? measuredItemSizes[id] ?? (hasMatchingRemembered ? rememberedSizes?.size(for: item) : nil)
             newSizes.append(
                 resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
