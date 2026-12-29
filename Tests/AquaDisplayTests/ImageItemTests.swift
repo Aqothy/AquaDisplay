@@ -50,6 +50,15 @@ struct ImageItemTests {
         #expect(fixedPrepared.slot.frame == CGRect(x: 0, y: 0, width: 80, height: 80))
     }
 
+    /// However many images without a description are between them.
+    @Test func voiceOverFindsTheNextRowPastImagesWithoutALabel() {
+        let images = (0..<300).map { ImageItem(id: "image \($0)", source: .key("k"), sizing: .fixed(CGSize(width: 80, height: 80))) }
+        let controller = DisplayController()
+        controller.attach(FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 800))))
+        controller.setItems([TextItem(id: "first", text: "First")] + images + [TextItem(id: "last", text: "Last")])
+        #expect(controller.accessibleItems(around: CGRect(x: 0, y: 0, width: 400, height: 800)).map(\.label) == ["First", "Last"])
+    }
+
     @Test func waterfallFeedCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
         let img1 = try TestImageHelpers.makeSolidImage(width: 400, height: 600, r: 0.2, g: 0.5, b: 0.9)
         let img2 = try TestImageHelpers.makeSolidImage(width: 600, height: 400, r: 0.2, g: 0.5, b: 0.9)

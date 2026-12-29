@@ -68,9 +68,10 @@ extension DisplayController {
     }
 
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {
-        let end = step > 0 ? min(items.count, start + 64) : max(-1, start - 64)
-        for i in stride(from: start, to: end, by: step) where items.indices.contains(i) {
-            if let item = accessibleItem(at: i) { return item }
+        var index = start
+        while items.indices.contains(index) {
+            if let item = accessibleItem(at: index) { return item }
+            index += step
         }
         return nil
     }
