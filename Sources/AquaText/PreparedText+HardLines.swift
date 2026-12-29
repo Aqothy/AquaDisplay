@@ -9,13 +9,12 @@ extension PreparedText {
 
     static func measureCoreTextHardLines(
         units: [UInt16], pStart: Int, nsString: NSString, runs: [StyledRun],
-        runSlice: Range<Int>, tables: [FontWidthTable], hasBiDi: Bool, wraps: Bool
+        runSlice: Range<Int>, tables: [FontWidthTable], hasBiDi: Bool, wraps: Bool, kept: ArraySlice<CoreTextHardLine>
     ) -> [CoreTextHardLine] {
         let length = units.count
-        var out: [CoreTextHardLine] = []
-        var pos = 0
-        var bidiIsRTL =
-            hasBiDi && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart)
+        var out = Array(kept)
+        var pos = out.last.map { Int($0.end) } ?? 0
+        var bidiIsRTL = hasBiDi && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart + pos)
         var runCursor = runSlice.lowerBound
         while pos < length {
             var hardEnd = pos

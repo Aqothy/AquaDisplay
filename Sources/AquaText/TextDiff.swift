@@ -17,7 +17,9 @@ public enum TextDiff {
         guard before.prepared.options == after.prepared.options else { return -overhang }
 
         let firstDiffUTF16 =
-            before.prepared === after.prepared ? Int.max : firstDifferingUTF16(before.prepared, after.prepared)
+            before.prepared === after.prepared
+            ? Int.max
+            : firstDifferingUTF16((before.prepared.text, before.prepared.runs), (after.prepared.text, after.prepared.runs))
         /// The top of line `index`, the first that differs. Where text runs in both directions, a change can turn the
         /// text above it around too, so there the top of its paragraph.
         func top(ofLine index: Int, _ line: TextLine) -> CGFloat {
@@ -48,7 +50,7 @@ public enum TextDiff {
     }
 
     /// Where the text or its style first differs, or `Int.max` if neither does.
-    private static func firstDifferingUTF16(_ a: PreparedText, _ b: PreparedText) -> Int {
+    static func firstDifferingUTF16(_ a: (text: String, runs: [StyledRun]), _ b: (text: String, runs: [StyledRun])) -> Int {
         let text = firstDifferingUTF16(a.text, b.text)
         guard let run = zip(a.runs, b.runs).first(where: { $0 != $1 }) else {
             let extra = (a.runs.count < b.runs.count ? b.runs[a.runs.count...] : a.runs[b.runs.count...]).first

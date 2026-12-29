@@ -49,13 +49,17 @@ struct ParagraphMeasurer {
     private var sparseRun: Int
     private var clusterRun = 0
 
+    /// From the start of the line at `first`, whose direction is `isRTL` if there is any right-to-left text.
     init(
-        units: [UInt16], text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
-        tables: [FontWidthTable], hasBiDi: Bool, nonASCIICount: Int
+        units: [UInt16], from first: Int, text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
+        tables: [FontWidthTable], isRTL: Bool?, nonASCIICount: Int
     ) {
         self.units = units
-        isSparse = !hasBiDi && nonASCIICount * 2 < units.count && !tables.contains(where: \.hasASCIILigatures)
-        if hasBiDi { direction = TextLayoutEngine.paragraphIsRTL(text, startingAt: start) ? .rightToLeft : .leftToRight }
+        nextUnit = first
+        widths.start(first..<first, with: 0)
+        metrics.start(first..<first, with: .zero)
+        isSparse = isRTL == nil && nonASCIICount * 2 < units.count && !tables.contains(where: \.hasASCIILigatures)
+        direction = isRTL.map { $0 ? .rightToLeft : .leftToRight }
         sparseRun = runSlice.lowerBound
         self.text = text
         self.start = start

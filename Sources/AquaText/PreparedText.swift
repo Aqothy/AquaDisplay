@@ -32,7 +32,13 @@ struct PreparedSegment: Equatable, Sendable {
     @inline(__always) var isPrimaryOpp: Bool { (metricsAndFlags & 0x2000) != 0 }
     @inline(__always) var isHardBreak: Bool { (metricsAndFlags & 0x4000) != 0 }
     @inline(__always) var hasTrailingSpace: Bool { (metricsAndFlags & 0xC000) == 0x8000 }
-    @inline(__always) var nextLineIsRTL: Bool { (metricsAndFlags & 0xC000) == 0xC000 }
+    @inline(__always) var nextLineIsRTL: Bool {
+        get { (metricsAndFlags & 0xC000) == 0xC000 }
+        set {
+            assert(isHardBreak)
+            metricsAndFlags = metricsAndFlags & ~0x8000 | (newValue ? 0x8000 : 0)
+        }
+    }
     /// Whether a long word goes on after this piece of it.
     @inline(__always) var isInsideWord: Bool { (metricsAndFlags & 0x10000) != 0 }
 
@@ -97,19 +103,16 @@ public final class PreparedText: Sendable {
             if case .segments(let segments) = content { segments } else { [] }
         }
 
+        var hardLines: [CoreTextHardLine] {
+            if case .coreTextHardLines(let lines) = content { lines } else { [] }
+        }
+
         @inline(__always) func metrics(of segment: PreparedSegment) -> LineFontMetrics {
             switch segment.metricsIndex {
             case 0: .zero
             case 1: defaultMetrics
             case let index: extraMetrics[index - 2]
             }
-        }
-
-        func withRunSlice(_ newRunSlice: Range<Int>) -> Paragraph {
-            Paragraph(
-                styled: styled, range: range, runSlice: newRunSlice, isRTL: isRTL,
-                defaultMetrics: defaultMetrics, extraMetrics: extraMetrics, content: content,
-                hasInlineDecorations: hasInlineDecorations, hasBiDiUnits: hasBiDiUnits, overhang: overhang)
         }
     }
 
@@ -130,8 +133,8 @@ public final class PreparedText: Sendable {
 
     /// Measures `styled` once for subsequent line fitting at any width.
     ///
-    /// Pass the prior `PreparedText` as `previous` during streaming updates to reuse unchanged
-    /// leading paragraphs in O(1) without re-tokenizing or re-measuring them.
+    /// Pass the prior `PreparedText` as `previous` during streaming updates, to measure only from the first line whose
+    /// text or style changed.
     ///
     /// - Parameters:
     ///   - styled: The attributed text to measure.
@@ -161,12 +164,10 @@ public final class PreparedText: Sendable {
                 && $0.options.fixedLineHeight == options.fixedLineHeight
                 && $0.options.alignsRTLToWidth == options.alignsRTLToWidth ? $0 : nil
         }
-        let sharedPrefix =
-            reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text) }
-            ?? 0
+        let sharedEnd =
+            reusable.map { TextDiff.firstDifferingUTF16(($0.text, $0.runs), (styled.text, styled.runs)) } ?? 0
 
         let string = styled.text as NSString
-        let (oldParagraphs, oldRuns) = (reusable?.paragraphs ?? [], reusable?.runs ?? [])
         var runCursor = 0
         for pIdx in styledParagraphs.indices {
             let sp = styledParagraphs[pIdx]
@@ -185,16 +186,15 @@ public final class PreparedText: Sendable {
             }
             let runSlice = runCursor..<runEnd
 
-            let old = pIdx < oldParagraphs.count ? oldParagraphs[pIdx] : nil
+            let old = reusable.flatMap { pIdx < $0.paragraphs.count ? $0.paragraphs[pIdx] : nil }.flatMap { $0.styled == sp ? $0 : nil }
             let para =
-                if let old, old.range == pRange, pRange.upperBound <= sharedPrefix, old.styled == sp,
-                    Self.sameRuns(oldRuns, old.runSlice, styled.runs, runSlice, clippedTo: pRange)
-                {
-                    old.withRunSlice(runSlice)
+                if let old, old.range == pRange, pEnd <= sharedEnd {
+                    old
                 } else {
                     Self.prepareParagraph(
                         styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs, nsString: string,
-                        options: options)
+                        options: options, old: old,
+                        sharedLength: max(0, min(sharedEnd, pEnd, old?.range.upperBound ?? 0) - pStart))
                 }
             bytes += Self.paragraphBytes(para)
             builtParagraphs.append(para)
@@ -298,9 +298,10 @@ public final class PreparedText: Sendable {
         }
     }
 
+    /// The first `sharedLength` characters are as in `old`, whose measured lines are kept.
     private static func prepareParagraph(
         styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
-        nsString: NSString, options: TextLayoutOptions
+        nsString: NSString, options: TextLayoutOptions, old: Paragraph?, sharedLength: Int
     ) -> Paragraph {
         let (pStart, pLen) = (range.lowerBound, range.count)
         let fonts = RunFonts(runSlice, of: allRuns)
@@ -321,12 +322,20 @@ public final class PreparedText: Sendable {
             }
         }
         let isRTL = hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart)
+        // Lines were measured in another way if there was no right-to-left text yet.
+        let kept = old.flatMap { $0.hasBiDiUnits == hasBiDiUnits ? $0 : nil }
+        // A line feed after the shared text would belong to the line before it. And a line's direction can come from any
+        // text up to the next paragraph separator.
+        func staysMeasured(to end: Int) -> Bool {
+            end < sharedLength && (!hasBiDiUnits || TextLayoutEngine.isBiDiParagraphSeparator(units[end - 1]))
+        }
 
         if hasControlOrTab {
             let hardLines = measureCoreTextHardLines(
                 units: units, pStart: pStart, nsString: nsString, runs: allRuns,
                 runSlice: runSlice, tables: fonts.tables, hasBiDi: hasBiDiUnits,
-                wraps: options.wraps)
+                wraps: options.wraps,
+                kept: (kept?.hardLines ?? []).prefixThrough { $0.isHardBreak && staysMeasured(to: Int($0.end)) })
             return Paragraph(
                 styled: styled, range: range, runSlice: runSlice, isRTL: isRTL,
                 defaultMetrics: fonts.defaultMetrics, extraMetrics: [],
@@ -337,15 +346,23 @@ public final class PreparedText: Sendable {
                     lineMetrics: hardLines.map(\.metrics)))
         }
 
-        let primaryOpps = tokenizeRange(nsString, range: CFRange(location: pStart, length: pLen))
-        var measurer = ParagraphMeasurer(
-            units: units, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
-            tables: fonts.tables, hasBiDi: hasBiDiUnits, nonASCIICount: nonASCIICount)
-
-        var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
-        var segs: [PreparedSegment] = []
-        segs.reserveCapacity(primaryOpps.count + 4)
+        var segs = Array((kept?.segments ?? []).prefixThrough { $0.isHardBreak && staysMeasured(to: Int($0.end)) })
+        let keptEnd = segs.last.map { Int($0.end) } ?? 0
         var currentBiDiIsRTL = isRTL
+        if hasBiDiUnits, keptEnd > 0 {
+            currentBiDiIsRTL = TextLayoutEngine.paragraphIsRTL(nsString, startingAt: pStart + keptEnd)
+            segs[segs.count - 1].nextLineIsRTL = currentBiDiIsRTL
+        }
+        var segmentMetrics = SegmentMetrics(defaultMetrics: fonts.defaultMetrics)
+        // In the order in which the segments came, so those of the kept ones are the first.
+        for metrics in kept?.extraMetrics.prefix(max(0, (segs.lazy.map(\.metricsIndex).max() ?? 0) - 1)) ?? [] {
+            _ = segmentMetrics.index(of: metrics)
+        }
+        let primaryOpps = tokenizeRange(nsString, range: CFRange(location: pStart + keptEnd, length: pLen - keptEnd))
+        var measurer = ParagraphMeasurer(
+            units: units, from: keptEnd, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
+            tables: fonts.tables, isRTL: hasBiDiUnits ? currentBiDiIsRTL : nil, nonASCIICount: nonASCIICount)
+        segs.reserveCapacity(segs.count + primaryOpps.count + 4)
         func emit(_ start: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
             var segStart = start
             let visEnd = Self.visibleEnd(in: units, from: segStart, to: segEnd)
@@ -377,8 +394,8 @@ public final class PreparedText: Sendable {
                     hasTrailingSpace: trailing.contains(where: FontWidthTable.isBreakableWhitespace),
                     nextLineIsRTL: isHard && currentBiDiIsRTL, isInsideWord: false))
         }
-        var prev = 0
-        for opp in primaryOpps where opp > prev {
+        var prev = keptEnd
+        for opp in primaryOpps.lazy.map({ $0 + keptEnd }) where opp > prev {
             var segStart = prev
             var i = prev
             while i < opp {
@@ -456,30 +473,18 @@ public final class PreparedText: Sendable {
         return v
     }
 
-    private static func sameRuns(
-        _ a: [StyledRun], _ aRange: Range<Int>, _ b: [StyledRun], _ bRange: Range<Int>,
-        clippedTo pRange: Range<Int>
-    ) -> Bool {
-        guard aRange.count == bRange.count else { return false }
-        for k in 0..<aRange.count {
-            let (x, y) = (a[aRange.lowerBound + k], b[bRange.lowerBound + k])
-            guard
-                max(x.range.lowerBound, pRange.lowerBound)
-                    == max(y.range.lowerBound, pRange.lowerBound),
-                min(x.range.upperBound, pRange.upperBound)
-                    == min(y.range.upperBound, pRange.upperBound),
-                x.style == y.style, x.tabInterval == y.tabInterval,
-                x.font.font === y.font.font || CFEqual(x.font.font, y.font.font)
-            else { return false }
-        }
-        return true
-    }
-
     /// What a paragraph takes beside its own fields: an array, whose header has 32 bytes.
     private static func paragraphBytes(_ p: Paragraph) -> Int {
         switch p.content {
         case .segments(let segments): 32 + segments.capacity * MemoryLayout<PreparedSegment>.stride
         case .coreTextHardLines(let lines): 32 + lines.capacity * MemoryLayout<CoreTextHardLine>.stride
         }
+    }
+}
+
+extension Array {
+    /// Up to the last element for which `isLast` holds, with it.
+    fileprivate func prefixThrough(last isLast: (Element) -> Bool) -> ArraySlice<Element> {
+        self[..<(lastIndex(where: isLast).map { $0 + 1 } ?? 0)]
     }
 }
