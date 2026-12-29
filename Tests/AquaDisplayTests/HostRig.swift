@@ -339,7 +339,8 @@ final class HostRig {
         }.sorted { ($0.index, $0.offset) < ($1.index, $1.offset) }
         for (index, item) in controller.items.enumerated() {
             let place = controller.layout.frame(forItemAt: index).offsetBy(dx: -visible.minX, dy: -visible.minY)
-            guard place.intersects(CGRect(origin: .zero, size: visible.size)) else { continue }
+            // Marks and backgrounds of a row beside the view can reach into it.
+            guard place.insetBy(dx: 0, dy: -30).intersects(CGRect(origin: .zero, size: visible.size)) else { continue }
             let content = item.prepare(for: constraint, context: context, previous: nil)
             var range = 0..<0
             // On iOS, UIKit draws the highlight from other rects, which have their own tests.
