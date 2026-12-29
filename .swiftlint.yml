@@ -8,15 +8,10 @@ disabled_rules:
   - multiple_closures_with_trailing_closure
   - opening_brace
   - trailing_comma
-  - cyclomatic_complexity
-  - file_length
-  - function_body_length
-  - function_parameter_count
   - large_tuple
   - nesting
   - notification_center_detachment
   - optional_data_string_conversion
-  - type_body_length
 
 opt_in_rules:
   - contains_over_filter_is_empty
@@ -45,6 +40,23 @@ opt_in_rules:
   - unneeded_parentheses_in_closure_argument
   - unowned_variable_capture
   - yoda_condition
+
+# What the largest are now, or just above. Lower a limit when they shrink, and split code instead of raising one.
+cyclomatic_complexity:
+  warning: 30
+  error: 30
+file_length:
+  warning: 1450
+  error: 1450
+function_body_length:
+  warning: 125
+  error: 125
+function_parameter_count:
+  warning: 11
+  error: 11
+type_body_length:
+  warning: 1110
+  error: 1110
 
 identifier_name:
   min_length:
@@ -90,6 +102,37 @@ custom_rules:
     included: "Sources/AquaDisplay/Controller/.*\\.swift"
     regex: "character\\(at:[^\\)]+\\)\\s*==\\s*0x0A"
     message: "Do not split paragraphs on 0x0A alone; use NSString.getParagraphStart or TextLayoutEngine.endsLine so CRLF, CR, and U+2029 are handled."
+    severity: error
+
+  no_new_unchecked_concurrency:
+    name: "No New Unchecked Concurrency"
+    included: "Sources/.*\\.swift"
+    excluded: "(ConcurrentMap|DisplayImageCache|URLDisplayImageProvider|BandRasterizer|DisplayImageLayer|TextTypes|PreparedText|DisplayAppearance|TextColor|StyledText\\+AttributedString|FontWidthTable|StyledText)\\.swift"
+    regex: "@unchecked\\s+Sendable|nonisolated\\(unsafe\\)"
+    message: "Let the compiler check this: use a Mutex, an actor, or a Sendable value."
+    severity: error
+
+  platform_code_in_platform:
+    name: "Platform Code in Platform"
+    included: "Sources/.*\\.swift"
+    excluded: "Sources/AquaDisplay/Platform/|(DisplayController\\+Selection|DisplayImageCache|DisplayAppearance|DisplayItem|DisplayOverlayHost|StyledText\\+AttributedString)\\.swift"
+    regex: "\\bimport\\s+(AppKit|UIKit|SwiftUI)\\b"
+    message: "Text, layout, and the controller are the same on both platforms. Ask the host through DisplayViewportHost, or put this in Platform."
+    severity: error
+
+  one_place_moves_the_view:
+    name: "One Place Moves the View"
+    included: "Sources/AquaDisplay/(Controller|Render|Layout|Items)/.*\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController\\.swift"
+    regex: "\\.setViewportTop\\("
+    message: "Only DisplayController.move(to:) moves the view, and keeps the reading place and the end's visibility with it."
+    severity: error
+
+  no_long_sleeps_in_tests:
+    name: "No Long Sleeps in Tests"
+    included: "Tests/.*\\.swift"
+    regex: "sleep\\(for:\\s*\\.(seconds|milliseconds\\((?!100\\))\\d{3,})"
+    message: "Wait for a condition, and look at it every few milliseconds."
     severity: error
 
   no_silenced_checks:
