@@ -87,7 +87,7 @@ import SwiftUI
         return places == Array(repeating: button, count: 16) + next ? [] : ["VoiceOver was on \(button), then on \(places)"]
     }
 
-    /// A heading, a text with two links, and a line, in Apple's views and then in ours.
+    /// A heading, a text with two links, and a line, in Apple's views and then in ours, where the second link is a chip.
     private func soundsLikeApplesViews() async -> [String] {
         let text = NSMutableAttributedString(
             string: "Read the docs and the guide now", attributes: [.font: NSFont.systemFont(ofSize: 13)])
@@ -101,10 +101,18 @@ import SwiftUI
                 Text("Last line")
             }
         }
+        let guide = (text.string as NSString).range(of: "guide")
+        let font = TextFont.system(size: 13)
+        var styled = StyledText(
+            attributedString: text.attributedSubstring(from: NSRange(location: 0, length: guide.location)), defaultFont: font)
+        let link = URL(string: "https://swift.org/guide").map { styled.link($0) }
+        let chip = TextAttachment(size: CGSize(width: 40, height: 14), centeredIn: font, text: "guide")
+        styled.append(chip, font: font, style: TextRunStyle(linkIndex: link))
+        styled.append((text.string as NSString).substring(from: guide.upperBound), font: font)
         let controller = DisplayController()
         controller.setItems([
             Heading(text: TextItem(id: "heading", text: "Chapter")),
-            TextItem(id: "text", styledText: StyledText(attributedString: text, defaultFont: .system(size: 13))),
+            TextItem(id: "text", styledText: styled),
             TextItem(id: "line", text: "Last line"),
         ])
         var tapped: [URL?] = []

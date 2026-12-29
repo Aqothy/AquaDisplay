@@ -117,7 +117,14 @@ final class ListController: UIViewController {
         let text = NSMutableAttributedString(string: "Row \(index) is about ", attributes: [.font: font])
         let url = "https://example.com/\(index)"
         text.append(NSAttributedString(string: "Link \(index)", attributes: index % 2 == 1 ? [.font: font, .link: url] : [.font: font]))
-        let styled = StyledText(attributedString: text, defaultFont: .system(size: font.pointSize))
+        var styled = StyledText(attributedString: text, defaultFont: .system(size: font.pointSize))
+        if index % 4 == 1 {
+            // A chip with a link.
+            styled = StyledText("Row \(index) is about ", font: .system(size: font.pointSize))
+            let style = TextRunStyle(linkIndex: URL(string: url).map { styled.link($0) })
+            let chip = TextAttachment(size: CGSize(width: 60, height: 20), centeredIn: .system(size: font.pointSize), text: "Link \(index)")
+            styled.append(chip, font: .system(size: font.pointSize), style: style)
+        }
         return TextItem(id: "r\(index)", styledText: styled, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
 

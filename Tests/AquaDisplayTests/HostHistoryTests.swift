@@ -18,7 +18,7 @@ import Testing
 @MainActor
 struct HostHistoryTests {
     enum Kind: String, CaseIterable, CustomDebugStringConvertible, Sendable {
-        case text, long, huge, card, code, grid, overlay, placeholder, mixed, themed, picture, album
+        case text, long, huge, card, code, grid, overlay, placeholder, mixed, themed, picture, album, inline
         var debugDescription: String { "." + rawValue }
     }
 
@@ -62,6 +62,13 @@ struct HostHistoryTests {
     #else
         private static let blendTolerance = 62
     #endif
+
+    private struct Drawing: TextAttachmentDrawing {
+        func draw(in rect: CGRect, of context: CGContext, color: CGColor, colors: any TextColorResolving) {
+            context.setFillColor(color)
+            context.fill(rect.insetBy(dx: 2, dy: 2))
+        }
+    }
 
     /// One item's identity; its content follows from it, so runs replay exactly.
     private struct Row {
@@ -130,6 +137,22 @@ struct HostHistoryTests {
                     id: name,
                     keys: (0..<((id * 7 + revision) % 30)).map { PictureProvider.key(id + $0 + revision / 2) },
                     rowHeight: CGFloat(30 + id % 4 * 40), failureColor: .primary)
+            case .inline:
+                var styled = StyledText()
+                for place in 0..<(2 + id % 9 + revision) {
+                    styled.append(text(1 + (id + place) % 4), font: .system())
+                    let contents: [any TextAttachmentContent] = [
+                        AttachedImage(source: .key(PictureProvider.key(id + place + revision / 2))),
+                        AttachedView(reuseIdentifier: "chip", payload: "\(name) \(place) v\(revision)"), Drawing(),
+                    ]
+                    let size = CGSize(width: 12 + (id + place) % 5 * 20, height: 10 + (id * place) % 4 * 15)
+                    styled.append(
+                        TextAttachment(size: size, centeredIn: .system(), text: "thing", content: contents[(id + place) % 3]),
+                        font: .system(), style: TextRunStyle(backgroundColor: id.isMultiple(of: 3) ? .tertiary : nil))
+                }
+                return TextItem(
+                    id: name, styledText: styled,
+                    options: TextLayoutOptions(maximumNumberOfLines: id.isMultiple(of: 4) ? 3 : 0), insets: DisplayEdgeInsets(all: 5))
             }
         }
     }

@@ -94,6 +94,7 @@ extension DisplayImageLayer {
         self.slot = slot
         self.appearance = appearance
         frame = slot.frame
+        zPosition = slot.isInText ? 1 : 0
         contentsScale = scale
         contentsGravity = slot.contentMode.contentsGravity
         contentsRect = slot.contentsRect

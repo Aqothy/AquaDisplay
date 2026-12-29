@@ -716,15 +716,19 @@
             element.setLinks(to: links.map(\.url))
             element.linkPlaces = []
             element.frameOfRange = nil
-            let text = (item.label as NSString).range(of: controller.selectableText(ofItemAt: item.index) ?? "")
+            let read = DisplayController.ReadText(controller.currentSelectablePrepared(id: item.id, at: item.index)?.textSegments ?? [])
+            let text = (item.label as NSString).range(of: read.text)
             if text.length > 0 {
                 element.frameOfRange = { [weak self, id = item.id] range in
                     let shown = NSIntersectionRange(range, text)
                     guard shown.length > 0 else { return .zero }
-                    let start = shown.location - text.location
-                    return self?.screenFrame(ofText: start..<start + shown.length, inItem: id)
+                    let own = read.ownRange(of: NSRange(location: shown.location - text.location, length: shown.length))
+                    return self?.screenFrame(ofText: own, inItem: id)
                 }
-                element.linkPlaces = links.map { NSRange(location: text.location + $0.range.lowerBound, length: $0.range.count) }
+                element.linkPlaces = links.map {
+                    let place = read.range(of: $0.range)
+                    return NSRange(location: text.location + place.location, length: place.length)
+                }
             }
             for (child, link) in zip(element.links, links) {
                 child.setAccessibilityParent(element)

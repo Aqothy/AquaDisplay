@@ -131,7 +131,7 @@ public enum DisplayImagePriority: Int, Hashable, Comparable, Sendable {
 }
 
 /// Where a ``DisplayImageSlot`` gets its pixels.
-public enum DisplayImageSource: Equatable, Sendable {
+public enum DisplayImageSource: Hashable, Sendable {
     /// A pre-decoded in-memory `CGImage` composited directly on the GPU with zero async overhead.
     case image(CGImage)
     /// An asynchronously loaded image resolved through ``DisplayImageProvider``, with an optional
@@ -147,6 +147,13 @@ public enum DisplayImageSource: Equatable, Sendable {
             return keyA == keyB && placeholderA === placeholderB
         default:
             return false
+        }
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .image(let image): hasher.combine(ObjectIdentifier(image))
+        case .key(let key, _): hasher.combine(key)
         }
     }
 }
@@ -190,6 +197,8 @@ public struct DisplayImageSlot: Equatable, Sendable {
     public let fadeDuration: TimeInterval
     /// Hint that the loaded image has no transparent pixels and covers the entire slot.
     public let isOpaque: Bool
+    /// Whether it is part of a line of text. Then it is above the highlight and background of that, as in Apple's text view.
+    var isInText = false
 
     public init(
         id: String,

@@ -35,12 +35,53 @@ extension DisplayController {
         layout.indices(overlapping: rect).compactMap(accessibleItem(at:))
     }
 
+    /// An item's text as it is read aloud, which has the words of its attachments in their places.
+    struct ReadText {
+        let text: String
+        /// Where those words are. In the item's own text, each attachment is one character.
+        private var attachments: [Range<Int>] = []
+
+        init(_ segments: [TextSegment]) {
+            let text = NSMutableString()
+            for prepared in segments.map(\.layout.prepared) {
+                let string = prepared.text as NSString
+                for run in prepared.runs {
+                    let start = text.length
+                    text.append(run.style.attachment?.text ?? string.substring(with: NSRange(run.range)))
+                    if run.style.attachment != nil { attachments.append(start..<text.length) }
+                }
+            }
+            self.text = text as String
+        }
+
+        /// Where `range` of the item's own text is in this one.
+        func range(of range: Range<Int>) -> NSRange {
+            func place(_ offset: Int) -> Int {
+                attachments.reduce(offset) { $1.lowerBound < $0 ? $0 + $1.count - 1 : $0 }
+            }
+            return NSRange(place(range.lowerBound)..<place(range.upperBound))
+        }
+
+        /// What the characters in `range`, which isn't empty, are in the item's own text.
+        func ownRange(of range: NSRange) -> Range<Int> {
+            func offset(_ place: Int) -> Int {
+                let before = attachments.prefix { $0.upperBound <= place }
+                let start = attachments.dropFirst(before.count).first.map { min(place, $0.lowerBound) } ?? place
+                return before.reduce(start) { $0 - $1.count + 1 }
+            }
+            return offset(range.lowerBound)..<offset(range.upperBound - 1) + 1
+        }
+    }
+
     /// The links in the text of the item at `index` in reading order, with their UTF-16 offsets in it. One with parts in
     /// other styles is one link.
     func links(inItemAt index: Int) -> [(range: Range<Int>, text: String, url: URL)] {
         guard let item = currentSelectablePrepared(id: items[index].id, at: index) else { return [] }
+        let segments = item.textSegments
+        guard segments.contains(where: { !$0.layout.links.isEmpty }) else { return [] }
+        let read = ReadText(segments)
         var found: [(range: Range<Int>, text: String, url: URL)] = []
-        for segment in item.textSegments where !segment.layout.links.isEmpty {
+        for segment in segments {
             var ranges: [(link: Int, range: Range<Int>)] = []
             for run in segment.layout.prepared.runs {
                 guard let link = run.style.linkIndex, segment.layout.links.indices.contains(link) else { continue }
@@ -50,11 +91,9 @@ extension DisplayController {
                     ranges.append((link, run.range))
                 }
             }
-            let string = segment.layout.string as NSString
             for (link, range) in ranges {
-                found.append(
-                    (range.lowerBound + segment.start..<range.upperBound + segment.start,
-                        string.substring(with: NSRange(range)), segment.layout.links[link]))
+                let own = range.lowerBound + segment.start..<range.upperBound + segment.start
+                found.append((own, (read.text as NSString).substring(with: read.range(of: own)), segment.layout.links[link]))
             }
         }
         return found

@@ -304,12 +304,15 @@ final class HostRig {
         snapshot.draw { canvas in
             canvas.translateBy(x: -visible.minX, y: -visible.minY)
             // `render(in:)` goes by the order in which layers were added, and the screen by their `zPosition`.
-            for layer in (view.mounter.container.sublayers ?? []).sorted(by: { $0.zPosition < $1.zPosition }) where !layer.isHidden {
-                canvas.saveGState()
-                canvas.translateBy(x: layer.frame.minX, y: layer.frame.minY)
-                layer.render(in: canvas)
-                canvas.restoreGState()
+            func drawSublayers(of layer: CALayer, _ draw: (CALayer) -> Void) {
+                for layer in (layer.sublayers ?? []).sorted(by: { $0.zPosition < $1.zPosition }) where !layer.isHidden {
+                    canvas.saveGState()
+                    canvas.translateBy(x: layer.frame.minX, y: layer.frame.minY)
+                    draw(layer)
+                    canvas.restoreGState()
+                }
             }
+            drawSublayers(of: view.mounter.container) { item in drawSublayers(of: item) { $0.render(in: canvas) } }
         }
         for case let item as DisplayItemLayer in view.mounter.container.sublayers ?? [] where !item.isHidden {
             snapshot.describe("item \(item.itemID ?? "none")", at: item.frame.offsetBy(dx: -visible.minX, dy: -visible.minY))
@@ -472,13 +475,17 @@ struct HostSnapshot {
                         transform: nil))
                 canvas.fillPath()
             }
-            for slot in (content as? any ImagePreparedItem)?.imageSlots() ?? [] {
-                guard case .key(let key, _) = slot.source else { continue }
-                guard let color = PictureProvider.color(of: key) ?? slot.failureColor.flatMap(context.colors.resolve)
-                else { continue }
-                canvas.setFillColor(color)
-                canvas.fill(slot.frame)
+            // As in Apple's text view, the highlight of a line is behind the images in it.
+            func drawImages(inText: Bool) {
+                for slot in (content as? any ImagePreparedItem)?.imageSlots() ?? [] where (content is TextItem.Prepared) == inText {
+                    guard case .key(let key, _) = slot.source else { continue }
+                    guard let color = PictureProvider.color(of: key) ?? slot.failureColor.flatMap(context.colors.resolve)
+                    else { continue }
+                    canvas.setFillColor(color)
+                    canvas.fill(slot.frame)
+                }
             }
+            drawImages(inText: false)
             if !selected.isEmpty, let selectable = content as? any SelectablePreparedItem {
                 canvas.setFillColor(context.appearance.selectionColor)
                 canvas.saveGState()
@@ -490,6 +497,7 @@ struct HostSnapshot {
             canvas.beginTransparencyLayer(auxiliaryInfo: nil)
             content.draw(in: canvas, clip: canvas.boundingBoxOfClipPath, displayContext: context)
             canvas.endTransparencyLayer()
+            drawImages(inText: true)
         }
     }
 

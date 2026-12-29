@@ -105,8 +105,12 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         isSelectable ? content.text : nil
     }
 
+    public func copiedText(_ range: Range<Int>, of text: String, context: DisplayContext) -> String {
+        content.plainText(in: range)
+    }
+
     public func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
-        let label = accessibilityLabel ?? content.text
+        let label = accessibilityLabel ?? content.plainText()
         return label.isEmpty ? nil : DisplayAccessibilityDescriptor(label: label)
     }
 
@@ -172,17 +176,23 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             origin: origin,
             size: size,
             backgroundShape: shape,
-            isSelectable: isSelectable)
+            isSelectable: isSelectable,
+            attachments: TextAttachmentSlots([TextSegment(layout: layout, origin: origin, start: 0)]))
     }
 
-    struct Prepared: SelectablePreparedItem {
+    struct Prepared: SelectablePreparedItem, ImagePreparedItem, OverlayPreparedItem {
         let layout: TextLayout
         let origin: CGPoint
         let size: CGSize
         let backgroundShape: DisplayBackgroundShape?
         let isSelectable: Bool
+        let attachments: TextAttachmentSlots
 
         var retainedBytes: Int { layout.retainedBytes }
+
+        func imageSlots() -> [DisplayImageSlot] { attachments.images }
+
+        func overlaySlots() -> [DisplayOverlaySlot] { attachments.overlays }
 
         var textSegments: [TextSegment] {
             isSelectable && layout.length > 0
