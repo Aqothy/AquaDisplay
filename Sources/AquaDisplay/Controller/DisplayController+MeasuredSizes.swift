@@ -6,7 +6,7 @@ extension DisplayController {
     func clearMeasuredItemSizes(replacingWith replacement: [String: CGSize] = [:]) {
         let old = measuredItemSizes
         measuredItemSizes = replacement
-        if old.count > 256 { releaseOffMain(consume old) }
+        releaseOffMain(consume old)
     }
 
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before

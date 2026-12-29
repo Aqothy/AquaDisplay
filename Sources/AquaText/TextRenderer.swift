@@ -61,7 +61,7 @@ public enum TextRenderer {
 
             if let paraModel, !paraModel.hasBiDiUnits, !line.bidiIsRTL,
                 !line.isTruncated, !line.isJustified,
-                !range.isEmpty, range.count <= 1_024,
+                !range.isEmpty,
                 drawFastASCIIProseLine(
                     ns: ns, range: range, originX: x, tabOriginX: line.x,
                     baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank, in: context)

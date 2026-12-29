@@ -269,8 +269,6 @@ extension DisplayController {
         return copied.text
     }
 
-    private static let parallelPlaceholderThreshold = 4
-
     private func mapPlaceholders<R: Sendable>(
         in range: ClosedRange<Int>, _ transform: @Sendable (Int, any ExpandableDisplayItem) -> R?
     ) -> [Int: R] {
@@ -278,15 +276,9 @@ extension DisplayController {
         for i in range {
             if let item = items[i] as? any ExpandableDisplayItem, isSelectable(item) { placeholders.append((i, item)) }
         }
+        let results = concurrentMap(placeholders) { transform($0.index, $0.item) }
         var byIndex: [Int: R] = [:]
-        if placeholders.count >= Self.parallelPlaceholderThreshold {
-            let results = concurrentMap(placeholders) { transform($0.index, $0.item) }
-            for (placeholder, result) in zip(placeholders, results) { byIndex[placeholder.index] = result }
-        } else {
-            for placeholder in placeholders {
-                byIndex[placeholder.index] = transform(placeholder.index, placeholder.item)
-            }
-        }
+        for (placeholder, result) in zip(placeholders, results) { byIndex[placeholder.index] = result }
         return byIndex
     }
 

@@ -13,7 +13,6 @@ import Foundation
 /// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
 public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
     private static let estimatedAdvanceRatio: CGFloat = 0.52
-    private static let minimumEstimatedAdvance: CGFloat = 6
 
     public let id: String
     public let groupID: String
@@ -121,8 +120,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
         var estimatedLines: Int
         if textWidth.isFinite {
-            let advance = max(Self.minimumEstimatedAdvance, font.pointSize * Self.estimatedAdvanceRatio)
-            let rawChars = (textWidth / advance).rounded(.down)
+            let rawChars = (textWidth / (font.pointSize * Self.estimatedAdvanceRatio)).rounded(.down)
             let charsPerLine = rawChars < Double(Int.max) ? max(1, Int(rawChars)) : Int.max
             estimatedLines =
                 content.length > 0 ? max(1, (content.length - 1) / charsPerLine + 1) : 1
