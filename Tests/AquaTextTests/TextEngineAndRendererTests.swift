@@ -433,7 +433,7 @@ struct TextEngineAndRendererTests {
         let adv = FontWidthTable.table(for: font).uniformASCIIAdvance
         let asciiLine = layout.lines[0]
         let nonASCIILine = layout.lines[1]
-        let ctLine0 = layout.shaped(asciiLine, colors: nil, includeStyleIndex: false)
+        let ctLine0 = layout.shaped(asciiLine)
         #expect(abs(asciiLine.width - CGFloat(LineFitter.visibleWidth(of: ctLine0))) < 0.05)
         let caret1 = try #require(layout.caretRect(for: 1))
         #expect(abs(caret1.minX - adv) < 0.05)
@@ -454,7 +454,7 @@ struct TextEngineAndRendererTests {
         ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
         ref.translateBy(x: 8, y: 8)
         for line in layout.lines {
-            let ct = layout.shaped(line, colors: colors, includeStyleIndex: false)
+            let ct = layout.shaped(line, colors: colors)
             ref.saveGState()
             ref.scaleBy(x: 1, y: -1)
             ref.textMatrix = .identity
@@ -501,7 +501,7 @@ struct TextEngineAndRendererTests {
         ref.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
         ref.translateBy(x: 8, y: 8)
         for line in layout.lines {
-            let ctLine = layout.shaped(line, colors: colors, includeStyleIndex: false)
+            let ctLine = layout.shaped(line, colors: colors)
             ref.saveGState()
             ref.scaleBy(x: 1, y: -1)
             ref.textMatrix = .identity

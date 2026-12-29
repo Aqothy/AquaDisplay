@@ -187,8 +187,8 @@ public struct StyledText: Equatable, Sendable {
     ///   - text: The full backing string.
     ///   - range: The UTF-16 slice to extract.
     ///   - runs: Ordered style runs covering `text`.
-    ///   - colors: Optional palette used to attach `kCTForegroundColorAttributeName`. Omit when
-    ///     shaping for geometry only.
+    ///   - colors: Optional palette used to attach `kCTForegroundColorAttributeName`. Without it, the text is drawn
+    ///     in the fill color of the context.
     ///   - includeStyleIndex: When `true`, attaches ``styleKey`` to each run so decorations and
     ///     links can be recovered from the resulting `CTRun`s.
     ///   - baseWritingDirection: Optional explicit Core Text base writing direction for the slice.
@@ -254,6 +254,9 @@ public struct StyledText: Equatable, Sendable {
                 let cgColor = colors.resolve(run.style.color) ?? Self.clearColor
                 CFAttributedStringSetAttribute(
                     attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
+            } else {
+                CFAttributedStringSetAttribute(
+                    attributed, cfRange, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
             }
             if run.style.tracking != 0 {
                 CFAttributedStringSetAttribute(

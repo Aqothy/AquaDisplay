@@ -85,6 +85,8 @@ public enum TextRenderer {
                 around: {
                     // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically
                     // to Core Text.
+                    let color = runs[StyledRun.firstIndex(endingAfter: line.range.lowerBound, in: runs)...].first?.style.color
+                    context.setFillColor(color.flatMap(colors.resolve) ?? CGColor(gray: 0, alpha: 0))
                     drawCTLine(ctLine, x: x, baseline: line.baseline, isBlank: isBlank, in: context)
                 }, clip: local, colors: colors, in: context)
         }

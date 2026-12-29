@@ -192,7 +192,7 @@ public final class PreparedText: Sendable {
                     old
                 } else {
                     Self.prepareParagraph(
-                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs, nsString: string,
+                        styled: sp, range: pRange, runSlice: runSlice, allRuns: styled.runs, preparedID: cacheID, nsString: string,
                         options: options, old: old,
                         sharedLength: max(0, min(sharedEnd, pEnd, old?.range.upperBound ?? 0) - pStart))
                 }
@@ -300,7 +300,7 @@ public final class PreparedText: Sendable {
 
     /// The first `sharedLength` characters are as in `old`, whose measured lines are kept.
     private static func prepareParagraph(
-        styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun],
+        styled: StyledParagraph, range: Range<Int>, runSlice: Range<Int>, allRuns: [StyledRun], preparedID: UInt64,
         nsString: NSString, options: TextLayoutOptions, old: Paragraph?, sharedLength: Int
     ) -> Paragraph {
         let (pStart, pLen) = (range.lowerBound, range.count)
@@ -360,7 +360,7 @@ public final class PreparedText: Sendable {
         }
         let primaryOpps = tokenizeRange(nsString, range: CFRange(location: pStart + keptEnd, length: pLen - keptEnd))
         var measurer = ParagraphMeasurer(
-            units: units, from: keptEnd, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
+            units: units, from: keptEnd, preparedID: preparedID, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
             tables: fonts.tables, isRTL: hasBiDiUnits ? currentBiDiIsRTL : nil, nonASCIICount: nonASCIICount)
         segs.reserveCapacity(segs.count + primaryOpps.count + 4)
         func emit(_ start: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {

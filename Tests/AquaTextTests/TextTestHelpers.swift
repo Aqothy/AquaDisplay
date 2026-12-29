@@ -81,7 +81,7 @@ enum TextTestRender {
         let ctx = try #require(topDownContext(width: width, height: height, scale: scale))
         ctx.translateBy(x: origin.x, y: origin.y)
         for (index, line) in layout.lines.enumerated() {
-            let ctLine = layout.shaped(line, colors: colors, includeStyleIndex: true)
+            let ctLine = layout.shaped(line, colors: colors)
             let decorations = layout.decorations(forLineAt: index)
             func paint(behindText: Bool) {
                 for decoration in decorations where decoration.isBehindText == behindText {
@@ -157,9 +157,21 @@ enum TextTestRender {
 }
 
 extension TextLayout {
-    /// `line` as Core Text sets it.
-    func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil, includeStyleIndex: Bool = false) -> CTLine {
-        var shaper = LineShaper(self, colors: colors)
-        return shaper.shape(line, includeStyleIndex: includeStyleIndex).line
+    /// `line` as Core Text sets it, with `colors` in the text itself.
+    func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil) -> CTLine {
+        guard let colors, !line.isTruncated, !line.range.isEmpty else {
+            var shaper = LineShaper(self, colors: colors)
+            return shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
+        }
+        let string = prepared.text as NSString
+        let hasBiDi = prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
+        let range = hasBiDi ? LineShaper.paragraph(around: line.range, in: string) : line.range
+        let text = StyledText.attributedSlice(
+            of: string, range: range, runs: prepared.runs, colors: colors, includeStyleIndex: line.hasInlineDecorations,
+            baseWritingDirection: hasBiDi ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil)
+        let shaped = CTTypesetterCreateLine(
+            CTTypesetterCreateWithAttributedString(text),
+            CFRange(location: line.range.lowerBound - range.lowerBound, length: line.range.count))
+        return line.isJustified ? CTLineCreateJustifiedLine(shaped, 1, line.width) ?? shaped : shaped
     }
 }

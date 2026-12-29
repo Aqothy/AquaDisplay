@@ -151,16 +151,48 @@ struct MixedDirectionTests {
         }
     }
 
-    /// A paragraph stays shaped after it was drawn, with the colors that it had.
-    @Test func shapedParagraphsAreNotDrawnInOldColors() {
-        let layout = TextLayoutEngine.layout(StyledText("שלום word", font: TextTestFonts.body), width: Self.width)
-        for color in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)] {
-            for _ in 0..<2 {
-                var shaper = LineShaper(layout, colors: TextColorMap(primary: color, secondary: color, tertiary: color))
+    /// Text that is shaped to measure it stays for drawing. It has to be what shaping it for that alone gives, also where
+    /// a paragraph's style ends inside the text that decides a line's order.
+    @Test(arguments: 0..<UInt64(4))
+    func measuredTextIsDrawnAsIfShapedForIt(seed: UInt64) {
+        var rng = TextTestRNG(seed: 0x5A4E_0000 ^ seed)
+        for _ in 0..<(10 * fuzzScale) {
+            var text = StyledText((0..<rng.int(in: 2..<20)).map { _ in rng.pick(HardText.pieces) }.joined(), font: TextTestFonts.body)
+            if rng.int(in: 0..<2) == 0, text.length > 1 {
+                text.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: rng.int(in: 1..<text.length))]
+            }
+            let layout = PreparedText(text).fit(width: Self.width)
+            func glyphs(_ line: TextLine, isMeasured: Bool) -> [(CGGlyph, CGFloat)] {
+                var shaper = LineShaper(layout)
                 defer { shaper.finish() }
-                let runs = CTLineGetGlyphRuns(shaper.shape(layout.lines[0], includeStyleIndex: false).line) as? [CTRun] ?? []
-                let drawn = runs.map { (CTRunGetAttributes($0) as NSDictionary)[kCTForegroundColorAttributeName as String] as CFTypeRef? }
-                #expect(!drawn.isEmpty && drawn.allSatisfy { CFEqual($0, color) })
+                // Measuring doesn't need the styles, so text with them was shaped apart.
+                return (CTLineGetGlyphRuns(shaper.shape(line, includeStyleIndex: !isMeasured).line) as? [CTRun] ?? []).flatMap { run in
+                    var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+                    var positions = [CGPoint](repeating: .zero, count: glyphs.count)
+                    CTRunGetGlyphs(run, CFRange(), &glyphs)
+                    CTRunGetPositions(run, CFRange(), &positions)
+                    return Array(zip(glyphs, positions.map(\.x)))
+                }
+            }
+            for line in layout.lines where !line.range.isEmpty {
+                #expect(
+                    glyphs(line, isMeasured: true).elementsEqual(glyphs(line, isMeasured: false)) { $0.0 == $1.0 && abs($0.1 - $1.1) < 0.05 },
+                    "\(line.range) of \(text.text.debugDescription), paragraphs from \(text.paragraphs.map(\.start))")
+            }
+        }
+    }
+
+    /// A paragraph stays shaped after it was drawn, with the colors that it had.
+    @Test func shapedParagraphsAreNotDrawnInOldColors() throws {
+        let layout = TextLayoutEngine.layout(StyledText("שלום word 日本", font: TextTestFonts.body), width: Self.width)
+        for (channel, color) in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)].enumerated() {
+            for _ in 0..<2 {
+                let context = try TextTestRender.drawTopDown(
+                    layout, origin: .zero, width: 400, height: 60, scale: 2,
+                    colors: TextColorMap(primary: color, secondary: color, tertiary: color))
+                let pixels = TextTestRender.pixels(context)
+                func isDrawn(_ byte: Int) -> Bool { stride(from: byte, to: pixels.count, by: 4).contains { pixels[$0] > 128 } }
+                #expect(isDrawn(channel * 2) && !isDrawn(2 - channel * 2))
             }
         }
     }

@@ -40,6 +40,7 @@ struct ParagraphMeasurer {
     private let isSparse: Bool
     /// The direction of the text at the next piece, if there is any right-to-left text.
     private var direction: CTWritingDirection?
+    private let preparedID: UInt64
     private let text: NSString
     private let start: Int
     private let runs: [StyledRun]
@@ -51,7 +52,7 @@ struct ParagraphMeasurer {
 
     /// From the start of the line at `first`, whose direction is `isRTL` if there is any right-to-left text.
     init(
-        units: [UInt16], from first: Int, text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
+        units: [UInt16], from first: Int, preparedID: UInt64, text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
         tables: [FontWidthTable], isRTL: Bool?, nonASCIICount: Int
     ) {
         self.units = units
@@ -61,6 +62,7 @@ struct ParagraphMeasurer {
         isSparse = isRTL == nil && nonASCIICount * 2 < units.count && !tables.contains(where: \.hasASCIILigatures)
         direction = isRTL.map { $0 ? .rightToLeft : .leftToRight }
         sparseRun = runSlice.lowerBound
+        self.preparedID = preparedID
         self.text = text
         self.start = start
         self.runs = runs
@@ -120,12 +122,20 @@ struct ParagraphMeasurer {
         let slice = StyledText.attributedSlice(
             of: text, range: (start + low)..<(start + high), runs: runs,
             baseWritingDirection: direction)
+        let typesetter = CTTypesetterCreateWithAttributedString(slice)
         accumulate(
-            CTLineCreateWithAttributedString(slice),
+            CTTypesetterCreateLine(typesetter, CFRange()),
             isRTL: direction == .rightToLeft,
             valid: windowStart..<windowEnd
         ) { low + $0 }
         fillClusterMetrics(windowStart..<windowEnd)
+        // Lines are drawn from it if it has all of them, and all of the text that decides their order.
+        func isEnd(_ offset: Int) -> Bool {
+            if direction == nil { return offset == 0 || offset == count || TextLayoutEngine.endsLine(units[offset - 1]) }
+            return start + offset == 0 || start + offset == text.length
+                || TextLayoutEngine.isBiDiParagraphSeparator(text.character(at: start + offset - 1))
+        }
+        if isEnd(low), isEnd(high) { LineShaper.keep(typesetter, of: (start + low)..<(start + high), preparedID: preparedID) }
         if direction != nil && windowEnd < count
             && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
         {
