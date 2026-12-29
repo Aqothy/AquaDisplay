@@ -303,7 +303,13 @@ final class HostRig {
         var snapshot = HostSnapshot(size: visible.size, scale: view.scale, isWideGamut: isWideGamut)
         snapshot.draw { canvas in
             canvas.translateBy(x: -visible.minX, y: -visible.minY)
-            view.mounter.container.render(in: canvas)
+            // `render(in:)` goes by the order in which layers were added, and the screen by their `zPosition`.
+            for layer in (view.mounter.container.sublayers ?? []).sorted(by: { $0.zPosition < $1.zPosition }) where !layer.isHidden {
+                canvas.saveGState()
+                canvas.translateBy(x: layer.frame.minX, y: layer.frame.minY)
+                layer.render(in: canvas)
+                canvas.restoreGState()
+            }
         }
         for case let item as DisplayItemLayer in view.mounter.container.sublayers ?? [] where !item.isHidden {
             snapshot.describe("item \(item.itemID ?? "none")", at: item.frame.offsetBy(dx: -visible.minX, dy: -visible.minY))
