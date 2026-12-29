@@ -18,6 +18,6 @@ Accessibility must be what Apple's own views give, on both platforms. UI tests a
 
 Rules that no check fully covers:
 
-- After changing `viewportTop`, call `viewportDidMove()` and `requestPlacement()`.
+- After `move(to:)`, the only call that moves the view, call `viewportDidMove()` and `requestPlacement()`.
 - Paragraphs end at `\r\n`, `\r`, `\n`, U+2028, and U+2029.
 - A caret is a selection too: `orderedSelection() != nil` isn't `hasNonEmptySelection`.

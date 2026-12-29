@@ -441,6 +441,33 @@ struct BandPlacementTests {
         }
     }
 
+    /// The app's jumps show the rows there, and prepare those past the screen, as when the reader scrolls there.
+    @MainActor
+    @Test(arguments: [false, true], [nil, "r200"])
+    func aJumpPreparesAroundIt(whileCollapsed: Bool, target: String?) async throws {
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 400)))
+        let controller = DisplayController()
+        controller.setItems((0..<400).map { TestTextItem(id: "r\($0)", text: "Row \($0)") })
+        controller.attach(host)
+        try await TestImageHelpers.waitUntil { !controller.isAwaitingInitialAlignment && controller.preparedEntry(forItemAt: 20) != nil }
+        if whileCollapsed {
+            host.viewport = nil
+            controller.viewportDidChange()
+        }
+        host.placementRequests = 0
+        if let target { controller.scrollToItem(target) } else { controller.jumpToEnd() }
+        if whileCollapsed {
+            host.viewport = DisplayViewport(size: CGSize(width: 400, height: 400))
+            controller.viewportDidChange()
+        }
+        #expect(host.placementRequests > 0)
+        let around = CGRect(x: 0, y: host.viewportTop - 400, width: 400, height: 1_200)
+        try await TestImageHelpers.waitUntil {
+            controller.layout.indices(overlapping: around).allSatisfy { controller.preparedEntry(forItemAt: $0) != nil }
+        }
+        #expect(host.viewportTop > 3_000)
+    }
+
     @Test func keptItemScrollableRegionAndOverlaysFollowOriginChanges() {
         let config = DisplayConfiguration(
             laysOutItems: false,
