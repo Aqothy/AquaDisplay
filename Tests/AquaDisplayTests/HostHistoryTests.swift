@@ -42,6 +42,9 @@ struct HostHistoryTests {
         case comeBack(from: Absence, reloads: Bool)
         case frames(Int)
         case jump(toItem: Int?)
+        case gesture
+        case cover
+        case voiceOver
         case check
     }
 
@@ -141,15 +144,15 @@ struct HostHistoryTests {
             .splice(at: 0, remove: 0, add: [.themed] + kinds(12..<30) + [.themed], reusesIDs: false), .check, .theme, .check,
         ]
         // Any two events can meet in an order nobody thought of. So a third of the steps go through every pair
-        // of the kinds below, by where each starts, which takes 37 histories in a row.
-        let kindStarts = [0, 14, 30, 34, 48, 56, 59, 61, 62, 66, 72, 75, 79, 82, 86, 93, 95]
+        // of the kinds below, by where each starts, which takes 50 histories in a row.
+        let kindStarts = [0, 14, 30, 34, 48, 56, 59, 61, 62, 66, 72, 75, 79, 82, 86, 93, 95, 100, 105, 107]
         for place in 0..<count {
             let pair = Int(seed) * (count / 5) + place / 5
             let roll =
                 switch place % 5 {
                 case 0: kindStarts[pair / kindStarts.count % kindStarts.count]
                 case 1: kindStarts[pair % kindStarts.count]
-                default: rng.int(in: 0..<100)
+                default: rng.int(in: 0..<109)
                 }
             let step: Step =
                 switch roll {
@@ -169,6 +172,9 @@ struct HostHistoryTests {
                 case 82..<86: .comeBack(from: rng.pick(Absence.allCases), reloads: rng.chance(50))
                 case 86..<93: .frames(rng.int(in: 1..<6))
                 case 93..<95: .jump(toItem: rng.chance(50) ? rng.int(in: 0..<101) : nil)
+                case 100..<105: .gesture
+                case 105..<107: .cover
+                case 107..<109: .voiceOver
                 default: .check
                 }
             steps.append(step)
@@ -234,7 +240,9 @@ struct HostHistoryTests {
                 let kept = items.enumerated().filter { $0.offset.isMultiple(of: keepEvery) }.map(\.element)
                 controller.setItems(kept + make(add))
             case .scroll(let percent):
-                rig.scroll(to: (controller.layout.totalHeight * CGFloat(percent) / 100).rounded())
+                rig.scroll(
+                    to: (controller.layout.totalHeight * CGFloat(percent) / 100).rounded(),
+                    pull: rig.view.isLiveScrolling ? CGFloat(percent % 3 * 40) : 0)
             case .resize(let width, let height):
                 size = CGSize(width: width, height: height)
                 rig.resize(to: size)
@@ -266,14 +274,17 @@ struct HostHistoryTests {
             case .comeBack(let absence, let reloads):
                 let place = controller.savedPlace()
                 // Rows without their real heights aren't drawn yet, so a reader has no place in them to lose.
-                let isDrawn = place.map { controller.measuredItemSizes[$0.anchorID] != nil } ?? true
+                let isDrawn =
+                    place == nil
+                    || controller.layout.indices(overlapping: rig.visibleRect).allSatisfy {
+                        controller.measuredItemSizes[items[$0].id] != nil
+                    }
                 /// Clears the list and fills it again, with a new row at the start, as an app that reloads does.
                 func reload() {
                     guard reloads else { return }
-                    let items = controller.items
-                    let sizes = items.indices.map { (items[$0].id, controller.layout.size(at: $0)) }
+                    let (items, sizes) = (controller.items, controller.measuredItemSizes)
                     controller.setItems([])
-                    controller.setItems(make([.text]) + items, measuredSizes: Dictionary(sizes) { first, _ in first })
+                    controller.setItems(make([.text]) + items, measuredSizes: sizes)
                 }
                 switch absence {
                 case .removed:
@@ -287,8 +298,10 @@ struct HostHistoryTests {
                 case .otherWindow: rig.moveToNewWindow()
                 }
                 let top = place.map { controller.offset(for: $0) ?? -.infinity }
+                // The new row can be a point off its estimate, which in a waterfall moves only the items below it.
+                let slack: CGFloat = program.usesWaterfall ? 1 : 0.5
                 // Items measured shorter than their estimates can bring the end up to the view.
-                if isDrawn, top.map({ abs($0 - controller.viewportTop) > 0.5 }) ?? (controller.savedPlace() != nil),
+                if isDrawn, top.map({ abs($0 - controller.viewportTop) > slack }) ?? (controller.savedPlace() != nil),
                     !controller.isEndVisible
                 {
                     return "step \(number): lost its place while \(absence), at \(controller.viewportTop) not \(top.map { "\($0)" } ?? "the end")"
@@ -302,7 +315,12 @@ struct HostHistoryTests {
             case .jump(let percent?):
                 guard !items.isEmpty else { break }
                 controller.scrollToItem(items[min(items.count - 1, position(percent))].id)
+            case .gesture: rig.setLiveScrolling(!rig.view.isLiveScrolling)
+            case .cover: rig.setCovered(!rig.isCovered)
+            case .voiceOver: rig.isVoiceOverOn.toggle()
             case .check:
+                rig.setLiveScrolling(false)
+                rig.setCovered(false)
                 if let error = await compare(rig, size: size, insets: insets, program) {
                     return "step \(number): \(error)"
                 }

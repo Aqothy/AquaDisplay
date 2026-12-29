@@ -21,6 +21,9 @@ final class HostRig {
     private let overlays = LabelOverlayProvider()
     private let pictures = PictureProvider()
     private(set) var isWideGamut = false
+    /// Whether another window hides this one.
+    private(set) var isCovered = false
+    var isVoiceOverOn = false
     /// The links that the browser would have opened.
     private(set) var opened: [URL] = []
 
@@ -46,7 +49,6 @@ final class HostRig {
         }
         #if os(macOS)
             view = DisplayDocumentView(controller: controller)
-            view.overlayHost.isVoiceOverOn = { false }
             window = Self.makeWindow(size)
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.automaticallyAdjustsContentInsets = false
@@ -55,6 +57,9 @@ final class HostRig {
             view = DisplayScrollView(controller: controller)
             window = Self.makeWindow(size)
             view.frame = window.bounds
+        #endif
+        #if os(macOS)
+            view.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
         #endif
         view.openURL = { [weak self] in self?.opened.append($0) }
         view.overlayProvider = overlays
@@ -99,6 +104,7 @@ final class HostRig {
             window = Self.makeWindow(old.frame.size)
             window.scale = old.scale
             window.colorSpace = old.colorSpace
+            window.isCovered = isCovered
         #else
             window = Self.makeWindow(window.bounds.size)
         #endif
@@ -154,11 +160,30 @@ final class HostRig {
         layOut()
     }
 
+    /// Starts or ends a scroll gesture. UIKit has no way to do that from outside.
+    func setLiveScrolling(_ isOn: Bool) {
+        #if os(macOS)
+            guard isOn != view.isLiveScrolling, isAttached else { return }
+            if !isOn { scroll(to: controller.viewportTop) }
+            NotificationCenter.default.post(
+                name: isOn ? NSScrollView.willStartLiveScrollNotification : NSScrollView.didEndLiveScrollNotification,
+                object: scrollView)
+        #endif
+    }
+
+    func setCovered(_ isCovered: Bool) {
+        self.isCovered = isCovered
+        #if os(macOS)
+            window.isCovered = isCovered
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #endif
+    }
+
     /// Moves the window to a display with this scale.
     func setScale(_ scale: CGFloat) {
         #if os(macOS)
             window.scale = scale
-            view.viewDidChangeBackingProperties()
+            for view in [scrollView, view] { view.viewDidChangeBackingProperties() }
         #else
             view.traitOverrides.displayScale = scale
             view.updateTraitsIfNeeded()
@@ -171,7 +196,7 @@ final class HostRig {
         isWideGamut = isWide
         #if os(macOS)
             window.colorSpace = isWide ? .displayP3 : .sRGB
-            view.viewDidChangeBackingProperties()
+            for view in [scrollView, view] { view.viewDidChangeBackingProperties() }
         #else
             view.traitOverrides.displayGamut = isWide ? .P3 : .SRGB
             view.updateTraitsIfNeeded()
@@ -189,10 +214,11 @@ final class HostRig {
         }
     }
 
-    /// Scrolls as a reader does: the platform view moves and tells the controller.
-    func scroll(to top: CGFloat) {
+    /// Scrolls as a reader does: the platform view moves and tells the controller. A gesture can pull it past an edge.
+    func scroll(to top: CGFloat, pull: CGFloat = 0) {
         let viewport = view.viewport ?? DisplayViewport(size: .zero)
-        let target = min(max(0, top), max(0, controller.layout.totalHeight - viewport.visibleHeight))
+        let end = max(0, controller.layout.totalHeight - viewport.visibleHeight)
+        let target = top <= 0 ? -pull : min(top, end) + (top >= end ? pull : 0)
         #if os(macOS)
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: target - viewport.topInset))
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -355,7 +381,9 @@ final class HostRig {
     final class ScriptedWindow: NSWindow {
         var events: [NSEvent] = []
         var scale: CGFloat = 2
+        var isCovered = false
 
+        override var occlusionState: NSWindow.OcclusionState { isCovered ? [] : .visible }
         override var backingScaleFactor: CGFloat { scale }
 
         override func nextEvent(matching mask: NSEvent.EventTypeMask) -> NSEvent? {
