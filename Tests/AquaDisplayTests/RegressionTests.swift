@@ -161,7 +161,8 @@ final class RegressionTests {
         let gate = Gate()
         defer { gate.open() }
         let placeholder = HeldPlaceholder(id: "p", source: "p", rendered: ["a", "b"], gate: gate)
-        let rows = (0..<9).map { GatedItem(id: "r\($0)", height: 100) }
+        // The gate holds the last row, so that its own size doesn't arrive after the one below.
+        let rows = (0..<9).map { GatedItem(id: "r\($0)", height: 100, gate: $0 == 8 ? gate : Gate(isOpen: true)) }
         controller.setItems(rows)
         controller.replaceItems(5..<5, with: [placeholder])
         await settle(controller)
