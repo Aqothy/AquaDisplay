@@ -17,6 +17,7 @@ final class ListController: UIViewController {
     private var streamed = 0
     private var overlaps = 0
     private var focused: [String] = []
+    private var hasMovedFocus = false
     private var lateFrames = 0
     private var blankFrames = 0
     private var storm: Storm?
@@ -128,8 +129,7 @@ final class ListController: UIViewController {
         let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject
         guard element !== state, let label = element?.accessibilityLabel else { return }  // Focus leaves an element first.
         focused.append(label.split(separator: " ").prefix(2).joined(separator: " "))
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(), .init("org.aquadisplay.focus" as CFString), nil, nil, true)
+        hasMovedFocus = true
         guard mode == "links", label.hasPrefix("Link") else { return }
         let count = controller.items.count
         controller.replaceItems(count..<count, with: [Self.row(count, "arrives while VoiceOver is on a link")])
@@ -178,6 +178,11 @@ final class ListController: UIViewController {
         // Setting it during a scroll would itself cost frames.
         let isMeasured = ["scroll", "photos", "storm"].contains(mode) && scrollView.isDecelerating
         if !isMeasured, state.text != text { state.text = text }
+        // Once the label says where VoiceOver is now, as the test reads that next.
+        guard hasMovedFocus else { return }
+        hasMovedFocus = false
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(), .init("org.aquadisplay.focus" as CFString), nil, nil, true)
     }
 
     /// Whether two items are drawn over each other in what Core Animation shows now.
