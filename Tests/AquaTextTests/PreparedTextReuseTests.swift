@@ -18,6 +18,7 @@ struct PreparedTextReuseTests {
             var parts = (0..<rng.int(in: 1..<40)).map { _ in (rng.pick(pieces), rng.int(in: 0..<8) == 0) }
             let options = TextLayoutOptions(wraps: rng.int(in: 0..<4) != 0)
             let hasParagraphs = rng.int(in: 0..<4) == 0
+            let isCode = rng.int(in: 0..<4) == 0
             func styled() -> StyledText {
                 var text = StyledText()
                 for (part, isBold) in parts { text.append(part, font: isBold ? bold : body) }
@@ -26,7 +27,11 @@ struct PreparedTextReuseTests {
                 }
                 return text
             }
-            var last = PreparedText(styled(), options: options)
+            func prepared(previous: PreparedText?) -> PreparedText {
+                guard isCode else { return PreparedText(styled(), options: options, previous: previous) }
+                return PreparedText(code: parts.map(\.0).joined(), font: TextTestFonts.code, previous: previous)
+            }
+            var last = prepared(previous: nil)
             for _ in 0..<6 {
                 switch rng.int(in: 0..<6) {
                 case 0 where parts.count > 1: parts.removeLast(rng.int(in: 1..<parts.count))
@@ -34,12 +39,11 @@ struct PreparedTextReuseTests {
                 case 2: parts[rng.int(in: 0..<parts.count)].0 = rng.pick(pieces)
                 default: parts += (0..<rng.int(in: 1..<4)).map { _ in (rng.pick(pieces), false) }
                 }
-                let text = styled()
-                let (next, new) = (PreparedText(text, options: options, previous: last), PreparedText(text, options: options))
+                let (next, new) = (prepared(previous: last), prepared(previous: nil))
                 #expect(next.paragraphs.count == new.paragraphs.count)
-                for (next, new) in zip(next.paragraphs, new.paragraphs) {
-                    #expect(next.range == new.range && next.runSlice == new.runSlice && next.isRTL == new.isRTL)
-                    #expect(Self.isAsMeasured(next, new), "\(text.text.debugDescription) after \(last.text.debugDescription)")
+                for (a, b) in zip(next.paragraphs, new.paragraphs) {
+                    #expect(a.range == b.range && a.runSlice == b.runSlice && a.isRTL == b.isRTL)
+                    #expect(Self.isAsMeasured(a, b), "\(new.text.debugDescription) after \(last.text.debugDescription)")
                 }
                 last = next
             }

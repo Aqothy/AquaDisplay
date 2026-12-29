@@ -6,7 +6,7 @@ import Synchronization
 /// A foreground color override for a UTF-16 range inside monospaced code text.
 ///
 /// Pass sorted, non-overlapping spans to
-/// ``PreparedText/init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:)`` for syntax
+/// ``PreparedText/init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:previous:)`` for syntax
 /// highlighting without building a full ``StyledText``.
 public struct TextColorSpan: Equatable, Sendable {
     public let range: Range<Int>
@@ -215,16 +215,17 @@ public final class PreparedText: Sendable {
     ///   - colorSpans: Optional sorted, non-overlapping syntax-highlighting color spans in UTF-16
     ///     offsets. Out-of-order or overlapping spans are skipped.
     ///   - defaultColor: Color applied to ranges not covered by `colorSpans`.
+    ///   - previous: The code before it changed, to measure only from the first line that differs.
     public convenience init(
         code: String, font: TextFont, lineHeight: CGFloat? = nil, tabInterval: CGFloat = 0,
-        colorSpans: [TextColorSpan] = [], defaultColor: TextColor = .primary
+        colorSpans: [TextColorSpan] = [], defaultColor: TextColor = .primary, previous: PreparedText? = nil
     ) {
         let characterWidth = CGFloat(FontWidthTable.table(for: font).asciiWidths[0x30])
         self.init(
             StyledText(
                 code: code, font: font, tabInterval: tabInterval > 0 ? tabInterval : max(1, characterWidth),
                 colorSpans: colorSpans, defaultColor: defaultColor),
-            options: TextLayoutOptions(wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight))
+            options: TextLayoutOptions(wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight), previous: previous)
     }
 
     /// Wraps this prepared text to `width` using pre-measured segment widths.
