@@ -65,14 +65,24 @@ public enum TextDiff {
     /// Where the first character starts that isn't the same in both, or `Int.max` if they are equal.
     static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
         var (a, b) = (a, b)
-        return a.withUTF8 { a in
-            b.withUTF8 { b in
-                let shared = min(a.count, b.count)
-                guard var end = (0..<shared).first(where: { a[$0] != b[$0] }) ?? (a.count == b.count ? nil : shared)
-                else { return .max }
-                while end > 0, end < a.count, UTF8.isContinuation(a[end]) { end -= 1 }
-                return a[..<end].reduce(0) { $0 + (UTF8.isContinuation($1) ? 0 : $1 >= 0xF0 ? 2 : 1) }
+        let byte = a.withUTF8 { a in
+            b.withUTF8 { b -> Int? in
+                var (same, end) = (0, min(a.count, b.count))
+                // In a debug build, a loop over the bytes of a long answer would take most of a frame.
+                while same < end {
+                    let middle = (same + end + 1) / 2
+                    let isSame = memcmp(a[same...].rebased, b[same...].rebased, middle - same) == 0
+                    (same, end) = isSame ? (middle, end) : (same, middle - 1)
+                }
+                if same == a.count, same == b.count { return nil }
+                while same > 0, same < a.count, UTF8.isContinuation(a[same]) { same -= 1 }
+                return same
             }
         }
+        return byte.map { a.utf16.distance(from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: $0)) } ?? .max
     }
+}
+
+extension Slice<UnsafeBufferPointer<UInt8>> {
+    fileprivate var rebased: UnsafePointer<UInt8>? { UnsafeBufferPointer(rebasing: self).baseAddress }
 }
