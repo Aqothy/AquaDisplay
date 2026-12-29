@@ -41,7 +41,6 @@ public struct TextLayout: Sendable {
     private static let lineCountHeadroom = 1.05
     // A divisor, not a fraction: `1.0 / 3` differs by 1 ulp from `/ 3`.
     private static let lineBreakSelectionDivisor: CGFloat = 3
-    private static let selectionGapTolerance: CGFloat = 4
     private static let selectionMergeTolerance: CGFloat = 0.5
 
     // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
@@ -478,9 +477,8 @@ extension TextLayout {
         let selected = range.clamped(to: line.range)
         let from = selected.lowerBound - line.range.lowerBound
         let to = selected.upperBound - line.range.lowerBound
-        let bottom =
-            (index + 1 < lines.count && lines[index + 1].top - line.bottom <= Self.selectionGapTolerance)
-            ? lines[index + 1].top : line.bottom
+        // Down to the next line, as Apple's text views highlight the space between lines and paragraphs too.
+        let bottom = index + 1 < lines.count ? lines[index + 1].top : line.bottom
         let newlinePad: CGFloat =
             (line.endsWithNewline && range.upperBound >= line.range.upperBound)
             ? line.height / Self.lineBreakSelectionDivisor : 0

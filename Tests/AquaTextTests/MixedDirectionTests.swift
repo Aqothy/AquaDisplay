@@ -89,6 +89,42 @@ struct MixedDirectionTests {
         }
     #endif
 
+    /// Apple's text views leave no stripe between selected lines and paragraphs, however far apart they are.
+    @Test(arguments: [0, 3, 4.5, 20] as [CGFloat], [0, 6, 30] as [CGFloat])
+    func theSpaceBetweenSelectedLinesIsHighlighted(lineSpacing: CGFloat, paragraphSpacing: CGFloat) throws {
+        let style = NSMutableParagraphStyle()
+        (style.lineSpacing, style.paragraphSpacing, style.paragraphSpacingBefore) = (lineSpacing, paragraphSpacing, paragraphSpacing / 2)
+        let text = NSAttributedString(
+            string: "several words that need more than one line\nshort\n\nand more words, also for two lines or so",
+            attributes: [.font: NativeFont.systemFont(ofSize: 15), .paragraphStyle: style])
+        let selected = NSRange(location: 5, length: text.length - 10)
+        func gaps(_ rects: [CGRect]) -> CGFloat {
+            var (end, gaps) = (rects.map(\.minY).min() ?? 0, 0.0 as CGFloat)
+            for rect in rects.sorted(by: { $0.minY < $1.minY }) { (end, gaps) = (max(end, rect.maxY), gaps + max(0, rect.minY - end)) }
+            return gaps
+        }
+        #if canImport(AppKit)
+            let view = NSTextView(usingTextLayoutManager: false)
+            view.frame = CGRect(x: 0, y: 0, width: Self.width, height: 2_000)
+            view.textStorage?.setAttributedString(text)
+            let (manager, container) = (try #require(view.layoutManager), try #require(view.textContainer))
+            manager.ensureLayout(for: container)
+            var native: [CGRect] = []
+            manager.enumerateEnclosingRects(forGlyphRange: selected, withinSelectedGlyphRange: selected, in: container) { rect, _ in
+                native.append(rect)
+            }
+        #else
+            let view = UITextView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 2_000))
+            view.attributedText = text
+            view.selectedRange = selected
+            let native = view.selectionRects(for: try #require(view.selectedTextRange)).map(\.rect).filter { $0.width > 0 }
+        #endif
+        #expect(!native.isEmpty && gaps(native) < 0.5)
+        let rects = TextLayoutEngine.layout(StyledText(attributedString: text, defaultFont: .system()), width: Self.width)
+            .selectionRects(for: selected.location..<NSMaxRange(selected))
+        #expect(rects.count > 4 && gaps(rects) == 0)
+    }
+
     /// What decides the order of a line can be far away, such as the other bracket or the next letter.
     @Test(arguments: 0..<UInt64(4))
     func linesAreInTheOrderOfTheirWholeParagraph(seed: UInt64) throws {
