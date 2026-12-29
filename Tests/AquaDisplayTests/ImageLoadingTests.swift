@@ -119,6 +119,31 @@ struct ImageLoadingTests {
         #expect(provider.count("small") == 1)
     }
 
+    /// The app hears of the proportions of each image, also of those still below the view, which then have their height
+    /// before the reader gets there.
+    @Test func rowsTakeTheProportionsOfTheirImages() async throws {
+        let sizes = [CGSize(width: 400, height: 100), CGSize(width: 300, height: 600), CGSize(width: 90, height: 90)]
+        let keys = (0..<12).map { DisplayImageKey("\($0)") }
+        let sources = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, sizes[$0 % 3]) })
+        let provider = SourceProvider(sources)
+        func row(_ key: DisplayImageKey, _ ratio: CGFloat) -> ImageItem {
+            ImageItem(id: key.rawValue, key: key, aspectRatio: ratio)
+        }
+        let list = try await List(keys.map { row($0, 4 / 3) }, provider)
+        list.controller.onImageLoad = { [controller = list.controller] key, size in
+            guard let index = controller.index(forItemID: key.rawValue) else { return }
+            controller.updateItems([(index, row(key, size.width / size.height))])
+        }
+        list.place()
+        try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
+            list.place()
+            return (0..<6).allSatisfy { index in
+                abs(list.controller.layout.size(at: index).height - 100 * sizes[index % 3].height / sizes[index % 3].width) <= 1
+            }
+        }
+        #expect(provider.loads.withLock { $0.map(\.request.key).count } < 2 * keys.count, "no image is loaded again and again")
+    }
+
     @Test func aCroppedSlotAsksForEnoughPixelsToFillIt() {
         let slot = DisplayImageSlot(
             id: "s", frame: CGRect(x: 0, y: 0, width: 100, height: 60), source: .key("k"),

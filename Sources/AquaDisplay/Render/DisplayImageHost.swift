@@ -56,6 +56,8 @@ final class DisplayImageHost {
     static let maxConcurrentOffscreenLoads = 4
 
     private(set) var provider: (any DisplayImageProvider)?
+    /// Is told of the images that were loaded.
+    weak var controller: DisplayController?
     private(set) var loads: [DisplayImageRequest: DisplayImageLoad] = [:]
     private var preloadWindow: [DisplayImageRequest: CGFloat] = [:]
     /// The images that arrived for the preload window, as a provider may not cache them.
@@ -228,6 +230,9 @@ final class DisplayImageHost {
             }
         }
         updateLoads()
+        if let image = image?.cgImage {
+            controller?.onImageLoad?(request.key, CGSize(width: image.width, height: image.height))
+        }
     }
 
     /// An image that is good enough for `request` and needs no loading.

@@ -146,6 +146,7 @@ final class DisplayItemMounter {
     ) {
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
+        imageHost.controller = controller
         if failedImageReloads != controller.failedImageReloads {
             failedImageReloads = controller.failedImageReloads
             for image in mounted.values.flatMap(\.imageLayers) { image.forgetFailure() }
