@@ -2,10 +2,9 @@ public import SwiftUI
 
 /// SwiftUI view that hosts a ``DisplayController`` using native platform scrolling and selection.
 ///
-/// Uses `DisplayDocumentView` inside an `NSScrollView` on macOS and `DisplayScrollView` on iOS.
-/// On iOS, attach `.id(...)` if you replace ``controller`` with a different instance at runtime so
-/// SwiftUI recreates the underlying scroll view.
-public struct DisplayView {
+/// Uses `DisplayDocumentView` inside an `NSScrollView` on macOS and `DisplayScrollView` on iOS. Another
+/// ``controller`` gets a view of its own.
+public struct DisplayView: View {
     public let controller: DisplayController
     /// Optional provider returning custom actions appended to the selection context or edit menu.
     public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
@@ -48,49 +47,54 @@ public struct DisplayView {
         self.onTapItem = onTapItem
         self.accessibilityLabel = accessibilityLabel
     }
+
+    public var body: some View {
+        PlatformView(content: self).id(ObjectIdentifier(controller))
+    }
 }
 
 #if os(macOS)
-    extension DisplayView: NSViewRepresentable {
-        public func makeNSView(context: Context) -> NSScrollView {
+    private struct PlatformView: NSViewRepresentable {
+        let content: DisplayView
+
+        func makeNSView(context: Context) -> NSScrollView {
             let scrollView = NSScrollView()
             scrollView.hasVerticalScroller = true
             scrollView.hasHorizontalScroller = false
             scrollView.drawsBackground = false
             scrollView.borderType = .noBorder
-            scrollView.documentView = DisplayDocumentView(controller: controller)
+            scrollView.documentView = DisplayDocumentView(controller: content.controller)
             updateNSView(scrollView, context: context)
             return scrollView
         }
 
-        public func updateNSView(_ scrollView: NSScrollView, context: Context) {
-            if (scrollView.documentView as? DisplayDocumentView)?.controller !== controller {
-                scrollView.documentView = DisplayDocumentView(controller: controller)
-            }
+        func updateNSView(_ scrollView: NSScrollView, context: Context) {
             let document = scrollView.documentView as? DisplayDocumentView
-            document?.menuActions = menuActions
-            document?.overlayProvider = overlayProvider
-            document?.imageProvider = imageProvider
-            document?.onTapItem = onTapItem
-            document?.displayAccessibilityLabel = accessibilityLabel
+            document?.menuActions = content.menuActions
+            document?.overlayProvider = content.overlayProvider
+            document?.imageProvider = content.imageProvider
+            document?.onTapItem = content.onTapItem
+            document?.displayAccessibilityLabel = content.accessibilityLabel
         }
     }
 #else
-    extension DisplayView: UIViewRepresentable {
-        public func makeUIView(context: Context) -> DisplayScrollView {
-            let scrollView = DisplayScrollView(controller: controller)
+    private struct PlatformView: UIViewRepresentable {
+        let content: DisplayView
+
+        func makeUIView(context: Context) -> DisplayScrollView {
+            let scrollView = DisplayScrollView(controller: content.controller)
             updateUIView(scrollView, context: context)
             return scrollView
         }
 
-        public func updateUIView(_ scrollView: DisplayScrollView, context: Context) {
-            scrollView.menuActions = menuActions
-            scrollView.overlayProvider = overlayProvider
-            scrollView.imageProvider = imageProvider
-            scrollView.onTapItem = onTapItem
-            scrollView.accessibilityLabel = accessibilityLabel
+        func updateUIView(_ scrollView: DisplayScrollView, context: Context) {
+            scrollView.menuActions = content.menuActions
+            scrollView.overlayProvider = content.overlayProvider
+            scrollView.imageProvider = content.imageProvider
+            scrollView.onTapItem = content.onTapItem
+            scrollView.accessibilityLabel = content.accessibilityLabel
             scrollView.setViewportInsets(
-                UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0))
+                UIEdgeInsets(top: content.insets.top, left: 0, bottom: content.insets.bottom, right: 0))
         }
     }
 #endif
