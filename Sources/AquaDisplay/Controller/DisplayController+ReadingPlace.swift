@@ -133,3 +133,68 @@ extension ItemIndex {
         return bottom
     }
 }
+
+extension DisplayController {
+    /// Captures the current scroll anchor for persistence across view teardown or app restarts.
+    ///
+    /// Returns `nil` if the list is empty, initial alignment has not finished yet, or the
+    /// controller is actively following the document end.
+    public func savedPlace() -> DisplaySavedPlace? {
+        guard !isAwaitingInitialAlignment, !isFollowing, !items.isEmpty else { return nil }
+        return readingPlace(
+            atViewportTop: viewportTop, includeFallbacks: false,
+            isUnseen: { measuredItemSizes[items[$0].id] == nil }
+        ).map {
+            DisplaySavedPlace(
+                anchorID: $0.anchorID, offsetIntoItem: $0.offsetIntoItem, groupID: $0.groupID,
+                offsetIntoGroup: $0.offsetIntoGroup)
+        }
+    }
+
+    /// Schedules `saved` to be restored when initial alignment completes.
+    ///
+    /// Has no effect after initial alignment has already completed.
+    public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
+        reveal?.pendingRestore = saved
+        reveal?.pendingAlignment = nil
+    }
+}
+
+/// The character at the top of the view, which stays there when the width changes.
+struct ResizeAnchor {
+    let itemID: String
+    let offset: CGFloat
+    let characterOffset: Int?
+    let lineDeltaY: CGFloat
+    let fraction: CGFloat
+
+    @MainActor init?(atViewportTop top: CGFloat, height: CGFloat, in controller: DisplayController) {
+        guard let index = controller.layout.anchorIndex(atViewportTop: top, height: height) else { return nil }
+        itemID = controller.items[index].id
+        let frame = controller.layout.frame(forItemAt: index)
+        let localY = top - frame.minY
+        offset = localY
+        if localY < 0 {
+            characterOffset = nil
+            lineDeltaY = 0
+            fraction = 0
+            return
+        }
+        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
+        characterOffset = text?.textOffset(closestTo: CGPoint(x: 0, y: localY))
+        let lineY = characterOffset.flatMap { text?.caretRect(for: $0)?.minY }
+        lineDeltaY = lineY.map { min(0, localY - $0) } ?? 0
+        fraction = frame.height > 0 ? min(1, localY / frame.height) : 0
+    }
+
+    @MainActor func viewportTop(in controller: DisplayController) -> CGFloat? {
+        guard let index = controller.itemIndex.index(for: itemID) else { return nil }
+        let frame = controller.layout.frame(forItemAt: index)
+        if offset < 0 { return max(0, frame.minY + offset) }
+        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
+        if let lineY = characterOffset.flatMap({ text?.caretRect(for: $0)?.minY }) {
+            return frame.minY + min(frame.height, max(0, lineY + lineDeltaY))
+        }
+        return frame.minY + fraction * frame.height
+    }
+}

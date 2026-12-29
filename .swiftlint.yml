@@ -46,8 +46,8 @@ cyclomatic_complexity:
   warning: 30
   error: 30
 file_length:
-  warning: 1450
-  error: 1450
+  warning: 1000
+  error: 1000
 function_body_length:
   warning: 125
   error: 125
@@ -55,8 +55,8 @@ function_parameter_count:
   warning: 11
   error: 11
 type_body_length:
-  warning: 1110
-  error: 1110
+  warning: 700
+  error: 700
 
 identifier_name:
   min_length:
@@ -92,7 +92,7 @@ custom_rules:
   no_direct_frame_updates:
     name: "No Direct setNeedsFrameUpdates"
     included: "Sources/AquaDisplay/Controller/.*\\.swift"
-    excluded: "Sources/AquaDisplay/Controller/DisplayController\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController(\\+Viewport)?\\.swift"
     regex: "host\\??\\.setNeedsFrameUpdates\\("
     message: "Always route frame-update state changes through DisplayController.updateFrameUpdates() so lastRequestedFrameUpdates stays in sync."
     severity: error
@@ -123,9 +123,25 @@ custom_rules:
   one_place_moves_the_view:
     name: "One Place Moves the View"
     included: "Sources/AquaDisplay/(Controller|Render|Layout|Items)/.*\\.swift"
-    excluded: "Sources/AquaDisplay/Controller/DisplayController\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController\\+Viewport\\.swift"
     regex: "\\.setViewportTop\\("
     message: "Only DisplayController.move(to:) moves the view, and keeps the reading place and the end's visibility with it."
+    severity: error
+
+  reading_place_stays_in_viewport:
+    name: "Reading Place Stays in Viewport"
+    included: "Sources/AquaDisplay/.*\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController(\\+Viewport)?\\.swift"
+    regex: "\\b(baselineTop|lostPlace|unseenJump|isAdjusting)\\b"
+    message: "Only DisplayController+Viewport.swift reads and sets these. Ask viewportTop, or move(to:)."
+    severity: error
+
+  items_change_in_items:
+    name: "Items Change in Items"
+    included: "Sources/AquaDisplay/.*\\.swift"
+    excluded: "Sources/AquaDisplay/Controller/DisplayController(\\+Items)?\\.swift"
+    regex: "\\bitemVersions(\\[\\w+\\])?\\s*=[^=]|\\b(items|itemVersions)\\.replaceSubrange|\\blastContentVersion\\s*[&+]?\\+?=[^=]"
+    message: "Only setItems, splice, and updateItems change the items, and their versions, index, and sizes with them."
     severity: error
 
   no_long_sleeps_in_tests:
