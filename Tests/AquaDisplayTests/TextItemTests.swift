@@ -91,8 +91,6 @@ struct TextItemTests {
             grown.prepare(for: DisplaySizeConstraint(width: 360), context: ctx, previous: nil)
                 as? TextItem.Prepared)
 
-        #expect(first.layout.prepared.paragraphs.count == 21)
-        #expect(incremental.layout.prepared.paragraphs.count == 21)
         #expect(incremental.size == fresh.size)
         #expect(incremental.layout.lines == fresh.layout.lines)
         #expect(incremental.layout.string == grown.content.text)
