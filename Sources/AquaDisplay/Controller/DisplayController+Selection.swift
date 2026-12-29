@@ -682,12 +682,18 @@ extension DisplayController {
 
     /// Returns the caret rectangle in document coordinates for `position`, or `nil` if the item is
     /// not currently prepared or selectable. An item without text has one along its leading edge.
+    ///
+    /// Where a line wraps, its end and the start of the next line are the same position. The caret is
+    /// at the start of the next line, or with `isLineEnd` at the end of the line that wraps.
     public func caretRect(
-        for position: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
+        for position: TextPosition, isLineEnd: Bool = false, scrollX: (String) -> CGFloat = { _ in 0 }
     ) -> CGRect? {
         guard let i = itemIndex.index(for: position.itemID),
             let (content, dx, _) = selectableContent(ofItemAt: i, scrollX: scrollX)
         else { return nil }
+        if isLineEnd, let end = content.lineEnd(at: position.offset) {
+            return end.caret.offsetBy(dx: dx, dy: layout.frame(forItemAt: i).minY)
+        }
         return caretRect(at: position.offset, ofItemAt: i, in: content, dx: dx)
     }
 

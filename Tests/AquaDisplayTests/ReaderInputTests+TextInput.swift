@@ -97,6 +97,14 @@ extension ReaderInputTests {
                     abs(native.caretRect(for: try theirs($0)).midY - input.caretRect(for: ours($0)).midY) < 10
                 }
                 guard isWrappedAlike else { continue }
+                // A touch past the end of a wrapped line stays on that line.
+                for _ in 0..<12 {
+                    let line = input.caretRect(for: ours(rng.int(in: 0..<text.utf16.count))).midY
+                    let point = CGPoint(x: CGFloat(rng.int(in: 0..<220)), y: line)
+                    let (mine, apples) = (try #require(input.closestPosition(to: point)), try #require(native.closestPosition(to: point)))
+                    let isClose = abs(input.caretRect(for: mine).midY - native.caretRect(for: apples).midY) < 10
+                    #expect(isClose, "caret for a touch at \(point) in \(text.debugDescription)")
+                }
                 for _ in 0..<12 {
                     let ends = [rng.int(in: 0..<text.utf16.count), rng.int(in: 0..<text.utf16.count)].sorted()
                     guard ends[0] < ends[1] else { continue }
@@ -252,6 +260,27 @@ extension ReaderInputTests {
         final class HandleInteraction: UITextInteraction {
             let handle = Handle()
             override var gesturesForFailureRequirements: [UIGestureRecognizer] { [handle] }
+        }
+
+        /// The end of a wrapped line has the offset at which the next line starts, but its handle is where the line ends.
+        @Test
+        func handleAtTheEndOfAWrappedLineIsTheOneThatMoves() async throws {
+            let rig = await Self.makeRig([TextItem(id: "a", text: String(repeating: "word ", count: 40))])
+            defer { rig.detach() }
+            let interaction = HandleInteraction()
+            interaction.handle.name = "UITextInteractionNameRangeAdjustment"
+            rig.view.addGestureRecognizer(interaction.handle)
+            let scroller = SelectionEdgeScroller(rig.view, following: interaction)
+            let input = rig.view.contentView
+            let wrap = try #require((1..<200).first { input.caretRect(for: Self.position(TextPosition(itemID: "a", offset: $0))).minY > 10 })
+            let (start, end) = (TextPosition(itemID: "a", offset: wrap - 5), TextPosition(itemID: "a", offset: wrap))
+            rig.controller.setSelection(DisplaySelection(anchor: start, focus: end))
+            let line = try #require(input.selectionRects(for: DisplayTextRange(from: start, to: end)).first?.rect)
+            interaction.handle.place = CGPoint(x: line.maxX, y: line.midY)
+            interaction.handle.send(.began)
+            #expect(rig.controller.dragAnchor?.anchor == start)
+            interaction.handle.send(.ended)
+            withExtendedLifetime(scroller) {}
         }
 
         /// Held at an edge, either handle selects from the other one to the finger, as far as the list goes and no

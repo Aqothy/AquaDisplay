@@ -3,9 +3,13 @@
 
     final class DisplayTextPosition: UITextPosition {
         let position: TextPosition
+        /// Where a line wraps, its end has the offset at which the next one starts. As in `UITextView`, a position under
+        /// a finger is on the line that the finger is on, and others are on the next.
+        let isLineEnd: Bool
 
-        init(_ position: TextPosition) {
+        init(_ position: TextPosition, isLineEnd: Bool = false) {
             self.position = position
+            self.isLineEnd = isLineEnd
         }
     }
 
@@ -150,7 +154,7 @@
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
                     from: start, lineOffset: direction == .up ? -offset : offset, scrollX: scrollX
-                ).map(DisplayTextPosition.init)
+                ).map { DisplayTextPosition($0) }
             @unknown default:
                 return self.position(from: position, offset: offset)
             }
@@ -228,9 +232,8 @@
         }
 
         func caretRect(for position: UITextPosition) -> CGRect {
-            guard let position = self.position(position) else { return .null }
-            return controller?.caretRect(for: position, scrollX: scrollX)
-                ?? .null
+            guard let position = position as? DisplayTextPosition else { return .null }
+            return controller?.caretRect(for: position.position, isLineEnd: position.isLineEnd, scrollX: scrollX) ?? .null
         }
 
         func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
@@ -240,8 +243,9 @@
         }
 
         func closestPosition(to point: CGPoint) -> UITextPosition? {
-            controller?.textPosition(atDocumentPoint: point, scrollX: scrollX)
-                .map(DisplayTextPosition.init)
+            guard let controller, let position = controller.textPosition(atDocumentPoint: point, scrollX: scrollX) else { return nil }
+            let caret = controller.caretRect(for: position, scrollX: scrollX)
+            return DisplayTextPosition(position, isLineEnd: caret.map { point.y < $0.minY } ?? false)
         }
 
         func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {

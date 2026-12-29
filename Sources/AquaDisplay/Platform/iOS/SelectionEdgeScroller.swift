@@ -30,12 +30,13 @@
             list.controller.dragAnchor = nil
             guard gesture.state == .began, let ends = list.controller.orderedSelectionEnds else { return }
             let finger = gesture.location(in: list.contentView)
-            func distance(_ end: TextPosition) -> CGFloat {
-                list.controller.caretRect(for: end, scrollX: list.contentView.scrollX)
+            func distance(_ end: TextPosition, isLineEnd: Bool) -> CGFloat {
+                list.controller.caretRect(for: end, isLineEnd: isLineEnd, scrollX: list.contentView.scrollX)
                     .map { hypot($0.midX - finger.x, $0.midY - finger.y) } ?? .infinity
             }
             // The handle under the finger moves. The other end stays on its characters while text is streamed in.
-            list.controller.dragAnchor = DisplaySelection(caret: distance(ends.start) < distance(ends.end) ? ends.end : ends.start)
+            let movesStart = distance(ends.start, isLineEnd: false) < distance(ends.end, isLineEnd: true)
+            list.controller.dragAnchor = DisplaySelection(caret: movesStart ? ends.end : ends.start)
             link = CADisplayLink(target: self, selector: #selector(scroll(_:)))
             link?.add(to: .main, forMode: .common)
         }
