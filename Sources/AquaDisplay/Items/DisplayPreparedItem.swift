@@ -19,7 +19,8 @@ public protocol DisplayPreparedItem: Sendable {
     /// Approximate heap memory retained by this prepared item in bytes, used to enforce
     /// ``DisplayController``'s memory budget. Defaults to `0`.
     var retainedBytes: Int { get }
-    /// Returns the tight rectangle within `itemSize` that ``draw(in:clip:displayContext:)`` paints.
+    /// Returns the tight rectangle that ``draw(in:clip:displayContext:)`` paints in an item of `itemSize`. It may reach
+    /// past the item's edges.
     ///
     /// Returning a smaller rect avoids allocating `IOSurface` pixels for empty margins or pure
     /// ``backgroundShape`` areas. Returning `.zero` skips band allocation completely.
@@ -50,33 +51,26 @@ extension DisplayPreparedItem {
 
     public func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { 0 }
 
-    /// Clamps `rect` to `itemSize`, and `sides` past it, on integral point boundaries and aligns multi-tile bounds to
-    /// its corner along tiled axes so band tiling stays consistent.
-    static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize, sides: CGFloat) -> CGRect {
-        guard itemSize.width > 0, itemSize.height > 0 else { return .zero }
-        let itemRect = CGRect(origin: .zero, size: itemSize).insetBy(dx: -ceil(sides), dy: 0)
-        var clipped = rect.integral.intersection(itemRect)
-        guard !clipped.isNull, !clipped.isEmpty else { return .zero }
-        if clipped.maxX > DisplayItemLayer.bandWidth {
-            clipped = CGRect(x: itemRect.minX, y: clipped.minY, width: clipped.maxX - itemRect.minX, height: clipped.height)
-        }
-        if clipped.maxY > DisplayItemLayer.bandHeight {
-            clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
-        }
-        return clipped
-    }
-
-    /// Computes tight ``paintedBounds(in:)`` around `layout` positioned at `origin`, with room for what its glyphs and
-    /// backgrounds paint outside of their lines. A background can also reach past the item's sides.
+    /// Computes ``paintedBounds(in:)`` around `layout` positioned at `origin`.
+    ///
+    /// Marks, slanted letters, and backgrounds can paint outside of their line, and then also of the item, as in Apple's
+    /// labels and text views. Text that is itself too large for the item is cut at its edge.
     public static func tightTextBounds(_ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize) -> CGRect {
-        guard !layout.lines.isEmpty else { return .zero }
+        guard !layout.lines.isEmpty, itemSize.width > 0, itemSize.height > 0 else { return .zero }
         let overhang = layout.prepared.overhang
-        let left = max(-overhang.backgroundSides, origin.x + layout.minX - overhang.sides)
-        let right = min(itemSize.width + overhang.backgroundSides, origin.x + layout.size.width + overhang.sides)
-        let top = origin.y - overhang.above
-        return clampPaintedBounds(
-            CGRect(x: left, y: top, width: max(0, right - left), height: origin.y + layout.size.height + overhang.below - top),
-            in: itemSize, sides: overhang.backgroundSides)
+        // If it isn't known how far letters reach, they do up to the item's sides, and backgrounds past those.
+        let room = overhang.sides.isFinite ? overhang.sides : overhang.backgroundSides
+        let item = CGRect(origin: .zero, size: itemSize).integral
+        let (right, bottom) = (origin.x + layout.size.width, origin.y + layout.size.height)
+        var minX = origin.x + layout.minX < 0 ? 0 : max(-room, origin.x + layout.minX - overhang.sides).rounded(.down)
+        let maxX = right > item.maxX ? item.maxX : min(item.maxX + room, right + overhang.sides).rounded(.up)
+        var minY = origin.y < 0 ? 0 : (origin.y - overhang.above).rounded(.down)
+        let maxY = bottom > item.maxY ? item.maxY : (bottom + overhang.below).rounded(.up)
+        guard minX < maxX, minY < maxY else { return .zero }
+        // Bands of growing text stay where they are, whatever its first ones held.
+        if maxX > DisplayItemLayer.bandWidth { minX = min(0, minX) }
+        if maxY > DisplayItemLayer.bandHeight { minY = min(0, minY) }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 }
 

@@ -339,6 +339,8 @@ final class DisplayItemMounter {
             mounted[item.id] = layer
         }
         layer.placementStamp = stamp
+        // What reaches out of an item is over the one before it, whichever was shown first.
+        layer.zPosition = CGFloat(index)
         layer.isHidden = false
         let target = CGRect(
             x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)

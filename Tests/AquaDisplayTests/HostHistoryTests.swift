@@ -86,8 +86,8 @@ struct HostHistoryTests {
             let name = "row\(id)"
             switch kind {
             case .text:
-                // The background of the code it starts with reaches out of the item.
-                var styled = StyledText("code", font: .system(), style: TextRunStyle(backgroundColor: .tertiary))
+                // The marks and the background of what it starts with reach out of the item.
+                var styled = StyledText("code\u{302}\u{301}\u{303} กี่ g", font: .system(), style: TextRunStyle(backgroundColor: .tertiary))
                 styled.append(" " + text(6 + id % 30 + revision * 3), font: .system())
                 return TextItem(id: name, styledText: styled)
             case .long:
