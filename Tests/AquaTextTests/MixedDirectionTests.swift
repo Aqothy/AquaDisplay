@@ -123,8 +123,8 @@ struct MixedDirectionTests {
                 var shaper = LineShaper(layout, colors: TextColorMap(primary: color, secondary: color, tertiary: color))
                 defer { shaper.finish() }
                 let runs = CTLineGetGlyphRuns(shaper.shape(layout.lines[0], includeStyleIndex: false).line) as? [CTRun] ?? []
-                let drawn = runs.map { (CTRunGetAttributes($0) as NSDictionary)[kCTForegroundColorAttributeName as String] as! CGColor }
-                #expect(!drawn.isEmpty && drawn.allSatisfy { $0 == color })
+                let drawn = runs.map { (CTRunGetAttributes($0) as NSDictionary)[kCTForegroundColorAttributeName as String] as CFTypeRef? }
+                #expect(!drawn.isEmpty && drawn.allSatisfy { CFEqual($0, color) })
             }
         }
     }
