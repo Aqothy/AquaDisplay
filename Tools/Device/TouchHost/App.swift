@@ -69,7 +69,6 @@ final class ListController: UIViewController {
         for (index, name) in Self.modes.enumerated() {
             let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))
             button.accessibilityIdentifier = name
-            button.isAccessibilityElement = !["voiceover", "links"].contains(mode)
             button.addAction(
                 UIAction { [weak self] _ in
                     self?.link?.invalidate()
@@ -77,6 +76,8 @@ final class ListController: UIViewController {
                 }, for: .touchUpInside)
             view.addSubview(button)
         }
+        // VoiceOver starts on the first of them.
+        if ["voiceover", "links"].contains(mode) { view.accessibilityElements = [scrollView, state] }
         link = CADisplayLink(target: self, selector: #selector(frame))
         link?.add(to: .main, forMode: .common)
         NotificationCenter.default.addObserver(
@@ -125,8 +126,15 @@ final class ListController: UIViewController {
 
     @objc private func focusMoved(_ note: Notification) {
         let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject
-        guard let label = element?.accessibilityLabel else { return }  // Focus leaves an element first.
-        focused.append(label.split(separator: " ").prefix(2).joined(separator: " "))
+        guard element !== state, let label = element?.accessibilityLabel else { return }  // Focus leaves an element first.
+        let row = (element as? UIAccessibilityElement)?.accessibilityContainer as? UIAccessibilityElement
+        let isInRow = row.map { $0.accessibilityFrame.contains(element?.accessibilityFrame ?? .null) } ?? true
+        focused.append(label.split(separator: " ").prefix(2).joined(separator: " ") + (isInRow ? "" : " outside its row"))
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(), .init("org.aquadisplay.focus" as CFString), nil, nil, true)
+        guard mode == "links", label.hasPrefix("Link") else { return }
+        let count = controller.items.count
+        controller.replaceItems(count..<count, with: [Self.row(count, "arrives while VoiceOver is on a link")])
     }
 
     /// Where on the screen the ends of the selection are.

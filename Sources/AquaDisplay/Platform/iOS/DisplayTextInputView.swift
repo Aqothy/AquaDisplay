@@ -489,14 +489,15 @@
             guard let controller else { return [] }
             var old = element.links
             return controller.links(inItemAt: item.index).map { link in
-                // VoiceOver may be on one, and must open the address it said, so each stays with its address.
+                // VoiceOver may be on one, and must open the address it said, so each stays with its address. It is in its
+                // row, or VoiceOver would leave it for nothing when it is told of other rows.
                 let row =
                     old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
-                    ?? DisplayAccessibilityRow(accessibilityContainer: self)
+                    ?? DisplayAccessibilityRow(accessibilityContainer: element)
                 row.url = link.url
                 let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
                 let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
-                row.accessibilityFrameInContainerSpace = frame
+                row.accessibilityFrameInContainerSpace = frame.offsetBy(dx: -item.frame.minX, dy: -item.frame.minY)
                 row.accessibilityLabel = link.text
                 row.accessibilityTraits = .link
                 let point = rects.first ?? frame

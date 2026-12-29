@@ -148,31 +148,45 @@ import XCTest
         XCTAssertLessThan(Int(state("late")) ?? .max, 6)
     }
 
-    /// VoiceOver must read the rows and their buttons in order, also those below the screen. Siri turns it on, unless
-    /// `run.sh` already has, on a simulator.
+    /// VoiceOver must read the rows and their buttons in order, also those below the screen, until the buttons of the
+    /// first rows are used again for later ones.
     func testVoiceOverReadsRowsInOrder() {
         startVoiceOver(in: "voiceover")
-        // Until the buttons of the first rows are used again for later ones.
-        for _ in 0..<24 { app.swipeRight(velocity: .fast) }
-        let read = state("focused").split(separator: ",").map(String.init)
         let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
-        let first = read.first.flatMap(all.firstIndex) ?? 0
-        XCTAssertEqual(read, Array(all[first...].prefix(max(24, read.count))))
+        // Once, a second or two after an app opens, VoiceOver can start over.
+        while focused.last != "Fork 1" { _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1) }
+        let next = (all.firstIndex(of: "Fork 1") ?? 0) + 1
+        XCTAssertEqual(moveVoiceOver(by: .rightArrow, [.control, .option], times: 24), Array(all[next...].prefix(24)))
     }
 
-    /// Two fingers turn to what VoiceOver's swipes down go to next. As in Apple's text views, links must be there.
+    /// As in Apple's text views, VoiceOver's command for the next link must find those in the text, also while rows
+    /// arrive.
     func testVoiceOverGoesToLinks() {
         startVoiceOver(in: "links")
-        for _ in 0..<12 where !state("focused").contains("Link") {
-            app.rotate(.pi / 4, withVelocity: 2)
-            app.swipeDown(velocity: .fast)
+        func goToLinks(_ times: Int) -> [String] {
+            moveVoiceOver(by: XCUIKeyboardKey(rawValue: "l"), [.control, .option, .command], times: times)
         }
-        for _ in 0..<2 { app.swipeDown(velocity: .fast) }
-        let read = state("focused").split(separator: ",").map(String.init)
-        print("links read: \(read)")
-        // VoiceOver starts on a row that depends on the screen. Every odd one has a link.
-        let first = read.first?.split(separator: " ").last.flatMap { Int($0) } ?? 0
-        XCTAssertEqual(read.filter { $0.hasPrefix("Link") }, (0..<3).map { "Link \((first | 1) + 2 * $0)" })
+        _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1)
+        XCTAssertEqual(goToLinks(4), ["Link 1", "Link 3", "Link 5", "Link 7"])
+    }
+
+    /// What VoiceOver was on so far.
+    private var focused: [String] { state("focused").split(separator: ",").map(String.init) }
+
+    /// Presses the keys of a VoiceOver command `times` times, each once VoiceOver has done the last one, and returns
+    /// what it went to. The app tells of each, as reading its screen meanwhile would ask it for the elements that
+    /// VoiceOver is moving between. After a touch, XCTest would wait five seconds while VoiceOver is on.
+    private func moveVoiceOver(by key: XCUIKeyboardKey, _ flags: XCUIElement.KeyModifierFlags, times: Int) -> [String] {
+        let before = focused.count
+        for _ in 0..<times {
+            let moved = XCTDarwinNotificationExpectation(notificationName: "org.aquadisplay.focus")
+            app.typeKey(key, modifierFlags: flags)
+            guard XCTWaiter().wait(for: [moved], timeout: 5) == .completed else {
+                XCTFail("VoiceOver stopped after \(focused)")
+                break
+            }
+        }
+        return Array(focused.dropFirst(before))
     }
 
     private func startVoiceOver(in mode: String) {
@@ -195,6 +209,6 @@ import XCTest
         }
         // Shown the first time.
         let welcome = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts["VoiceOver Gestures"]
-        if welcome.waitForExistence(timeout: 2) { welcome.buttons.firstMatch.doubleTap() }
+        if welcome.exists { welcome.buttons.firstMatch.doubleTap() }
     }
 }

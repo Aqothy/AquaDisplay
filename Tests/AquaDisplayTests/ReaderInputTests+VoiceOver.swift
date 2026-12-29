@@ -447,7 +447,9 @@ extension ReaderInputTests {
 
         static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
             rotorLinks(rig.view.contentView).compactMap { $0 as? DisplayAccessibilityRow }.map { link in
-                (name(ofLink: link), link.accessibilityFrameInContainerSpace, { _ = link.accessibilityActivate() })
+                let row = (link.accessibilityContainer as? DisplayAccessibilityRow)?.accessibilityFrameInContainerSpace ?? .null
+                let frame = link.accessibilityFrameInContainerSpace.offsetBy(dx: row.minX, dy: row.minY)
+                return (name(ofLink: link), frame, { _ = link.accessibilityActivate() })
             }
         }
 
@@ -476,6 +478,8 @@ extension ReaderInputTests {
             let rows = Self.elements(rig)
             let links = rows.flatMap(\.links)
             #expect(links.count == 2)
+            // Or VoiceOver leaves a link for nothing when it is told of other rows.
+            #expect(links.map(\.accessibilityContainer) as NSArray == [rows[1], rows[3]])
             let rotor = try #require(rig.view.contentView.accessibilityCustomRotors?.first)
             func go(_ direction: UIAccessibilityCustomRotor.Direction, from element: NSObject) -> NSObject? {
                 let search = UIAccessibilityCustomRotorSearchPredicate()
