@@ -558,6 +558,26 @@ struct TextFormattingAndBridgeTests {
         #expect(styled.runs.contains { $0.style.linkIndex == 0 })
     }
 
+    /// Markdown's bold, italic, and code, alone and together. `UITextView` drops all of them if there are two.
+    @Test func markdownIntentsGetTheFontsOfTheTextView() throws {
+        let names = [".AppleSystemUIFont", ".AppleSystemUIFontDemi", "Menlo", "TimesNewRomanPSMT", "Georgia-Bold", "HelveticaNeue"]
+        for (name, bits) in names.flatMap({ name in (0..<UInt(8)).map { (name, $0) } }) {
+            let intent = InlinePresentationIntent(rawValue: bits)
+            let attributed = NSAttributedString(
+                string: "word",
+                attributes: [.font: CTFontCreateWithName(name as CFString, 16, nil), .inlinePresentationIntent: bits])
+            let font = try #require(StyledText(attributedString: attributed, defaultFont: TextTestFonts.body).runs.first).font
+            #expect(font.pointSize == 16)
+            if intent.contains(.code) { #expect(CTFontGetSymbolicTraits(font.font).contains(.traitMonoSpace)) }
+            #if canImport(AppKit)
+                let view = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 50))
+                view.textStorage?.setAttributedString(attributed)
+                let shown = try #require(view.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+                #expect(CTFontCopyPostScriptName(font.font) as String == shown.fontName, "\(name) as \(intent)")
+            #endif
+        }
+    }
+
     /// Colors that sRGB has stay exactly what they were, and others keep what sRGB would cut off.
     @Test func attributedColorsKeepTheirGamut() throws {
         let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))

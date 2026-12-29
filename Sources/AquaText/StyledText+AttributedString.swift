@@ -46,10 +46,11 @@ extension StyledText {
     /// text adapts automatically when appearance changes.
     ///
     /// Maps fonts (`NSFont`, `UIFont`, `CTFont`), Foundation `InlinePresentationIntent` (bold,
-    /// italic, strikethrough), foreground and background colors, single underline and
+    /// italic, code, strikethrough), foreground and background colors, single underline and
     /// strikethrough, links (`URL` or `String`), tracking and kern, baseline offset, and
     /// `NSParagraphStyle` or `CTParagraphStyle` alignment, indents, spacing, and tab interval.
-    /// Inline attachments (`NSTextAttachment`), strokes, and shadows are ignored.
+    /// Inline attachments (`NSTextAttachment`), strokes, shadows, line heights and spacing, tail indents, and tab
+    /// stops are ignored.
     ///
     /// - Parameters:
     ///   - attributedString: The source attributed string to convert.
@@ -98,7 +99,7 @@ extension StyledText {
                 let intent = InlinePresentationIntent(rawValue: rawIntent)
                 let bold = intent.contains(.stronglyEmphasized)
                 let italic = intent.contains(.emphasized)
-                if bold || italic { font = font.with(bold: bold, italic: italic) }
+                font = intent.contains(.code) ? font.forCode(bold: bold, italic: italic) : font.with(bold: bold, italic: italic)
                 if intent.contains(.strikethrough) { isStruck = true }
             }
 

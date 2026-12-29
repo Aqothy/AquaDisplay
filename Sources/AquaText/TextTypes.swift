@@ -72,8 +72,18 @@ public struct TextFont: Equatable, @unchecked Sendable {
         var traits: CTFontSymbolicTraits = []
         if bold { traits.insert(.traitBold) }
         if italic { traits.insert(.traitItalic) }
-        guard !traits.isEmpty,
-            let styled = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits)
+        return with(traits)
+    }
+
+    /// The fixed-width font that AppKit's text views use for inline code, which isn't italic if this font has none.
+    func forCode(bold: Bool, italic: Bool) -> TextFont {
+        let own = with(.traitMonoSpace).with(bold: bold, italic: italic)
+        if CTFontGetSymbolicTraits(own.font).contains(.traitMonoSpace) { return own }
+        return .monospaced(size: pointSize).with(bold: bold, italic: false)
+    }
+
+    private func with(_ traits: CTFontSymbolicTraits) -> TextFont {
+        guard !traits.isEmpty, let styled = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits)
         else { return self }
         return TextFont(font: styled)
     }
