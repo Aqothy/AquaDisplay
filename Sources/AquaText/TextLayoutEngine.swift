@@ -269,7 +269,7 @@ public enum TextLayoutEngine {
         }
         let trimmedRange = range.lowerBound..<trimmedEnd
         // The text before the line decides its order where text runs in both directions.
-        let origin = baseWritingDirection == nil ? range.lowerBound : LineShaper.contextStart(of: range.lowerBound, in: ns)
+        let origin = baseWritingDirection == nil ? range.lowerBound : LineShaper.paragraph(around: range, in: ns).lowerBound
         let lead = range.lowerBound - origin
         func makeLine(_ attributed: NSAttributedString) -> CTLine {
             guard lead > 0 else { return CTLineCreateWithAttributedString(attributed) }

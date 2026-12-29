@@ -158,7 +158,8 @@ public struct TextLayout: Sendable {
             lineIndex: index)
         if let cached = ShapedLineCache.shared.info(for: key) { return cached }
         let line = lines[index]
-        var shaper = LineShaper(index..<(index + 1), of: self)
+        var shaper = LineShaper(self)
+        defer { shaper.finish() }
         let (ctLine, origin) = shaper.shape(line, includeStyleIndex: true, includeLineBreak: false)
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
         let lineComplexBiDi = line.bidiIsRTL || ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
@@ -239,7 +240,8 @@ public struct TextLayout: Sendable {
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
         let line = lines[index]
         guard line.hasInlineDecorations else { return [] }
-        var shaper = LineShaper(index..<(index + 1), of: self)
+        var shaper = LineShaper(self)
+        defer { shaper.finish() }
         let ctLine = shaper.shape(line, includeStyleIndex: true).line
         var result: [TextDecoration] = []
         TextRenderer.appendInlineDecorations(

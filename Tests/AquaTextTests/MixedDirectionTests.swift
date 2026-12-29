@@ -89,6 +89,46 @@ struct MixedDirectionTests {
         }
     #endif
 
+    /// What decides the order of a line can be far away, such as the other bracket or the next letter.
+    @Test(arguments: 0..<UInt64(4))
+    func linesAreInTheOrderOfTheirWholeParagraph(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0x0DE5_0000 ^ seed)
+        let words = ["word", "שלום", "مرحبا", "(", ")", "[", "]", "12.5%", "-", "a:b", "\u{2067}", "\u{2069}", "\u{200F}"]
+        for _ in 0..<(3 * fuzzScale) {
+            let text = (0..<rng.int(in: 1..<30)).map { _ in
+                rng.pick(words) + String(repeating: rng.pick([" ", " 1", ". "]), count: rng.pick([1, 1, 2, 200]))
+                    + (rng.int(in: 0..<12) == 0 ? "\n" : "")
+            }.joined()
+            let layout = TextLayoutEngine.layout(StyledText(text, font: TextTestFonts.body), width: Self.width)
+            let whole = CTTypesetterCreateWithAttributedString(
+                NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): TextTestFonts.body.font]))
+            for (index, line) in layout.lines.enumerated() where !line.range.isEmpty {
+                let ours = layout.shapedLine(at: index).runs.flatMap { $0.isRightToLeft ? $0.range.reversed() : Array($0.range) }
+                let set = CTTypesetterCreateLine(whole, CFRange(location: line.range.lowerBound, length: line.range.count))
+                let theirs = (CTLineGetGlyphRuns(set) as? [CTRun] ?? []).flatMap { run in
+                    let range = Range(NSRange(location: CTRunGetStringRange(run).location, length: CTRunGetStringRange(run).length)) ?? 0..<0
+                    return CTRunGetStatus(run).contains(.rightToLeft) ? range.reversed() : Array(range)
+                }
+                let last = line.endsWithNewline ? line.range.upperBound - 1 : line.range.upperBound
+                #expect(ours.filter { $0 < last } == theirs.filter { $0 < last }, "\(line.range) of \(text.debugDescription)")
+            }
+        }
+    }
+
+    /// A paragraph stays shaped after it was drawn, with the colors that it had.
+    @Test func shapedParagraphsAreNotDrawnInOldColors() {
+        let layout = TextLayoutEngine.layout(StyledText("שלום word", font: TextTestFonts.body), width: Self.width)
+        for color in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)] {
+            for _ in 0..<2 {
+                var shaper = LineShaper(layout, colors: TextColorMap(primary: color, secondary: color, tertiary: color))
+                defer { shaper.finish() }
+                let runs = CTLineGetGlyphRuns(shaper.shape(layout.lines[0], includeStyleIndex: false).line) as? [CTRun] ?? []
+                let drawn = runs.map { (CTRunGetAttributes($0) as NSDictionary)[kCTForegroundColorAttributeName as String] as! CGColor }
+                #expect(!drawn.isEmpty && drawn.allSatisfy { $0 == color })
+            }
+        }
+    }
+
     /// A character of several parts, such as a flag or a letter with vowel signs, has one caret, and no point finds
     /// a place inside it.
     @Test(arguments: 0..<UInt64(4))

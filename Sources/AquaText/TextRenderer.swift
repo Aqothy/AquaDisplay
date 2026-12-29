@@ -40,7 +40,8 @@ public enum TextRenderer {
         let prepared = layout.prepared
         let ns = prepared.text as NSString
         let runs = prepared.runs
-        var shaper = LineShaper(visibleIndices, of: layout, colors: colors)
+        var shaper = LineShaper(layout, colors: colors)
+        defer { shaper.finish() }
         for lineIndex in visibleIndices {
             let line = layout.lines[lineIndex]
             let paraModel =

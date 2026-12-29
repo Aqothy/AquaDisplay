@@ -159,7 +159,7 @@ enum TextTestRender {
 extension TextLayout {
     /// `line` as Core Text sets it.
     func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil, includeStyleIndex: Bool = false) -> CTLine {
-        var shaper = LineShaper(lines.indices, of: self, colors: colors)
+        var shaper = LineShaper(self, colors: colors)
         return shaper.shape(line, includeStyleIndex: includeStyleIndex).line
     }
 }
