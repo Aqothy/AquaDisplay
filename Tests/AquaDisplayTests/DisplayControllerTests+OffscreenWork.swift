@@ -287,7 +287,7 @@ extension DisplayControllerTests {
         #expect(measured())
     }
 
-    @Test(arguments: ["update", "update with NaN size", "update to sized placeholder", "set"])
+    @Test(arguments: ["update", "update to sized placeholder", "set"])
     func anOffscreenItemThatChangesIsPreparedAgain(entryPoint: String) async throws {
         let (controller, host) = try await frameTickingController(rows: 5)
         controller.replaceItems(
@@ -302,9 +302,6 @@ extension DisplayControllerTests {
         let size = CGSize(width: 600, height: 400)
         switch entryPoint {
         case "update": controller.updateItems([(index: 6, item: taller)])
-        case "update with NaN size":
-            let unknown = CGSize(width: 600, height: CGFloat.nan)
-            controller.updateItems([(index: 6, item: taller)], sizes: ["far": unknown])
         case "update to sized placeholder":
             let placeholder = LazyPlaceholderItem(
                 id: "far", groupID: "far", sourceText: "src", expandedParts: ["x"], estimated: 400)

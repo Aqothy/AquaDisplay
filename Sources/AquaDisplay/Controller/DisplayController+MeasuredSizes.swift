@@ -40,9 +40,7 @@ extension DisplayController {
             if hasPrepared, preparedCache[id] != nil { continue }
             if hasMeasured, measuredItemSizes[id] != nil { continue }
             if let size = remembered.itemSizes[id]
-                ?? (hasGroups && item is any ExpandableDisplayItem ? remembered.groupSizes[item.groupID] : nil),
-                size.height.isFinite
-            {
+                ?? (hasGroups && item is any ExpandableDisplayItem ? remembered.groupSizes[item.groupID] : nil) {
                 updates.append((i, size))
             }
         }

@@ -58,16 +58,16 @@ extension DisplayController {
 
     private func noteMeasuredSizes(_ sizes: [String: CGSize]) {
         // Sharing the app's dictionary is free, but copying it takes milliseconds for a long list.
-        if measuredItemSizes.isEmpty || sizes.count == items.count, sizes.allSatisfy({ $1.height.isFinite && itemIndex.index(for: $0) != nil }) {
+        if measuredItemSizes.isEmpty || sizes.count == items.count, sizes.keys.allSatisfy({ itemIndex.index(for: $0) != nil }) {
             measuredItemSizes = sizes
         } else {
-            for (id, size) in sizes where size.height.isFinite && itemIndex.index(for: id) != nil { measuredItemSizes[id] = size }
+            for (id, size) in sizes where itemIndex.index(for: id) != nil { measuredItemSizes[id] = size }
         }
     }
 
     /// Updates item sizes in ``layout`` while keeping the viewport anchored to the current reading place.
     ///
-    /// Unknown IDs and non-finite heights are ignored.
+    /// Unknown IDs are ignored.
     public func setSizes(_ sizes: [String: CGSize]) {
         setSizes(indexed(sizes))
     }
@@ -100,8 +100,7 @@ extension DisplayController {
 
     private func indexed(_ sizes: [String: CGSize]) -> [(index: Int, size: CGSize)] {
         sizes.compactMap { id, size in
-            guard size.height.isFinite, let index = itemIndex.index(for: id) else { return nil }
-            return (index, size)
+            itemIndex.index(for: id).map { ($0, size) }
         }
     }
 
@@ -159,7 +158,7 @@ extension DisplayController {
                 discardedEntries.append(replaced)
             }
             let resolved =
-                sizes[id].flatMap { $0.height.isFinite ? $0 : nil } ?? preparedContent?.size
+                sizes[id] ?? preparedContent?.size
                 ?? (sameContent || keepsSizes ? previous.map { layout.size(at: $0) } : nil)
                 ?? measuredItemSizes[id] ?? (hasMatchingRemembered ? rememberedSizes?.size(for: item) : nil)
             newSizes.append(
@@ -238,7 +237,7 @@ extension DisplayController {
                             itemVersions[index] = nextContentVersion()
                             forgetSizes(of: items[index])
                             // A placeholder still needs expanding whatever its size.
-                            let hasSize = sizes[item.id]?.height.isFinite == true
+                            let hasSize = sizes[item.id] != nil
                             if preparedContent == nil, !hasSize || item is any ExpandableDisplayItem {
                                 needsPreparation = true
                             }

@@ -501,8 +501,9 @@ struct DisplayControllerTests {
     }
 
     @Test(arguments: ["set", "replace", "update"])
-    func aKnownSizeThatIsNotFiniteIsIgnored(entryPoint: String) {
-        func height(knownAs sizes: [String: CGSize]) -> CGFloat {
+    func aHeightNoRowCanHaveIsOnePoint(entryPoint: String) {
+        for unusable in [CGFloat.infinity, .nan, 0, -5] {
+            let sizes = ["a": CGSize(width: 600, height: unusable)]
             let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
             controller.setViewportWidth(600)
             let item = TestTextItem(id: "a", text: "words")
@@ -512,9 +513,8 @@ struct DisplayControllerTests {
             case "replace": controller.replaceItems(0..<1, with: [item], sizes: sizes)
             default: controller.updateItems([(0, item)], sizes: sizes)
             }
-            return controller.layout.size(at: 0).height
+            #expect(controller.layout.size(at: 0).height == 1, "\(unusable)")
         }
-        #expect(height(knownAs: ["a": CGSize(width: 600, height: CGFloat.infinity)]) == height(knownAs: [:]))
     }
 
     @Test func aGroupIsSavedOnlyOnceAllItsItemsAreMeasured() {

@@ -58,7 +58,7 @@ extension DisplayController {
         if isCurrent {
             measuredItemSizes[entry.itemID] = entry.size
             if layout.size(at: index) != entry.size {
-                if entry.size.height.isFinite { setSizes([(index, entry.size)], unseen: unseen) }
+                setSizes([(index, entry.size)], unseen: unseen)
             } else {
                 requestPlacement()
             }
@@ -198,7 +198,7 @@ extension DisplayController {
             if isUnseen(old, before: entry) { unseen.insert(target.index) }
             if let old { discarded.append(old) }
             measuredItemSizes[entry.itemID] = entry.size
-            if entry.size.height.isFinite { updates.append((target.index, entry.size)) }
+            updates.append((target.index, entry.size))
         }
         releaseOffMain(consume discarded)
         setSizes(updates, unseen: unseen)
@@ -646,7 +646,7 @@ extension DisplayController {
                     discarded.append(entry.content)
                     continue
                 }
-                if entry.size.height.isFinite { sizeUpdates.append((i, entry.size)) }
+                sizeUpdates.append((i, entry.size))
                 let delta = entry.size.height - layout.size(at: i).height
                 heightDeltaSum += abs(delta)
                 netHeightDelta += delta
