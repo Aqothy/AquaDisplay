@@ -24,20 +24,15 @@
     }
 
     final class DisplaySelectionRect: UITextSelectionRect {
-        private let frame: CGRect
-        private let isStart: Bool
-        private let isEnd: Bool
+        private let band: SelectionBand
 
-        init(_ frame: CGRect, isStart: Bool, isEnd: Bool) {
-            self.frame = frame
-            self.isStart = isStart
-            self.isEnd = isEnd
-        }
+        init(_ band: SelectionBand) { self.band = band }
 
-        override var rect: CGRect { frame }
-        override var writingDirection: NSWritingDirection { .natural }
-        override var containsStart: Bool { isStart }
-        override var containsEnd: Bool { isEnd }
+        override var rect: CGRect { band.rect }
+        /// Says which side of it the handles are on.
+        override var writingDirection: NSWritingDirection { band.isRightToLeft ? .rightToLeft : .leftToRight }
+        override var containsStart: Bool { band.isStart }
+        override var containsEnd: Bool { band.isEnd }
         override var isVertical: Bool { false }
     }
 
@@ -139,10 +134,9 @@
             from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int
         ) -> UITextPosition? {
             switch direction {
-            case .left:
-                return self.position(from: position, offset: -offset)
-            case .right:
-                return self.position(from: position, offset: offset)
+            case .left, .right:
+                let isBackward = storageDirection(of: .layout(direction), at: position) == .storage(.backward)
+                return self.position(from: position, offset: isBackward ? -offset : offset)
             case .up, .down:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
@@ -232,9 +226,8 @@
 
         func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
             guard let range = range as? DisplayTextRange, let controller else { return [] }
-            let items = controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, scrollX: scrollX)
-            return items.map { DisplaySelectionRect($0.rect, isStart: $0.isStart, isEnd: $0.isEnd) }
+            return controller.columnSelectionRects(from: range.from.position, to: range.to.position, scrollX: scrollX)
+                .map(DisplaySelectionRect.init)
         }
 
         func closestPosition(to point: CGPoint) -> UITextPosition? {
@@ -336,15 +329,22 @@
 
     // Clamp word and sentence tokenization to the current item or cell so double-tap does not bleed across items.
     extension DisplayTextInputView: UITextInputTokenizer {
+        /// Left and right as backward and forward, by the direction of the paragraph at `position`.
+        private func storageDirection(of direction: UITextDirection, at position: UITextPosition) -> UITextDirection {
+            guard direction == .layout(.left) || direction == .layout(.right) else { return direction }
+            let isRightToLeft = self.position(position).flatMap { controller?.isRightToLeft(at: $0) } ?? false
+            return .storage((direction == .layout(.left)) == isRightToLeft ? .forward : .backward)
+        }
+
         private func isBackward(_ direction: UITextDirection) -> Bool {
-            direction == .storage(.backward) || direction == .layout(.left)
-                || direction == .layout(.up)
+            direction == .storage(.backward) || direction == .layout(.up)
         }
 
         func rangeEnclosingPosition(
             _ position: UITextPosition, with granularity: UITextGranularity,
             inDirection direction: UITextDirection
         ) -> UITextRange? {
+            let direction = storageDirection(of: direction, at: position)
             guard granularity == .word || granularity == .sentence else {
                 return baseTokenizer.rangeEnclosingPosition(
                     position, with: granularity, inDirection: direction)
@@ -373,6 +373,7 @@
             _ position: UITextPosition, atBoundary granularity: UITextGranularity,
             inDirection direction: UITextDirection
         ) -> Bool {
+            let direction = storageDirection(of: direction, at: position)
             if granularity == .word || granularity == .sentence,
                 let pos = self.position(position),
                 let bounds = controller?.tokenBoundaryRange(for: pos)
@@ -390,6 +391,7 @@
             from position: UITextPosition, toBoundary granularity: UITextGranularity,
             inDirection direction: UITextDirection
         ) -> UITextPosition? {
+            let direction = storageDirection(of: direction, at: position)
             guard granularity == .word || granularity == .sentence else {
                 return baseTokenizer.position(
                     from: position, toBoundary: granularity, inDirection: direction)
@@ -417,6 +419,7 @@
             _ position: UITextPosition, withinTextUnit granularity: UITextGranularity,
             inDirection direction: UITextDirection
         ) -> Bool {
+            let direction = storageDirection(of: direction, at: position)
             if granularity == .word || granularity == .sentence,
                 let pos = self.position(position),
                 let bounds = controller?.tokenBoundaryRange(for: pos)

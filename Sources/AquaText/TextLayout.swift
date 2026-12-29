@@ -457,6 +457,15 @@ extension TextLayout {
         return CGRect(x: x, y: line.top, width: 2, height: line.height)
     }
 
+    /// The caret after the line before `utf16Offset`, if a line starts there: the two share an offset.
+    package func lineEnd(at utf16Offset: Int) -> (caret: CGRect, hasLineBreak: Bool)? {
+        guard let index = lineIndex(forUTF16Offset: utf16Offset), index > 0, lines[index].range.lowerBound == utf16Offset
+        else { return nil }
+        let line = lines[index - 1]
+        let x = caretX(forLocalOffset: line.range.count, inLineAt: index - 1)
+        return (CGRect(x: x, y: line.top, width: 2, height: line.height), line.endsWithNewline)
+    }
+
     /// Returns whether the line containing `utf16Offset` has a right-to-left base direction, or
     /// `nil` if the layout is empty.
     public func isRightToLeft(at utf16Offset: Int) -> Bool? {

@@ -506,7 +506,7 @@ struct DisplayControllerTests {
     @Test(arguments: [
         "one مرحبا two three", "مرحبا one two إلى three", "abc שלום 123 עולם def", "plain words only", "كلمات عربية فقط هنا",
     ])
-    func selectionBandsCoverOnlySelectedCharacters(text: String) {
+    func selectionBandsCoverOnlySelectedCharacters(text: String) throws {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(500)
         controller.setItems([TextItem(id: "a", text: text + "\n" + text), TextItem(id: "b", text: text)])
@@ -540,7 +540,10 @@ struct DisplayControllerTests {
                 let isRTL = (controller.preparedEntry(forItemID: places[start].itemID)?.content as? any SelectablePreparedItem)?.isRightToLeft(at: places[start].offset) == true
                 let (first, last) = (bands.filter { $0.rect.minY == from.minY }, bands.filter { $0.rect.minY == to.minY })
                 #expect(first.contains { isRTL ? $0.rect.minX == column.minX : $0.rect.maxX == column.maxX })
-                #expect(to.minX == column.minX || last.contains { isRTL ? $0.rect.maxX == column.maxX : $0.rect.minX == column.minX })
+                // Up to the start of a line, nothing on it is selected, and the handle is on the line before.
+                let before = TextPosition(itemID: places[end].itemID, offset: max(0, places[end].offset - 1))
+                let startsLine = try #require(controller.caretRect(for: before)).minY < to.minY
+                #expect(startsLine ? last.isEmpty : last.contains { isRTL ? $0.rect.maxX == column.maxX : $0.rect.minX == column.minX })
             }
         }
     }

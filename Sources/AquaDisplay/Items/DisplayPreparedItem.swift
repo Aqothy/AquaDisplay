@@ -187,6 +187,14 @@ extension SelectablePreparedItem {
         return nil
     }
 
+    /// The caret after the line before `utf16Offset`, if a line starts there.
+    func lineEnd(at utf16Offset: Int) -> (caret: CGRect, hasLineBreak: Bool)? {
+        guard let segment = textSegments.first(where: { utf16Offset > $0.start && utf16Offset <= $0.end }),
+            let end = segment.layout.lineEnd(at: utf16Offset - segment.start)
+        else { return nil }
+        return (end.caret.offsetBy(dx: segment.origin.x, dy: segment.origin.y), end.hasLineBreak)
+    }
+
     /// Returns whether the line containing `utf16Offset` has a right-to-left base writing direction.
     public func isRightToLeft(at utf16Offset: Int) -> Bool {
         for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {

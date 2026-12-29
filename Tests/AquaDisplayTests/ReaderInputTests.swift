@@ -945,6 +945,64 @@ struct ReaderInputTests {
             }
         }
 
+        /// Where the handles go, and what is left and right of a caret, in paragraphs of either direction.
+        @Test(arguments: 0..<UInt64(3 * scale))
+        func handlesAndDirectionsMatchUITextView(seed: UInt64) async throws {
+            var rng = TestRNG(seed: 0x0D1E_0000 ^ seed)
+            let (font, words) = (UIFont.systemFont(ofSize: 16), ["word", "Hi!", "a-b", "é", "日本", "שלום", "עולם", "ה-ו", "مرحبا"])
+            for _ in 0..<6 {
+                // `UITextView` goes by the direction of the first paragraph everywhere, so here all have the same.
+                let start = rng.pick(["a", "ש"])
+                let text = start + (0..<rng.int(in: 1..<14)).map { _ in rng.pick(words) + (rng.int(in: 0..<8) == 0 ? "\n" + start : " ") }.joined() + "."
+                let native = UITextView(frame: CGRect(x: 0, y: 0, width: 220, height: 2_000))
+                native.textContainerInset = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+                native.textContainer.lineFragmentPadding = 0
+                (native.text, native.font) = (text, font)
+                native.textLayoutManager.map { $0.ensureLayout(for: $0.documentRange) }
+                let rig = await Self.makeRig([TextItem(id: "a", text: text, font: TextFont(font: font))])
+                defer { rig.detach() }
+                let input = rig.view.contentView
+                func theirs(_ offset: Int) throws -> UITextPosition { try #require(native.position(from: native.beginningOfDocument, offset: offset)) }
+                func ours(_ offset: Int) -> UITextPosition { Self.position(TextPosition(itemID: "a", offset: offset)) }
+                func offset(_ position: UITextPosition?, in view: any UITextInput) -> Int? {
+                    position.map { view.offset(from: view.beginningOfDocument, to: $0) }
+                }
+                // Beside right-to-left text, `UITextView` can also wrap a line whose last space doesn't fit.
+                let isWrappedAlike = try (0..<text.utf16.count).allSatisfy {
+                    abs(native.caretRect(for: try theirs($0)).midY - input.caretRect(for: ours($0)).midY) < 10
+                }
+                guard isWrappedAlike else { continue }
+                for _ in 0..<12 {
+                    let ends = [rng.int(in: 0..<text.utf16.count), rng.int(in: 0..<text.utf16.count)].sorted()
+                    guard ends[0] < ends[1] else { continue }
+                    func handles(_ rects: [UITextSelectionRect]) throws -> [CGPoint] {
+                        let first = try #require(rects.first { $0.containsStart })
+                        let last = try #require(rects.first { $0.containsEnd })
+                        return [
+                            CGPoint(x: first.writingDirection == .rightToLeft ? first.rect.maxX : first.rect.minX, y: first.rect.midY),
+                            CGPoint(x: last.writingDirection == .rightToLeft ? last.rect.minX : last.rect.maxX, y: last.rect.midY),
+                        ]
+                    }
+                    let mine = try handles(input.selectionRects(for: try #require(input.textRange(from: ours(ends[0]), to: ours(ends[1])))))
+                    let (from, to) = (try theirs(ends[0]), try theirs(ends[1]))
+                    let range = try #require(native.textRange(from: from, to: to))
+                    let apples = try handles(native.selectionRects(for: range))
+                    let isClose = zip(mine, apples).allSatisfy { abs($0.x - $1.x) < 1.5 && abs($0.y - $1.y) < 10 }
+                    #expect(isClose, "\(mine), not \(apples), for \(ends) of \(text.debugDescription)")
+                    let at = ends[0]
+                    for direction in [UITextLayoutDirection.left, .right] {
+                        let moved = offset(input.position(from: ours(at), in: direction, offset: 1), in: input)
+                        // At the end of the text, `UITextView` stays.
+                        #expect(try (moved ?? at) == offset(native.position(from: theirs(at), in: direction, offset: 1), in: native))
+                        let word = offset(input.tokenizer.position(from: ours(at), toBoundary: .word, inDirection: .layout(direction)), in: input)
+                        let expected = offset(
+                            native.tokenizer.position(from: try theirs(at), toBoundary: .word, inDirection: .layout(direction)), in: native)
+                        #expect(word == expected, "\(direction.rawValue) from \(at) in \(text.debugDescription)")
+                    }
+                }
+            }
+        }
+
         /// A character is under both of its halves, also where the caret after it is nearer.
         @Test
         func pointsFindTheCharacterUnderThem() async throws {

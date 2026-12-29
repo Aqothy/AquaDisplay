@@ -505,8 +505,7 @@ struct SelectionEditTests {
         let position = TextPosition(itemID: "a", offset: end)
         let y = try #require(controller.caretRect(for: position)).midY
         let bands = controller.columnSelectionRects(from: TextPosition(itemID: "a", offset: 0), to: position)
-        #expect(bands.last?.isEnd == true && bands.last?.rect.width == 0)
-        #expect(bands.dropLast().allSatisfy { $0.rect.maxY < y })
+        #expect(bands.filter(\.isEnd).count == 1 && bands.allSatisfy { $0.rect.width > 0 && $0.rect.maxY < y })
     }
 
     /// A selection from one column to the next covers both, also where each mixes directions.

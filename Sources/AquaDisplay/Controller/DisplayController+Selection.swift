@@ -680,136 +680,6 @@ extension DisplayController {
         return nil
     }
 
-    /// Returns coalesced column-width selection bands tagged with `isStart` and `isEnd` handle
-    /// flags for UIKit's `UITextInput` selection rects.
-    ///
-    /// Bands break only at non-selectable items, so UIKit receives one rect per break rather than
-    /// per line on giant selections. Pass `firstOnly: true` to stop at the first rectangle.
-    ///
-    /// On multi-column layouts (such as ``WaterfallLayout``), falls back to exact per-item
-    /// ``selectionRects(from:to:scrollX:)``.
-    func columnSelectionRects(
-        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 },
-        firstOnly: Bool = false
-    ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
-        guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
-            first <= last
-        else { return [] }
-        let firstFrame = layout.frame(forItemAt: first)
-        let lastFrame = layout.frame(forItemAt: last)
-        let isSingleColumn = layout is ListLayout || first == last
-        guard isSingleColumn else {
-            if firstOnly {
-                let startBound = (index: first, offset: start.offset)
-                let endBound = (index: last, offset: end.offset)
-                for i in first...last where isSelectable(at: i) {
-                    if let rect = selectionRects(
-                        inItemAt: i, start: startBound, end: endBound, scrollX: scrollX
-                    ).first {
-                        return [(rect: rect, isStart: i == first, isEnd: i == last)]
-                    }
-                }
-                return []
-            }
-            let rects = selectionRects(from: start, to: end, scrollX: scrollX)
-            let startLen = selectableLength(ofItemAt: first) ?? 0
-            let hasStart =
-                !selectionRects(
-                    from: start, to: TextPosition(itemID: start.itemID, offset: startLen),
-                    scrollX: scrollX
-                ).isEmpty
-            let hasEnd =
-                !selectionRects(
-                    from: TextPosition(itemID: end.itemID, offset: 0), to: end, scrollX: scrollX
-                ).isEmpty
-            return rects.enumerated().map { idx, rect in
-                (
-                    rect: rect, isStart: hasStart && idx == 0,
-                    isEnd: hasEnd && idx == rects.count - 1
-                )
-            }
-        }
-        let (left, right) = (firstFrame.minX, firstFrame.maxX)
-        func endpoint(
-            _ p: TextPosition, ofItemAt index: Int
-        ) -> (caret: CGRect, x: CGFloat, rtl: Bool, mixedLine: TextLayout.MixedLine?)? {
-            guard let (content, dx, region) = selectableContent(ofItemAt: index, scrollX: scrollX),
-                let caret = caretRect(at: p.offset, ofItemAt: index, in: content, dx: dx)
-            else { return nil }
-            let low = index == first ? start.offset : 0
-            let line = content.mixedLine(at: p.offset, selected: low..<max(low, index == last ? end.offset : .max))
-                .map { line in
-                    let (low, high) = region.map { ($0.minX, $0.maxX) } ?? (left, right)
-                    return line.shifted { min(max($0 + dx, low), high) }
-                }
-            return (caret, min(max(caret.minX, left), right), content.isRightToLeft(at: p.offset), line)
-        }
-        /// Highlights `band` for a selection that starts at `startX` or ends at `endX` on it. On a line
-        /// that mixes directions, highlights the selected text where it is drawn, and the space from the
-        /// line to the column's `edge`.
-        func highlight(
-            _ band: CGRect, _ line: TextLayout.MixedLine?, to edge: CGFloat? = nil, startX: CGFloat? = nil,
-            endX: CGFloat? = nil
-        ) -> [(rect: CGRect, isStart: Bool, isEnd: Bool)] {
-            guard let line else { return [(band, startX != nil, endX != nil)] }
-            var spans = line.highlight
-            let (lineLeft, lineRight) = (line.extent.lowerBound, line.extent.upperBound)
-            if edge == left { spans.append(min(left, lineLeft)...lineLeft) }
-            if edge == right { spans.append(lineRight...max(lineRight, right)) }
-            var pieces = spans.filter { $0.lowerBound < $0.upperBound }.map {
-                CGRect(x: $0.lowerBound, y: band.minY, width: $0.upperBound - $0.lowerBound, height: band.height)
-            }
-            if pieces.isEmpty { pieces = [CGRect(x: startX ?? endX ?? band.minX, y: band.minY, width: 0, height: band.height)] }
-            func nearest(_ x: CGFloat) -> Int? {
-                func distance(_ i: Int) -> CGFloat { min(abs(pieces[i].minX - x), abs(pieces[i].maxX - x)) }
-                return pieces.indices.min { distance($0) < distance($1) }
-            }
-            let (startPiece, endPiece) = (startX.flatMap(nearest), endX.flatMap(nearest))
-            return pieces.indices.map { (pieces[$0], $0 == startPiece, $0 == endPiece) }
-        }
-        let (from, to) = (endpoint(start, ofItemAt: first), endpoint(end, ofItemAt: last))
-        if let from, let to, abs(from.caret.minY - to.caret.minY) < 0.5 {
-            let band = CGRect(
-                x: min(from.x, to.x), y: from.caret.minY, width: abs(to.x - from.x), height: from.caret.height)
-            let isOneLine = from.mixedLine?.range == to.mixedLine?.range
-            return highlight(band, isOneLine ? from.mixedLine : nil, startX: from.x, endX: to.x)
-        }
-        var result: [(rect: CGRect, isStart: Bool, isEnd: Bool)] = []
-        if let from {
-            let (x0, x1) = from.rtl ? (left, from.x) : (from.x, right)
-            result = highlight(
-                CGRect(x: x0, y: from.caret.minY, width: x1 - x0, height: from.caret.height),
-                from.mixedLine, to: from.rtl ? left : right, startX: from.x)
-            if firstOnly { return result }
-        }
-        let bandsBottom = to?.caret.minY ?? lastFrame.maxY
-        var top = from?.caret.maxY ?? firstFrame.minY
-        func band(to bottom: CGFloat) {
-            if bottom > top {
-                result.append(
-                    (
-                        CGRect(x: left, y: top, width: right - left, height: bottom - top), false,
-                        false
-                    ))
-            }
-        }
-        for i in first...last where !isSelectable(at: i) {
-            let itemFrame = layout.frame(forItemAt: i)
-            band(to: min(itemFrame.minY, bandsBottom))
-            if firstOnly, !result.isEmpty { return result }
-            top = max(top, itemFrame.maxY)
-        }
-        band(to: bandsBottom)
-        if firstOnly, !result.isEmpty { return result }
-        if let to {
-            let (x0, x1) = to.rtl ? (to.x, right) : (left, to.x)
-            result += highlight(
-                CGRect(x: x0, y: to.caret.minY, width: x1 - x0, height: to.caret.height),
-                to.mixedLine, to: to.rtl ? right : left, endX: to.x)
-        }
-        return result
-    }
-
     /// Returns highlight rectangles in document coordinates for the current ``selection``, or an
     /// empty array when no selection is active.
     ///
@@ -836,7 +706,7 @@ extension DisplayController {
         return caretRect(at: position.offset, ofItemAt: i, in: content, dx: dx)
     }
 
-    private func caretRect(
+    func caretRect(
         at offset: Int, ofItemAt index: Int, in content: any SelectablePreparedItem, dx: CGFloat
     ) -> CGRect? {
         let frame = layout.frame(forItemAt: index)
@@ -849,7 +719,7 @@ extension DisplayController {
 
     /// The prepared text of a selectable item, where its x-coordinates start in the document, and the
     /// region it scrolls in, if any.
-    private func selectableContent(
+    func selectableContent(
         ofItemAt index: Int, scrollX: (String) -> CGFloat
     ) -> (content: any SelectablePreparedItem, dx: CGFloat, region: CGRect?)? {
         guard isSelectable(at: index), let entry = preparedCache[items[index].id],
