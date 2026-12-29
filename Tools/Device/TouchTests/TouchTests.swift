@@ -7,6 +7,21 @@ import XCTest
 
     override func setUp() { continueAfterFailure = false }
 
+    private static var usesVoiceOver = false
+
+    /// No other test works with VoiceOver, so its tests come last, and it goes off after them, also if an earlier run left
+    /// it on. If it went off between them, it could stay silent when it comes on again seconds later.
+    override class func tearDown() {
+        #if !targetEnvironment(simulator)
+            MainActor.assumeIsolated {
+                guard usesVoiceOver else { return }
+                XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Turn off VoiceOver")
+                XCTAssert(TouchTests().waits(20) { $0.contains("voiceover=false") }, "VoiceOver is still on")
+            }
+        #endif
+        super.tearDown()
+    }
+
     /// Shows a new list. Launching the app takes longer than most tests, so they share one.
     private func show(_ mode: String) {
         if app.state != .runningForeground { app.launch() }
@@ -209,13 +224,7 @@ import XCTest
         app.launchArguments = ["-mode", mode]
         app.launch()
         wait(for: "ready=\(mode)")
-        #if !targetEnvironment(simulator)
-            // Also if an earlier run left it on, as no other test works with it.
-            addTeardownBlock { @MainActor in
-                XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Turn off VoiceOver")
-                self.wait(for: "voiceover=false", timeout: 20)
-            }
-        #endif
+        Self.usesVoiceOver = true
         if state("voiceover") == "false" {
             XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Turn on VoiceOver")
             wait(for: "voiceover=true", timeout: 20)
