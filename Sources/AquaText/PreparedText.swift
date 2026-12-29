@@ -251,7 +251,7 @@ public final class PreparedText: Sendable {
         var hasInlineDecorations = false
         var hasTabs = false
         var hasCustomShaping = false
-        private var backgroundInsets = TextEdgeInsets.zero
+        private var backgroundInsets: TextEdgeInsets?
         /// How far the baseline goes up and down.
         private var (raise, drop) = (CGFloat(0), CGFloat(0))
         init(_ runSlice: Range<Int>, of runs: [StyledRun]) {
@@ -265,8 +265,9 @@ public final class PreparedText: Sendable {
                 if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
                 (raise, drop) = (max(raise, s.baselineOffset), max(drop, -s.baselineOffset))
                 if s.backgroundColor != nil {
-                    backgroundInsets.vertical = max(backgroundInsets.vertical, s.backgroundInsets.vertical)
-                    backgroundInsets.horizontal = max(backgroundInsets.horizontal, s.backgroundInsets.horizontal)
+                    let (widest, own) = (backgroundInsets ?? .zero, s.backgroundInsets)
+                    backgroundInsets = TextEdgeInsets(
+                        horizontal: max(widest.horizontal, own.horizontal), vertical: max(widest.vertical, own.vertical))
                 }
                 tables.append(FontWidthTable.table(for: run.font))
             }

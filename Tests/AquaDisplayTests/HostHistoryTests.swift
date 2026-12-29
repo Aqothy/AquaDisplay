@@ -86,7 +86,10 @@ struct HostHistoryTests {
             let name = "row\(id)"
             switch kind {
             case .text:
-                return TextItem(id: name, text: text(6 + id % 30 + revision * 3), insets: DisplayEdgeInsets(all: 4))
+                // The background of the code it starts with reaches out of the item.
+                var styled = StyledText("code", font: .system(), style: TextRunStyle(backgroundColor: .tertiary))
+                styled.append(" " + text(6 + id % 30 + revision * 3), font: .system())
+                return TextItem(id: name, styledText: styled)
             case .long:
                 // Taller than one raster band, so an edit redraws only some of its bands.
                 return TextItem(id: name, text: text(280 + revision), insets: DisplayEdgeInsets(all: 4))

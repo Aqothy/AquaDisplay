@@ -50,16 +50,15 @@ extension DisplayPreparedItem {
 
     public func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { 0 }
 
-    /// Clamps `rect` to `itemSize` on integral point boundaries and aligns multi-tile bounds to
-    /// origin `0` along tiled axes so band tiling stays consistent.
-    static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize) -> CGRect {
-        let itemRect = CGRect(
-            x: 0, y: 0, width: max(0, itemSize.width), height: max(0, itemSize.height))
-        guard !itemRect.isEmpty else { return .zero }
+    /// Clamps `rect` to `itemSize`, and `sides` past it, on integral point boundaries and aligns multi-tile bounds to
+    /// its corner along tiled axes so band tiling stays consistent.
+    static func clampPaintedBounds(_ rect: CGRect, in itemSize: CGSize, sides: CGFloat) -> CGRect {
+        guard itemSize.width > 0, itemSize.height > 0 else { return .zero }
+        let itemRect = CGRect(origin: .zero, size: itemSize).insetBy(dx: -ceil(sides), dy: 0)
         var clipped = rect.integral.intersection(itemRect)
         guard !clipped.isNull, !clipped.isEmpty else { return .zero }
         if clipped.maxX > DisplayItemLayer.bandWidth {
-            clipped = CGRect(x: 0, y: clipped.minY, width: clipped.maxX, height: clipped.height)
+            clipped = CGRect(x: itemRect.minX, y: clipped.minY, width: clipped.maxX - itemRect.minX, height: clipped.height)
         }
         if clipped.maxY > DisplayItemLayer.bandHeight {
             clipped = CGRect(x: clipped.minX, y: 0, width: clipped.width, height: clipped.maxY)
@@ -68,16 +67,16 @@ extension DisplayPreparedItem {
     }
 
     /// Computes tight ``paintedBounds(in:)`` around `layout` positioned at `origin`, with room for what its glyphs and
-    /// backgrounds paint outside of their lines.
+    /// backgrounds paint outside of their lines. A background can also reach past the item's sides.
     public static func tightTextBounds(_ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize) -> CGRect {
         guard !layout.lines.isEmpty else { return .zero }
         let overhang = layout.prepared.overhang
-        let left = max(0, origin.x + layout.minX - overhang.sides)
-        let right = min(itemSize.width, origin.x + layout.size.width + overhang.sides)
+        let left = max(-overhang.backgroundSides, origin.x + layout.minX - overhang.sides)
+        let right = min(itemSize.width + overhang.backgroundSides, origin.x + layout.size.width + overhang.sides)
         let top = origin.y - overhang.above
         return clampPaintedBounds(
             CGRect(x: left, y: top, width: max(0, right - left), height: origin.y + layout.size.height + overhang.below - top),
-            in: itemSize)
+            in: itemSize, sides: overhang.backgroundSides)
     }
 }
 

@@ -47,6 +47,8 @@ package struct GlyphOverhang: Sendable {
     package private(set) var below: CGFloat = 2
     /// Past either side. Infinite if not known: then a line paints as wide as its item is, which only takes memory.
     package private(set) var sides: CGFloat = 2
+    /// How far backgrounds alone reach past either side, or 0 without any.
+    package private(set) var backgroundSides: CGFloat = 0
 
     init() {}
 
@@ -54,7 +56,7 @@ package struct GlyphOverhang: Sendable {
     /// lower, with backgrounds that reach `backgroundInsets` past their text.
     init(
         of tables: [FontWidthTable], hasTallGlyphs: Bool, fixedLineHeight: CGFloat?,
-        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInsets: TextEdgeInsets = .zero
+        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInsets: TextEdgeInsets? = nil
     ) {
         for table in tables {
             // What any script, or three stacked marks, needs in the system's fonts.
@@ -63,7 +65,10 @@ package struct GlyphOverhang: Sendable {
                 above: table.overhang.above + 0.5 * size, below: table.overhang.below + 0.8 * size,
                 sides: hasTallGlyphs || table.hasASCIILigatures ? .infinity : table.overhang.sides)
         }
-        formMax(above: backgroundInsets.vertical + 1, below: backgroundInsets.vertical + 1, sides: backgroundInsets.horizontal + 1)
+        if let backgroundInsets {
+            backgroundSides = backgroundInsets.horizontal + 1
+            formMax(above: backgroundInsets.vertical + 1, below: backgroundInsets.vertical + 1, sides: backgroundSides)
+        }
         if let fixedLineHeight {
             // Text is centered in its line, so it leaves a line that is too low on both sides.
             var metrics = lineMetrics.reduce(into: LineFontMetrics.zero) { $0.formMax($1) }
@@ -90,7 +95,10 @@ package struct GlyphOverhang: Sendable {
         }
     }
 
-    mutating func formMax(_ other: GlyphOverhang) { formMax(above: other.above, below: other.below, sides: other.sides) }
+    mutating func formMax(_ other: GlyphOverhang) {
+        formMax(above: other.above, below: other.below, sides: other.sides)
+        backgroundSides = max(backgroundSides, other.backgroundSides)
+    }
 
     private mutating func formMax(above: CGFloat, below: CGFloat, sides: CGFloat) {
         self.above = max(self.above, above)

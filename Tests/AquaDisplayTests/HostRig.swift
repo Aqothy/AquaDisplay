@@ -472,7 +472,10 @@ struct HostSnapshot {
                 canvas.setFillColor(color)
                 canvas.fill(slot.frame)
             }
-            canvas.clip(to: CGRect(origin: .zero, size: frame.size))
+            // Backgrounds of text may reach out of the item's sides, and antialiasing a little further.
+            let backgrounds = ((content as? any SelectablePreparedItem)?.textSegments ?? []).flatMap(\.layout.prepared.runs)
+                .compactMap { $0.style.backgroundColor == nil ? nil : $0.style.backgroundInsets.horizontal + 1 }
+            canvas.clip(to: CGRect(origin: .zero, size: frame.size).insetBy(dx: -(backgrounds.max() ?? 0), dy: 0))
             if !selected.isEmpty, let selectable = content as? any SelectablePreparedItem {
                 canvas.setFillColor(context.appearance.selectionColor)
                 canvas.fill(selectable.selectionRects(for: selected))

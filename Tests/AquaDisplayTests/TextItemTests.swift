@@ -202,7 +202,7 @@ struct TextItemTests {
             let outside = (0..<rows).contains { y in
                 let row = pixels[(y * perRow)..<((y + 1) * perRow)]
                 let scale = CGFloat(perRow) / 800
-                return row.prefix(Int(bounds.minX * scale)).contains { $0 != 0 } || row.dropFirst(Int(bounds.maxX * scale)).contains { $0 != 0 }
+                return row.prefix(max(0, Int(bounds.minX * scale))).contains { $0 != 0 } || row.dropFirst(Int(bounds.maxX * scale)).contains { $0 != 0 }
             }
             #expect(!outside, "\(name) \(bounds)")
         }
