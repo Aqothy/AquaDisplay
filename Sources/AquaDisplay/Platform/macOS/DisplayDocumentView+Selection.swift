@@ -20,8 +20,6 @@
         }
 
         private static let lineScrollDistance: CGFloat = 40
-        private static let pageScrollFraction: CGFloat = 0.9
-        private static let fallbackPageHeight: CGFloat = 400
         private static let dragThreshold: CGFloat = 3
         private static let autoscrollDelay: TimeInterval = 0.1
         private static let autoscrollPeriod: TimeInterval = 0.05
@@ -338,8 +336,8 @@
         }
 
         private var pageScrollDistance: CGFloat {
-            let height = viewport?.visibleHeight ?? Self.fallbackPageHeight
-            return max(Self.lineScrollDistance, (height * Self.pageScrollFraction).rounded(.down))
+            guard let viewport, let scrollView = enclosingScrollView else { return 0 }
+            return max(scrollView.verticalLineScroll, viewport.visibleHeight - scrollView.verticalPageScroll)
         }
 
         private func scrollBy(deltaY: CGFloat) {

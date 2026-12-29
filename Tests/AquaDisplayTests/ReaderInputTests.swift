@@ -612,7 +612,8 @@ struct ReaderInputTests {
             view.keyDown(with: try Self.key("\u{F700}", code: 126, modifiers: .function))
             #expect(view.viewportTop == 0)
             view.keyDown(with: try Self.key(" ", code: 49))
-            #expect(view.viewportTop == 270)
+            // As NSScrollView scrolls by a page.
+            #expect(view.viewportTop == rig.scrollView.contentSize.height - rig.scrollView.verticalPageScroll)
             view.keyDown(with: try Self.key(" ", code: 49, modifiers: .shift))
             #expect(view.viewportTop == 0)
             view.doCommand(by: #selector(NSResponder.scrollToEndOfDocument(_:)))
