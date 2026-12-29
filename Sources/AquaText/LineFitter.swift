@@ -103,7 +103,7 @@ struct LineFitter {
 
     private mutating func emit(
         _ start: Int, _ end: Int, visibleWidth: Double, metrics: LineFontMetrics, isHardBreak: Bool,
-        nextBiDiIsRTL: Bool? = nil
+        nextBiDiIsRTL: Bool? = nil, columnWidth: CGFloat = 0
     ) {
         if hasSpecialEmit {
             emitSpecial(
@@ -127,7 +127,7 @@ struct LineFitter {
                 range: (base + start)..<(base + end), paragraphIndex: paragraphIndex,
                 gapAbove: gapAbove,
                 isParagraphStart: isFirstLine, endsWithNewline: isHardBreak,
-                hasInlineDecorations: hasInlineDecorations, bidiIsRTL: bidiIsRTL))
+                hasInlineDecorations: hasInlineDecorations, columnWidth: columnWidth, bidiIsRTL: bidiIsRTL))
         maxWidth = max(maxWidth, indent + lineWidth)
         y += lineHeight
         isFirstLine = false
@@ -293,7 +293,7 @@ struct LineFitter {
             if !wraps || (hard.visibleWidth.isFinite && Double(hard.visibleWidth) <= availableWidth) {
                 emit(
                     start, end, visibleWidth: Double(hard.visibleWidth), metrics: hard.metrics,
-                    isHardBreak: hard.isHardBreak)
+                    isHardBreak: hard.isHardBreak, columnWidth: hard.columnWidth)
             } else {
                 _ = breakWithCoreText(from: start, past: end)
             }

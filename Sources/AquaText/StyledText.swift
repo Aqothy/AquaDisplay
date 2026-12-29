@@ -108,6 +108,22 @@ public struct StyledText: Equatable, Sendable {
         append(string, font: font, style: style)
     }
 
+    init(code: String, font: TextFont, tabInterval: CGFloat, colorSpans: [TextColorSpan], defaultColor: TextColor) {
+        text = code
+        length = code.utf16.count
+        var end = 0
+        func append(to next: Int, _ color: TextColor) {
+            guard next > end else { return }
+            runs.append(StyledRun(range: end..<next, font: font, style: TextRunStyle(color: color), tabInterval: tabInterval))
+            end = next
+        }
+        for span in colorSpans where span.range.lowerBound >= end && span.range.upperBound <= length {
+            append(to: span.range.lowerBound, defaultColor)
+            append(to: span.range.upperBound, span.color)
+        }
+        append(to: length, defaultColor)
+    }
+
     /// Appends `string`, coalescing into the trailing run when font, style, and tab interval match.
     public mutating func append(
         _ string: String, font: TextFont, style: TextRunStyle = TextRunStyle(),

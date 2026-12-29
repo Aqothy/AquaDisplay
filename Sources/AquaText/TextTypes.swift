@@ -287,22 +287,22 @@ public struct TextLine: Equatable, Sendable {
     public let x: CGFloat
     /// Visible width in points, excluding trailing whitespace.
     public let width: CGFloat
+    /// The width of each character if all are equally wide, as in most lines of code, or 0. Then a place on the line
+    /// needs no Core Text, which takes half a second for a line of 1 MB.
+    let columnWidth: CGFloat
     private let packedHeight: Float
     private let packedGapAbove: Float
     private let start: Int32
     private let end: Int32
     private let packedParagraphIndex: Int32
-    private let byteStart: Int32
-    private let byteEnd: Int32  // -1 when the line has no ASCII byte range
     private let flags: UInt8
 
     private static let paragraphStartFlag: UInt8 = 1
     private static let newlineFlag: UInt8 = 2
     private static let inlineDecorationsFlag: UInt8 = 4
-    private static let tabsFlag: UInt8 = 8
-    private static let rtlFlag: UInt8 = 16
-    private static let truncatedFlag: UInt8 = 32
-    private static let justifiedFlag: UInt8 = 64
+    private static let rtlFlag: UInt8 = 8
+    private static let truncatedFlag: UInt8 = 16
+    private static let justifiedFlag: UInt8 = 32
 
     public var height: CGFloat { CGFloat(packedHeight) }
     /// Vertical gap inserted above this line (paragraph spacing or line spacing), in points.
@@ -313,14 +313,11 @@ public struct TextLine: Equatable, Sendable {
     public var isParagraphStart: Bool { flags & Self.paragraphStartFlag != 0 }
     var endsWithNewline: Bool { flags & Self.newlineFlag != 0 }
     var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
-    var hasTabs: Bool { flags & Self.tabsFlag != 0 }
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
     /// Resolved base writing direction for this line (`true` for right-to-left).
     var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
     public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
     var isJustified: Bool { flags & Self.justifiedFlag != 0 }
-    /// UTF-8 byte range eligible for the uniform-width ASCII code fast path, or `nil`.
-    var fastASCIIByteRange: Range<Int>? { byteEnd < 0 ? nil : Int(byteStart)..<Int(byteEnd) }
 
     init(
         top: CGFloat,
@@ -334,8 +331,7 @@ public struct TextLine: Equatable, Sendable {
         isParagraphStart: Bool = false,
         endsWithNewline: Bool,
         hasInlineDecorations: Bool = false,
-        fastASCIIByteRange: Range<Int>? = nil,
-        hasTabs: Bool = false,
+        columnWidth: CGFloat = 0,
         bidiIsRTL: Bool = false,
         isTruncated: Bool = false,
         isJustified: Bool = false
@@ -344,18 +340,16 @@ public struct TextLine: Equatable, Sendable {
         self.baseline = baseline
         self.x = x
         self.width = width
+        self.columnWidth = columnWidth
         packedHeight = Float(height)
         packedGapAbove = Float(gapAbove)
         start = Int32(truncatingIfNeeded: range.lowerBound)
         end = Int32(truncatingIfNeeded: range.upperBound)
         packedParagraphIndex = Int32(truncatingIfNeeded: paragraphIndex)
-        byteStart = Int32(truncatingIfNeeded: fastASCIIByteRange?.lowerBound ?? 0)
-        byteEnd = fastASCIIByteRange.map { Int32(truncatingIfNeeded: $0.upperBound) } ?? -1
         flags =
             (isParagraphStart ? Self.paragraphStartFlag : 0)
             | (endsWithNewline ? Self.newlineFlag : 0)
             | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0)
-            | (hasTabs ? Self.tabsFlag : 0)
             | (bidiIsRTL ? Self.rtlFlag : 0)
             | (isTruncated ? Self.truncatedFlag : 0)
             | (isJustified ? Self.justifiedFlag : 0)

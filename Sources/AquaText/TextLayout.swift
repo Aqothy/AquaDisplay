@@ -302,39 +302,9 @@ extension TextLayout {
         if point.y >= size.height, index == lines.count - 1 { return length }
         let line = lines[index]
 
-        if let byteRange = line.fastASCIIByteRange,
-            let adv = prepared.codeFontTable?.uniformASCIIAdvance
-        {
-            let contentLen = byteRange.count
-            guard contentLen > 0 else { return line.range.lowerBound }
-            let dx = point.x - line.x
-            let localOffset: Int
-            if !line.hasTabs {
-                let raw = (dx / adv).rounded()
-                if !raw.isFinite || raw <= 0 {
-                    localOffset = raw.isInfinite && raw > 0 ? contentLen : 0
-                } else {
-                    localOffset = Int(min(Double(contentLen), raw))
-                }
-            } else if !dx.isFinite {
-                localOffset = dx > 0 ? contentLen : 0
-            } else {
-                let tab = prepared.codeTabInterval
-                localOffset =
-                    prepared.text.utf8.withContiguousStorageIfAvailable { s -> Int in
-                        var curX: CGFloat = 0
-                        for idx in byteRange {
-                            let nextX =
-                                s[idx] == 0x09
-                                ? FontWidthTable.nextTabX(after: curX, tabInterval: tab)
-                                : curX + adv
-                            if dx < (curX + nextX) / 2 { return idx - byteRange.lowerBound }
-                            curX = nextX
-                        }
-                        return contentLen
-                    } ?? contentLen
-            }
-            return line.range.lowerBound + localOffset
+        if line.columnWidth > 0 {
+            let column = min(max(0, (point.x - line.x) / line.columnWidth), CGFloat(contentLength(of: line)))
+            return line.range.lowerBound + Int(column.rounded())
         }
 
         let shaped = shapedLine(at: index)
@@ -366,18 +336,15 @@ extension TextLayout {
             }
             best = carets.indices.min { distance($0) < distance($1) } ?? 0
         }
-        let offset = line.range.lowerBound + best
-        if line.endsWithNewline, offset >= line.range.upperBound - 1 {
-            var contentEnd = line.range.upperBound - 1
-            if contentEnd > line.range.lowerBound {
-                let ns = prepared.text as NSString
-                if ns.character(at: contentEnd) == 0x0A, ns.character(at: contentEnd - 1) == 0x0D {
-                    contentEnd -= 1
-                }
-            }
-            if offset > contentEnd { return contentEnd }
-        }
-        return offset
+        return line.range.lowerBound + min(best, contentLength(of: line))
+    }
+
+    /// How many UTF-16 units `line` has before its line break.
+    private func contentLength(of line: TextLine) -> Int {
+        guard line.endsWithNewline else { return line.range.count }
+        let (string, last) = (prepared.text as NSString, line.range.upperBound - 1)
+        let isPair = line.range.count > 1 && string.character(at: last) == 0x0A && string.character(at: last - 1) == 0x0D
+        return line.range.count - (isPair ? 2 : 1)
     }
 
     /// The offset of the character drawn at `point`, or nearest to it on its line.
@@ -388,7 +355,7 @@ extension TextLayout {
         let caret = min(offset(closestTo: point), max(0, length - 1))
         guard point.y >= 0, point.y < size.height, let index = lineIndex(nearestY: point.y) else { return caret }
         let (line, start) = (lines[index], lines[index].range.lowerBound)
-        guard line.fastASCIIByteRange == nil, !line.range.isEmpty else {
+        guard line.columnWidth == 0, !line.range.isEmpty else {
             let isPast = caret == line.range.upperBound || caretX(forLocalOffset: caret - start, inLineAt: index) > point.x
             return isPast && caret > start ? caret - 1 : caret
         }
@@ -424,25 +391,7 @@ extension TextLayout {
 
     func caretX(forLocalOffset localOffset: Int, inLineAt index: Int) -> CGFloat {
         let line = lines[index]
-        if let byteRange = line.fastASCIIByteRange,
-            let adv = prepared.codeFontTable?.uniformASCIIAdvance
-        {
-            let clamped = min(max(0, localOffset), byteRange.count)
-            if !line.hasTabs { return line.x + CGFloat(clamped) * adv }
-            let tab = prepared.codeTabInterval
-            if let fastX = prepared.text.utf8.withContiguousStorageIfAvailable({ s -> CGFloat in
-                var x: CGFloat = 0
-                for idx in byteRange.prefix(clamped) {
-                    x =
-                        s[idx] == 0x09
-                        ? FontWidthTable.nextTabX(after: x, tabInterval: tab)
-                        : x + adv
-                }
-                return line.x + x
-            }) {
-                return fastX
-            }
-        }
+        if line.columnWidth > 0 { return line.x + CGFloat(min(max(0, localOffset), contentLength(of: line))) * line.columnWidth }
         let carets = shapedLine(at: index).caretOffsets
         return carets[min(max(0, localOffset), carets.count - 1)]
     }
@@ -559,7 +508,7 @@ extension TextLayout {
                     height: bottom - line.top))
             return
         }
-        if line.fastASCIIByteRange != nil {
+        if line.columnWidth > 0 {
             let x0 = caretX(forLocalOffset: from, inLineAt: index)
             let x1 = caretX(forLocalOffset: to, inLineAt: index) + newlinePad
             rects.append(

@@ -136,13 +136,13 @@ struct TextEngineAndRendererTests {
         #expect(p2.fit(width: 20).lines.count > 1)
         #expect(PreparedText(s2, previous: p2).paragraphs.count == 2)
 
-        // 2. Colored wide ASCII code keeps fastASCIIByteRange and survives infinite clip / NaN hit.
+        // 2. Colored wide ASCII code keeps its column width and survives infinite clip / NaN hit.
         let code = String(repeating: "x", count: 600)
         let codeLayout = PreparedText(
             code: code, font: TextTestFonts.code,
             colorSpans: [TextColorSpan(range: 0..<10, color: .secondary)]
         ).fit(width: .infinity)
-        #expect(codeLayout.lines.first?.fastASCIIByteRange != nil)
+        #expect(try #require(codeLayout.lines.first).columnWidth > 0)
         #expect(codeLayout.offset(closestTo: CGPoint(x: CGFloat.nan, y: 0)) == 0)
         #expect(codeLayout.offset(closestTo: CGPoint(x: CGFloat.infinity, y: 0)) == code.utf16.count)
         let ctx = try TextTestRender.drawTopDown(
@@ -340,7 +340,7 @@ struct TextEngineAndRendererTests {
         for sample in [raw, bridged] {
             let layout = PreparedText(code: sample, font: font, tabInterval: tabInterval).fit(
                 width: .infinity)
-            let adv = try #require(layout.prepared.codeFontTable).uniformASCIIAdvance
+            let adv = FontWidthTable.table(for: font).uniformASCIIAdvance
             // Verify every caret X matches tab-stop arithmetic and round-trips through offset(closestTo:).
             var expectedX: CGFloat = 0
             for (i, byte) in raw.utf8.enumerated() {
@@ -430,7 +430,7 @@ struct TextEngineAndRendererTests {
         let font = TextFont.monospaced(size: 13)
         let code = "\thello\n\t日本語\n\t\tlet x = 1"
         let layout = PreparedText(code: code, font: font).fit(width: .infinity)
-        let adv = try #require(layout.prepared.codeFontTable).uniformASCIIAdvance
+        let adv = FontWidthTable.table(for: font).uniformASCIIAdvance
         let asciiLine = layout.lines[0]
         let nonASCIILine = layout.lines[1]
         let ctLine0 = layout.shaped(asciiLine, colors: nil, includeStyleIndex: false)
@@ -524,7 +524,7 @@ struct TextEngineAndRendererTests {
         let code = Array(repeating: String(repeating: "x", count: 100_000 / lines), count: lines)
             .joined(separator: "\n")
         let prepared = PreparedText(code: code, font: TextTestFonts.body)
-        #expect(prepared.codeLines?.count == lines)
+        #expect(prepared.fit(width: .infinity).lines.count == lines)
         #expect(prepared.retainedBytes - code.utf8.count < 500 + 100 * lines)
     }
 

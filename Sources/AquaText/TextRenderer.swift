@@ -5,8 +5,7 @@ import Foundation
 /// Core Graphics renderer for ``TextLayout``.
 public enum TextRenderer {
     private static let slicedLineMinimumLength = 256
-    private static let sliceMarginPoints: CGFloat = 64
-    private static let sliceMarginAdvances: CGFloat = 8
+    private static let sliceMargin = 8
 
     /// Draws the lines of `layout` that intersect `clip` into a top-down Core Graphics context.
     ///
@@ -64,53 +63,32 @@ public enum TextRenderer {
                 continue
             }
 
-            // Horizontally slice very wide ASCII code lines (e.g. minified JSON or wide TSV)
-            // so only the visible columns are shaped and drawn.
-            if let byteRange = line.fastASCIIByteRange, byteRange.count > Self.slicedLineMinimumLength,
-                let table = prepared.codeFontTable, table.uniformASCIIAdvance > 0,
-                !line.hasTabs || prepared.codeTabInterval > 0
-            {
-                let adv = table.uniformASCIIAdvance
-                let margin = max(Self.sliceMarginPoints, adv * Self.sliceMarginAdvances)
-                if let slice = Self.visibleASCIICodeSlice(
-                    in: prepared.text, byteRange: byteRange, hasTabs: line.hasTabs, advance: adv,
-                    tabInterval: prepared.codeTabInterval,
-                    clipMinX: local.minX - line.x - margin, clipMaxX: local.maxX - line.x + margin)
-                {
-                    guard slice.firstCol < slice.lastCol else { continue }
-                    let sliceRange =
-                        (line.range.lowerBound + slice.firstCol)..<(line.range.lowerBound + slice.lastCol)
-                    if sliceRange.count <= 2_048,
-                        drawFastASCIIProseLine(
-                            ns: ns, range: sliceRange, originX: line.x + slice.firstX,
-                            tabOriginX: line.x, baseline: line.baseline, runs: runs, clip: local, colors: colors,
-                            isBlank: isBlank, tableFor: tableFor, in: context)
-                    {
-                        continue
-                    }
-                    if !slice.containsTabs {
-                        let attr = StyledText.attributedSlice(
-                            of: ns, range: sliceRange, runs: runs, colors: colors)
-                        drawCTLine(
-                            CTLineCreateWithAttributedString(attr),
-                            x: line.x + slice.firstX, baseline: line.baseline, isBlank: isBlank, in: context)
-                        continue
-                    }
-                }
+            // Only the columns in view of a line that is very wide, such as minified JSON.
+            var (range, x) = (line.range, line.x)
+            if line.columnWidth > 0, !line.hasInlineDecorations, range.count > Self.slicedLineMinimumLength {
+                func column(at x: CGFloat) -> Int { Int(min(max(0, (x - line.x) / line.columnWidth), CGFloat(range.count))) }
+                let first = max(0, column(at: local.minX) - Self.sliceMargin)
+                let end = min(range.count, column(at: local.maxX) + Self.sliceMargin)
+                guard first < end else { continue }
+                x += CGFloat(first) * line.columnWidth
+                range = (range.lowerBound + first)..<(range.lowerBound + end)
             }
 
             if let paraModel, !paraModel.hasBiDiUnits, !line.bidiIsRTL,
                 !line.isTruncated, !line.isJustified,
-                !line.range.isEmpty, line.range.count <= 1_024,
+                !range.isEmpty, range.count <= 1_024,
                 drawFastASCIIProseLine(
-                    ns: ns, range: line.range, originX: line.x, tabOriginX: line.x,
+                    ns: ns, range: range, originX: x, tabOriginX: line.x,
                     baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank,
                     tableFor: tableFor, in: context)
             {
                 continue
             }
 
-            let ctLine = shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
+            let ctLine =
+                range == line.range
+                ? shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
+                : CTLineCreateWithAttributedString(StyledText.attributedSlice(of: ns, range: range, runs: runs, colors: colors))
 
             var decorations: [TextDecoration] = []
             if line.hasInlineDecorations {
@@ -123,7 +101,7 @@ public enum TextRenderer {
                 around: {
                     // Keep fractional baseline in textPosition rather than CTM so sbix bitmap emoji snap identically
                     // to Core Text.
-                    drawCTLine(ctLine, x: line.x, baseline: line.baseline, isBlank: isBlank, in: context)
+                    drawCTLine(ctLine, x: x, baseline: line.baseline, isBlank: isBlank, in: context)
                 }, clip: local, colors: colors, in: context)
         }
 
@@ -168,82 +146,6 @@ public enum TextRenderer {
             guard let font, CFGetTypeID(font) == CTFontGetTypeID() else { return true }
             return hasColorGlyphs(unsafeDowncast(font, to: CTFont.self))
         }
-    }
-
-    private struct ASCIICodeSlice {
-        let firstCol: Int
-        let lastCol: Int
-        let firstX: CGFloat
-        let containsTabs: Bool
-    }
-
-    private static func visibleASCIICodeSlice(
-        in text: String, byteRange: Range<Int>, hasTabs: Bool, advance: CGFloat,
-        tabInterval: CGFloat, clipMinX: CGFloat, clipMaxX: CGFloat
-    ) -> ASCIICodeSlice? {
-        if !hasTabs {
-            let rawFirst = floor(clipMinX / advance)
-            let rawLast = ceil(clipMaxX / advance)
-            let maxCol = Double(byteRange.count)
-            let firstCol =
-                rawFirst.isFinite
-                ? Int(min(maxCol, max(0, rawFirst))) : (rawFirst < 0 ? 0 : byteRange.count)
-            let lastCol =
-                rawLast.isFinite
-                ? Int(min(maxCol, max(0, rawLast))) : (rawLast > 0 ? byteRange.count : 0)
-            return ASCIICodeSlice(
-                firstCol: firstCol, lastCol: lastCol,
-                firstX: CGFloat(firstCol) * advance, containsTabs: false)
-        }
-        guard clipMinX.isFinite, clipMaxX.isFinite else { return nil }
-        let result = text.utf8.withContiguousStorageIfAvailable { bytes -> ASCIICodeSlice? in
-            guard let base = bytes.baseAddress else { return nil }
-            let (startByte, endByte) = (byteRange.lowerBound, byteRange.upperBound)
-            var (pos, colX, firstX, lastCol) = (startByte, CGFloat(0), CGFloat(0), 0)
-            var firstCol: Int?
-            var containsTabs = false
-            while pos < endByte && colX <= clipMaxX {
-                let tabPtr = memchr(base + pos, 0x09, endByte - pos)
-                let segEnd = tabPtr.map { UnsafeRawPointer($0) - UnsafeRawPointer(base) } ?? endByte
-                let segLen = segEnd - pos
-                if segLen > 0 {
-                    let segEndX = colX + CGFloat(segLen) * advance
-                    if segEndX >= clipMinX {
-                        // Clamped before they are converted: `CGRect.infinite` has more columns than an Int.
-                        let lo = Int(max(0, floor((clipMinX - colX) / advance)))
-                        let hi = Int(min(CGFloat(segLen), ceil((clipMaxX - colX) / advance)))
-                        if lo < hi {
-                            if firstCol == nil {
-                                firstCol = (pos - startByte) + lo
-                                firstX = colX + CGFloat(lo) * advance
-                            }
-                            lastCol = (pos - startByte) + hi
-                        }
-                    }
-                    colX = segEndX
-                    if colX > clipMaxX { break }
-                }
-                guard segEnd < endByte else { break }
-                let nextX = FontWidthTable.nextTabX(after: colX, tabInterval: tabInterval)
-                if nextX >= clipMinX {
-                    let tabCol = segEnd - startByte
-                    if firstCol == nil {
-                        firstCol = tabCol
-                        firstX = colX
-                    }
-                    lastCol = tabCol + 1
-                    containsTabs = true
-                }
-                colX = nextX
-                pos = segEnd + 1
-            }
-            guard let firstCol else {
-                return ASCIICodeSlice(firstCol: 0, lastCol: 0, firstX: 0, containsTabs: false)
-            }
-            return ASCIICodeSlice(
-                firstCol: firstCol, lastCol: lastCol, firstX: firstX, containsTabs: containsTabs)
-        }
-        return result.flatMap { $0 }
     }
 
     // Pure-ASCII lines without ligatures draw their glyphs straight from the width table: the same glyphs and

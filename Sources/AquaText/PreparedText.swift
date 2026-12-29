@@ -63,43 +63,11 @@ struct PreparedSegment: Equatable, Sendable {
 public final class PreparedText: Sendable {
     private static let nextCacheID = Atomic<UInt64>(1)
 
-    // Packed to 24 bytes (down from 56).
-    /// A pre-scanned line inside a monospaced code ``PreparedText``.
-    public struct CodeLine: Equatable, Sendable {
-        private let byteStart: Int32
-        private let byteEnd: Int32
-        private let utf16Start: Int32
-        private let utf16End: Int32
-        private let packedWidth: Float
-        private let flags: UInt8
-
-        /// UTF-8 byte range excluding any trailing line break.
-        public var byteRange: Range<Int> { Int(byteStart)..<Int(byteEnd) }
-        /// UTF-16 code unit range including any trailing line break.
-        var utf16Range: Range<Int> { Int(utf16Start)..<Int(utf16End) }
-        /// Visible width in points, excluding trailing spaces.
-        public var width: CGFloat { CGFloat(packedWidth) }
-        var isPureASCII: Bool { flags & 1 != 0 }
-        var hasTabs: Bool { flags & 2 != 0 }
-        var endsWithNewline: Bool { flags & 4 != 0 }
-
-        init(
-            byteRange: Range<Int>, utf16Range: Range<Int>, width: CGFloat, isPureASCII: Bool,
-            hasTabs: Bool, endsWithNewline: Bool
-        ) {
-            byteStart = Int32(truncatingIfNeeded: byteRange.lowerBound)
-            byteEnd = Int32(truncatingIfNeeded: byteRange.upperBound)
-            utf16Start = Int32(truncatingIfNeeded: utf16Range.lowerBound)
-            utf16End = Int32(truncatingIfNeeded: utf16Range.upperBound)
-            packedWidth = Float(width)
-            flags = (isPureASCII ? 1 : 0) | (hasTabs ? 2 : 0) | (endsWithNewline ? 4 : 0)
-        }
-    }
-
     struct CoreTextHardLine: Sendable {
         let start: Int32
         let end: Int32
         let visibleWidth: Float
+        let columnWidth: CGFloat
         let metrics: LineFontMetrics
         let isHardBreak: Bool
         let bidiIsRTL: Bool
@@ -153,10 +121,6 @@ public final class PreparedText: Sendable {
     public let links: [URL]
     public let options: TextLayoutOptions
     public let paragraphs: [Paragraph]
-    /// Pre-scanned lines when constructed via ``init(code:font:lineHeight:tabInterval:colorSpans:defaultColor:)``, or `nil` for prose.
-    public let codeLines: [CodeLine]?
-    let codeFontTable: FontWidthTable?
-    let codeTabInterval: CGFloat
     /// The most any line's glyphs can leave their line.
     package let overhang: GlyphOverhang
     /// Approximate heap memory retained by this prepared text, in bytes.
@@ -182,9 +146,6 @@ public final class PreparedText: Sendable {
         runs = styled.runs
         links = styled.links
         self.options = options
-        codeLines = nil
-        codeFontTable = nil
-        codeTabInterval = 0
 
         let styledParagraphs =
             styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
@@ -198,8 +159,7 @@ public final class PreparedText: Sendable {
         let reusable = previous.flatMap {
             $0.options.wraps == options.wraps
                 && $0.options.fixedLineHeight == options.fixedLineHeight
-                && $0.options.alignsRTLToWidth == options.alignsRTLToWidth
-                && $0.codeLines == nil ? $0 : nil
+                && $0.options.alignsRTLToWidth == options.alignsRTLToWidth ? $0 : nil
         }
         let sharedPrefix =
             reusable.map { TextDiff.firstDifferingUTF16($0.text, styled.text, aUTF16Length: $0.length) }
@@ -270,10 +230,7 @@ public final class PreparedText: Sendable {
         retainedBytes = bytes
     }
 
-    /// Measures non-wrapping source code using a fast SIMD UTF-8 line scanner.
-    ///
-    /// Lines never wrap (`options.wraps == false`). Pure-ASCII lines with uniform font advance
-    /// bypass Core Text completely during measurement and hit-testing.
+    /// Measures source code, whose lines don't wrap.
     ///
     /// - Parameters:
     ///   - code: The raw source code string.
@@ -283,63 +240,16 @@ public final class PreparedText: Sendable {
     ///   - colorSpans: Optional sorted, non-overlapping syntax-highlighting color spans in UTF-16
     ///     offsets. Out-of-order or overlapping spans are skipped.
     ///   - defaultColor: Color applied to ranges not covered by `colorSpans`.
-    public init(
-        code: String,
-        font: TextFont,
-        lineHeight: CGFloat? = nil,
-        tabInterval: CGFloat = 0,
-        colorSpans: [TextColorSpan] = [],
-        defaultColor: TextColor = .primary
+    public convenience init(
+        code: String, font: TextFont, lineHeight: CGFloat? = nil, tabInterval: CGFloat = 0,
+        colorSpans: [TextColorSpan] = [], defaultColor: TextColor = .primary
     ) {
-        let table = FontWidthTable.table(for: font)
-        let effectiveTabInterval =
-            tabInterval > 0
-            ? tabInterval
-            : (table.uniformASCIIAdvance > 0
-                ? table.uniformASCIIAdvance : max(1, CGFloat(table.asciiWidths[0x30])))
-        let scanned = Self.scanCodeLines(code: code, table: table, tabInterval: effectiveTabInterval)
-        let runTabInterval =
-            tabInterval > 0 || scanned.lines.contains(where: \.hasTabs) ? effectiveTabInterval : 0
-        var runs: [StyledRun] = []
-        let total = code.utf16.count
-        var cursor = 0
-        func appendRun(to end: Int, color: TextColor = defaultColor) {
-            guard end > cursor else { return }
-            runs.append(
-                .init(
-                    range: cursor..<end, font: font, style: TextRunStyle(color: color),
-                    tabInterval: runTabInterval))
-            cursor = end
-        }
-        for span in colorSpans
-        where span.range.lowerBound >= cursor && span.range.upperBound <= total {
-            appendRun(to: span.range.lowerBound)
-            appendRun(to: span.range.upperBound, color: span.color)
-        }
-        appendRun(to: total)
-
-        text = scanned.text
-        length = total
-        self.runs = runs
-        links = []
-        options = TextLayoutOptions(
-            lineSpacing: 0, wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight)
-        codeFontTable = table
-        codeTabInterval = effectiveTabInterval
-        overhang = GlyphOverhang(
-            of: [table], hasTallGlyphs: scanned.hasTallGlyphs, fixedLineHeight: options.fixedLineHeight)
-        paragraphs = [
-            Paragraph(
-                styled: StyledParagraph(start: 0), range: 0..<total, runSlice: runs.indices,
-                isRTL: false,
-                defaultMetrics: table.baseMetrics, extraMetrics: [], content: .segments([]),
-                hasInlineDecorations: false, hasBiDiUnits: scanned.hasBiDi, overhang: overhang)
-        ]
-        codeLines = scanned.lines
-        retainedBytes =
-            256 + code.utf8.count
-            + scanned.lines.capacity * MemoryLayout<CodeLine>.stride
-            + runs.capacity * MemoryLayout<StyledRun>.stride
+        let characterWidth = CGFloat(FontWidthTable.table(for: font).asciiWidths[0x30])
+        self.init(
+            StyledText(
+                code: code, font: font, tabInterval: tabInterval > 0 ? tabInterval : max(1, characterWidth),
+                colorSpans: colorSpans, defaultColor: defaultColor),
+            options: TextLayoutOptions(wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight))
     }
 
     /// Wraps this prepared text to `width` using pre-measured segment widths.
@@ -348,9 +258,6 @@ public final class PreparedText: Sendable {
     /// output line array. Pass `.greatestFiniteMagnitude` or `.infinity` for unconstrained width.
     public func fit(width: CGFloat, expectedLineCount: Int = 0) -> TextLayout {
         guard length > 0 else { return .empty }
-        if let codeLines, let codeFontTable {
-            return fitCode(codeLines, table: codeFontTable, width: width)
-        }
         var fitter = LineFitter(prepared: self, width: width, expectedLineCount: expectedLineCount)
         for index in paragraphs.indices {
             fitter.fit(paragraphAt: index)
@@ -695,12 +602,11 @@ public final class PreparedText: Sendable {
         return true
     }
 
+    /// What a paragraph takes beside its own fields: an array, whose header has 32 bytes.
     private static func paragraphBytes(_ p: Paragraph) -> Int {
         switch p.content {
-        case .segments(let segments):
-            segments.capacity * MemoryLayout<PreparedSegment>.stride + 128
-        case .coreTextHardLines(let lines):
-            lines.capacity * MemoryLayout<CoreTextHardLine>.stride + 128
+        case .segments(let segments): 32 + segments.capacity * MemoryLayout<PreparedSegment>.stride
+        case .coreTextHardLines(let lines): 32 + lines.capacity * MemoryLayout<CoreTextHardLine>.stride
         }
     }
 }

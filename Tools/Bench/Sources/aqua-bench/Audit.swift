@@ -213,7 +213,7 @@ import Foundation
         let units = Array(raw.utf16)
         let bridged = NSString(characters: units, length: units.count) as String
         measure("PreparedText(code:) 1k Cocoa NSString", iterations: 3, rounds: 5) {
-            sink &+= PreparedText(code: bridged, font: codeFont, tabInterval: 32).codeLines?.count ?? 0
+            sink &+= PreparedText(code: bridged, font: codeFont, tabInterval: 32).paragraphs.count
         }
 
         var multiRun = StyledText()
