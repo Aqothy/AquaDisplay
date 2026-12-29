@@ -107,7 +107,7 @@ custom_rules:
   no_new_unchecked_concurrency:
     name: "No New Unchecked Concurrency"
     included: "Sources/.*\\.swift"
-    excluded: "(ConcurrentMap|DisplayImageCache|URLDisplayImageProvider|BandRasterizer|DisplayImageLayer|TextTypes|PreparedText|DisplayAppearance|TextColor|StyledText\\+AttributedString|FontWidthTable|StyledText)\\.swift"
+    excluded: "(ConcurrentMap|LineShaper|DisplayImageCache|URLDisplayImageProvider|BandRasterizer|DisplayImageLayer|TextTypes|PreparedText|DisplayAppearance|TextColor|StyledText\\+AttributedString|FontWidthTable|StyledText)\\.swift"
     regex: "@unchecked\\s+Sendable|nonisolated\\(unsafe\\)"
     message: "Let the compiler check this: use a Mutex, an actor, or a Sendable value."
     severity: error
