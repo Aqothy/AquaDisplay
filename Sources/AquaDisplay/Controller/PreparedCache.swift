@@ -37,14 +37,6 @@ struct PreparedCache: Sendable {
         return old
     }
 
-    mutating func removeAll(notIn keptIDs: Set<String>) -> [PreparedEntry] {
-        var dropped: [PreparedEntry] = []
-        for id in entries.keys where !keptIDs.contains(id) {
-            if let old = remove(id) { dropped.append(old) }
-        }
-        return dropped
-    }
-
     mutating func markTrimDue() {
         nextTrimBytes = byteBudget
     }
