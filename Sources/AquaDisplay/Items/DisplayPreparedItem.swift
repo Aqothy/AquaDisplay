@@ -67,37 +67,17 @@ extension DisplayPreparedItem {
         return clipped
     }
 
-    /// Computes tight ``paintedBounds(in:)`` around `layout` positioned at `origin`, padded slightly
-    /// for glyph overhang and antialiasing.
-    ///
-    /// Pass `expandsToFullWidth: true` when the item also paints full-width decorations (such as
-    /// horizontal rules or quote bars) alongside the text.
-    public static func tightTextBounds(
-        _ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize,
-        expandsToFullWidth: Bool = false
-    ) -> CGRect {
+    /// Computes tight ``paintedBounds(in:)`` around `layout` positioned at `origin`, with room for what its glyphs and
+    /// backgrounds paint outside of their lines.
+    public static func tightTextBounds(_ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize) -> CGRect {
         guard !layout.lines.isEmpty else { return .zero }
-        let outset = TextPaintOutset.self
         let overhang = layout.prepared.overhang
-        let (top, bottom) = (origin.y - overhang.above, origin.y + layout.size.height + overhang.below)
-        if expandsToFullWidth {
-            let minY = min(top, origin.y - outset.fullWidthVertical)
-            let maxY = max(bottom, origin.y + layout.size.height + outset.fullWidthVertical)
-            return clampPaintedBounds(
-                CGRect(x: 0, y: minY, width: itemSize.width, height: maxY - minY), in: itemSize)
-        }
-        // Scanning every line for the leftmost costs more than it saves on long text.
-        let minLineX: CGFloat =
-            if layout.lines.count <= outset.maxScannedLines {
-                layout.lines.reduce(CGFloat.infinity) { min($0, $1.x) }
-            } else {
-                0
-            }
-        // Italics and swashes can also paint past the sides of a line.
-        let rect = CGRect(
-            x: origin.x + minLineX - outset.horizontal, y: top,
-            width: max(0, layout.size.width - minLineX) + 2 * outset.horizontal, height: bottom - top)
-        return clampPaintedBounds(rect, in: itemSize)
+        let left = max(0, origin.x + layout.minX - overhang.sides)
+        let right = min(itemSize.width, origin.x + layout.size.width + overhang.sides)
+        let top = origin.y - overhang.above
+        return clampPaintedBounds(
+            CGRect(x: left, y: top, width: max(0, right - left), height: origin.y + layout.size.height + overhang.below - top),
+            in: itemSize)
     }
 }
 
@@ -293,10 +273,4 @@ public struct EmptyPreparedItem: DisplayPreparedItem {
     }
 
     public func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
-}
-
-private enum TextPaintOutset {
-    static let horizontal: CGFloat = 4
-    static let fullWidthVertical: CGFloat = 4
-    static let maxScannedLines = 32
 }

@@ -191,8 +191,25 @@ struct TextItemTests {
         let inked = (0..<rows).filter { y in pixels[(y * perRow)..<((y + 1) * perRow)].contains { $0 != 0 } }
         #expect(CGFloat(try #require(inked.first)) >= bounds.minY)
         #expect(CGFloat(try #require(inked.last)) < bounds.maxY)
+        // Italics lean out of their line at both ends, and backgrounds are wider than their text.
+        let background = TextRunStyle(backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 20, vertical: 0))
+        for (name, style) in [("TimesNewRomanPS-ItalicMT", TextRunStyle()), ("Zapfino", TextRunStyle()), ("Helvetica", background)] {
+            let styled = StyledText("fj of", font: TextFont(font: CTFontCreateWithName(name as CFString, size, nil)), style: style)
+            let item = TextItem(id: "b", styledText: styled, insets: DisplayEdgeInsets(all: 100))
+            let prepared = item.prepare(for: DisplaySizeConstraint(width: 800), context: DisplayContext(), previous: nil)
+            let bounds = prepared.paintedBounds(in: prepared.size)
+            let pixels = try Self.renderPixels(prepared, appearance: .testAppearance)
+            let rows = Int(ceil(prepared.size.height))
+            let perRow = pixels.count / rows
+            let outside = (0..<rows).contains { y in
+                let row = pixels[(y * perRow)..<((y + 1) * perRow)]
+                let scale = CGFloat(perRow) / 800
+                return row.prefix(Int(bounds.minX * scale)).contains { $0 != 0 } || row.dropFirst(Int(bounds.maxX * scale)).contains { $0 != 0 }
+            }
+            #expect(!outside, "\(name) \(bounds)")
+        }
         // Short text at the far side paints only there.
-        var trailing = StyledText("abc", font: font)
+        var trailing = StyledText("abc", font: .system(size: size))
         trailing.paragraphs = [StyledParagraph(start: 0, alignment: .trailing)]
         let short = TextLayoutEngine.layout(trailing, width: 400)
         let line = short.lines[0]

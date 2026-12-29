@@ -108,7 +108,7 @@ enum TextTestRender {
         return ctx
     }
 
-    private static func topDownContext(width: Int, height: Int, scale: Int) -> CGContext? {
+    static func topDownContext(width: Int, height: Int, scale: Int) -> CGContext? {
         guard let ctx = bitmapContext(width: width, height: height) else { return nil }
         ctx.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         ctx.translateBy(x: 0, y: CGFloat(height) / CGFloat(scale))

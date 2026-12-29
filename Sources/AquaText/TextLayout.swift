@@ -93,16 +93,19 @@ public struct TextLayout: Sendable {
     public let availableWidth: CGFloat
     /// Tight bounding size of ``lines``, rounded up to whole points.
     public let size: CGSize
+    /// Where the leftmost of ``lines`` starts.
+    package let minX: CGFloat
     public let lines: [TextLine]
     public let isTruncated: Bool
 
     init(
-        prepared: PreparedText, availableWidth: CGFloat, size: CGSize, lines: [TextLine],
+        prepared: PreparedText, availableWidth: CGFloat, size: CGSize, minX: CGFloat = 0, lines: [TextLine],
         isTruncated: Bool = false
     ) {
         self.prepared = prepared
         self.availableWidth = availableWidth
         self.size = size
+        self.minX = minX
         self.lines = lines
         self.isTruncated = isTruncated
     }
@@ -128,7 +131,7 @@ public struct TextLayout: Sendable {
             })
         {
             return TextLayout(
-                prepared: prepared, availableWidth: width, size: size, lines: lines,
+                prepared: prepared, availableWidth: width, size: size, minX: minX, lines: lines,
                 isTruncated: isTruncated)
         }
         let expected: Int

@@ -91,22 +91,25 @@ struct TextDiffAndRenderOracleTests {
     }
 
     /// Painted bounds, dirty bands, and the lines drawn into a band all trust `PreparedText.overhang`.
-    @Test(arguments: ["", "Helvetica", "Georgia", "Menlo", "Chalkduster", "PT Mono", "Zapfino", "NotoNastaliqUrdu"])
+    @Test(arguments: [
+        "", "Helvetica", "Georgia", "Menlo", "Chalkduster", "PT Mono", "Zapfino", "NotoNastaliqUrdu", "Georgia-Italic",
+        "TimesNewRomanPS-ItalicMT", "SnellRoundhand", "Papyrus",
+    ])
     func glyphsStayInsideTheOverhang(family: String) throws {
         let font =
             family.isEmpty
             ? TextFont.system(size: 40) : TextFont(font: CTFontCreateWithName(family as CFString, 40, nil))
         let texts = [
-            "gjpqy|(){}@", "ÅẤẪǛŮÇŢỵ gjpqy|(){}@", "ЙЁЩґ ΐΆ", "مرحبا لُّغَةٌ ٱللَّٰهِ ﷺ", "یہ پاکستان ججج يِٖ", "ปั๊ม กู้ ที่", "क्षि र्त्स्न्य ॐ", "မြန်မာ ဦး",
+            "gjpqy|(){}@", "judge of", "j", "f", "ÅẤẪǛŮÇŢỵ gjpqy|(){}@", "ЙЁЩґ ΐΆ", "مرحبا لُّغَةٌ ٱللَّٰهِ ﷺ", "یہ پاکستان ججج يِٖ", "ปั๊ม กู้ ที่", "क्षि र्त्स्न्य ॐ", "မြန်မာ ဦး",
             "ភាសាខ្មែរ ស្ត្រី", "日本語、한국어", "👩🏽‍💻 ⌘∑√←", "e\u{301}\u{302}\u{303} Z\u{327}\u{323}", "שָׁלוֹם", "𝔸𝒵∮⎧",
         ]
-        let (margin, width) = (CGFloat(100), 1_300)
+        let (margin, width) = (CGFloat(100), 1_600)
         for text in texts {
             let styled = StyledText(text, font: font)
             let lowered = StyledText(text, font: font, style: TextRunStyle(baselineOffset: -20))
             let raised = StyledText(text, font: font, style: TextRunStyle(baselineOffset: 20))
             let boxed = StyledText(text, font: font, style: TextRunStyle(
-                backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 3, vertical: 60)))
+                backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 30, vertical: 60)))
             let cases = [
                 PreparedText(boxed), PreparedText(boxed, options: TextLayoutOptions(fixedLineHeight: 20)),
                 PreparedText(styled), PreparedText(code: text, font: font), PreparedText(lowered),
@@ -116,19 +119,30 @@ struct TextDiffAndRenderOracleTests {
                 PreparedText(raised, options: TextLayoutOptions(fixedLineHeight: 30)),
             ]
             for prepared in cases {
-                let layout = prepared.fit(width: CGFloat(width))
+                let layout = prepared.fit(width: CGFloat(width) - 2 * margin)
                 try #require(layout.lines.count == 1)
                 let height = Int(layout.size.height + 2 * margin)
-                let context = try TextTestRender.drawTopDown(
-                    layout, origin: CGPoint(x: 0, y: margin), width: width, height: height, scale: 1,
-                    colors: Self.colors)
-                let blank = [UInt8](repeating: 0, count: context.bytesPerRow)
-                let pixels = try #require(context.data)
-                let isInked = (0..<height).map { memcmp(pixels + $0 * blank.count, blank, blank.count) != 0 }
-                let top = CGFloat(try #require(isInked.firstIndex(of: true))) - margin
-                let bottom = CGFloat(try #require(isInked.lastIndex(of: true)) + 1) - margin
+                /// The rows with ink, or the columns.
+                func inked(_ acrossX: Bool) throws -> (first: CGFloat, last: CGFloat) {
+                    let (columns, rows) = acrossX ? (height, width) : (width, height)
+                    let context = try #require(TextTestRender.topDownContext(width: columns, height: rows, scale: 1))
+                    if acrossX { context.concatenate(CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)) }
+                    TextRenderer.draw(
+                        layout, at: CGPoint(x: margin, y: margin), clip: CGRect(x: 0, y: 0, width: width, height: height),
+                        colors: Self.colors, in: context)
+                    let blank = [UInt8](repeating: 0, count: context.bytesPerRow)
+                    let pixels = try #require(context.data)
+                    let isInked = (0..<rows).map { memcmp(pixels + $0 * blank.count, blank, blank.count) != 0 }
+                    let (first, last) = (isInked.firstIndex(of: true), isInked.lastIndex(of: true))
+                    return (CGFloat(try #require(first, "\(text)")) - margin, CGFloat(try #require(last)) + 1 - margin)
+                }
+                let (top, bottom) = try inked(false)
                 #expect(top > -prepared.overhang.above - 1, "\(text) \(prepared.options)")
                 #expect(bottom < layout.size.height + prepared.overhang.below + 1, "\(text) \(prepared.options)")
+                guard prepared.overhang.sides.isFinite else { continue }
+                let (left, right) = try inked(true)
+                #expect(left > layout.minX - prepared.overhang.sides - 1, "\(text) \(prepared.options)")
+                #expect(right < layout.size.width + prepared.overhang.sides + 1, "\(text) \(prepared.options)")
             }
         }
     }

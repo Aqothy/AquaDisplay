@@ -19,6 +19,7 @@ struct LineFitter {
     private(set) var lines: [TextLine] = []
     private(set) var y: CGFloat = 0
     private(set) var maxWidth: CGFloat = 0
+    private(set) var minX: CGFloat = .infinity
     private(set) var isTruncated = false
     private(set) var reachedLineLimit = false
 
@@ -125,6 +126,7 @@ struct LineFitter {
                 isParagraphStart: isFirstLine, endsWithNewline: isHardBreak,
                 hasInlineDecorations: hasInlineDecorations, columnWidth: columnWidth, bidiIsRTL: bidiIsRTL))
         maxWidth = max(maxWidth, indent + lineWidth)
+        minX = min(minX, indent)
         y += lineHeight
         isFirstLine = false
         if isHardBreak, hasBiDiUnits {
@@ -197,6 +199,7 @@ struct LineFitter {
                 hasInlineDecorations: hasInlineDecorations, bidiIsRTL: bidiIsRTL,
                 isTruncated: lineTruncated, isJustified: isJustified))
         maxWidth = max(maxWidth, x + lineWidth)
+        minX = min(minX, x)
         y += lineHeight
         isFirstLine = false
         if lineEndsWithNewline, hasBiDiUnits {

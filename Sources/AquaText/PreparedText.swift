@@ -240,7 +240,7 @@ public final class PreparedText: Sendable {
         }
         return TextLayout(
             prepared: self, availableWidth: width,
-            size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)),
+            size: CGSize(width: ceil(fitter.maxWidth), height: ceil(fitter.y)), minX: fitter.minX,
             lines: fitter.lines,
             isTruncated: fitter.isTruncated)
     }
@@ -250,7 +250,7 @@ public final class PreparedText: Sendable {
         var hasInlineDecorations = false
         var hasTabs = false
         var hasCustomShaping = false
-        private var backgroundInset: CGFloat = 0
+        private var backgroundInsets = TextEdgeInsets.zero
         /// How far the baseline goes up and down.
         private var (raise, drop) = (CGFloat(0), CGFloat(0))
         init(_ runSlice: Range<Int>, of runs: [StyledRun]) {
@@ -263,7 +263,10 @@ public final class PreparedText: Sendable {
                 if run.tabInterval > 0 { hasTabs = true }
                 if s.tracking != 0 || s.baselineOffset != 0 { hasCustomShaping = true }
                 (raise, drop) = (max(raise, s.baselineOffset), max(drop, -s.baselineOffset))
-                if s.backgroundColor != nil { backgroundInset = max(backgroundInset, s.backgroundInsets.vertical) }
+                if s.backgroundColor != nil {
+                    backgroundInsets.vertical = max(backgroundInsets.vertical, s.backgroundInsets.vertical)
+                    backgroundInsets.horizontal = max(backgroundInsets.horizontal, s.backgroundInsets.horizontal)
+                }
                 tables.append(FontWidthTable.table(for: run.font))
             }
         }
@@ -275,7 +278,7 @@ public final class PreparedText: Sendable {
         ) -> GlyphOverhang {
             GlyphOverhang(
                 of: tables, hasTallGlyphs: hasTallGlyphs, fixedLineHeight: fixedLineHeight,
-                lineMetrics: lineMetrics, raise: raise, drop: drop, backgroundInset: backgroundInset)
+                lineMetrics: lineMetrics, raise: raise, drop: drop, backgroundInsets: backgroundInsets)
         }
     }
 

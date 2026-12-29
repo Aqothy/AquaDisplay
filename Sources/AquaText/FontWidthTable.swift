@@ -40,26 +40,30 @@ struct LineFontMetrics: Hashable, Sendable {
     }
 }
 
-/// How far glyphs can paint past the top and bottom of their line, in points.
+/// How far glyphs can paint past the edges of their line, in points.
 package struct GlyphOverhang: Sendable {
     /// At least 2 points, as antialiasing also spreads.
     package private(set) var above: CGFloat = 2
     package private(set) var below: CGFloat = 2
+    /// Past either side. Infinite if not known: then a line paints as wide as its item is, which only takes memory.
+    package private(set) var sides: CGFloat = 2
 
     init() {}
 
     /// The overhang of lines set in the fonts of `tables`, on baselines up to `raise` higher and `drop`
-    /// lower, with backgrounds that reach `backgroundInset` past their text.
+    /// lower, with backgrounds that reach `backgroundInsets` past their text.
     init(
         of tables: [FontWidthTable], hasTallGlyphs: Bool, fixedLineHeight: CGFloat?,
-        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInset: CGFloat = 0
+        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInsets: TextEdgeInsets = .zero
     ) {
         for table in tables {
             // What any script, or three stacked marks, needs in the system's fonts.
             let size = hasTallGlyphs ? CTFontGetSize(table.font) : 0
-            formMax(above: table.overhang.above + 0.5 * size, below: table.overhang.below + 0.8 * size)
+            formMax(
+                above: table.overhang.above + 0.5 * size, below: table.overhang.below + 0.8 * size,
+                sides: hasTallGlyphs || table.hasASCIILigatures ? .infinity : table.overhang.sides)
         }
-        formMax(above: backgroundInset + 1, below: backgroundInset + 1)
+        formMax(above: backgroundInsets.vertical + 1, below: backgroundInsets.vertical + 1, sides: backgroundInsets.horizontal + 1)
         if let fixedLineHeight {
             // Text is centered in its line, so it leaves a line that is too low on both sides.
             var metrics = lineMetrics.reduce(into: LineFontMetrics.zero) { $0.formMax($1) }
@@ -86,11 +90,12 @@ package struct GlyphOverhang: Sendable {
         }
     }
 
-    mutating func formMax(_ other: GlyphOverhang) { formMax(above: other.above, below: other.below) }
+    mutating func formMax(_ other: GlyphOverhang) { formMax(above: other.above, below: other.below, sides: other.sides) }
 
-    private mutating func formMax(above: CGFloat, below: CGFloat) {
+    private mutating func formMax(above: CGFloat, below: CGFloat, sides: CGFloat) {
         self.above = max(self.above, above)
         self.below = max(self.below, below)
+        self.sides = max(self.sides, sides)
     }
 }
 
@@ -151,9 +156,9 @@ final class FontWidthTable: @unchecked Sendable {
 
     let font: CTFont
     let baseMetrics: LineFontMetrics
-    /// How far letters, accented ones too, paint past this font's ascent and descent. The font may leave
-    /// some to another one.
-    let overhang: (above: CGFloat, below: CGFloat)
+    /// How far letters, accented ones too, paint past this font's ascent and descent, and past their own sides. The font
+    /// may leave some to another one.
+    let overhang: (above: CGFloat, below: CGFloat, sides: CGFloat)
     let isMonospace: Bool
     let uniformASCIIAdvance: CGFloat
     let asciiWidths: [Float]
@@ -371,15 +376,21 @@ final class FontWidthTable: @unchecked Sendable {
 
     private static func measureOverhang(
         of font: CTFont, _ metrics: LineFontMetrics
-    ) -> (above: CGFloat, below: CGFloat) {
+    ) -> (above: CGFloat, below: CGFloat, sides: CGFloat) {
         // The letters that reach furthest in the system's fonts.
-        let letters = String(decoding: 0x21..<0x7F, as: UTF8.self) + "ǺẲỄǛṨÅṌŮĪĥÇģỵȚḐḀЙ"
+        let letters = String(decoding: 0x21..<0x7F, as: UTF8.self) + "ǺẲỄǛṨÅṌŮĪĥÇģỵȚḐḀЙƒ"
         let line = CTLineCreateWithAttributedString(
             NSAttributedString(string: letters, attributes: [Self.fontKey: font]))
         let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        var sides: CGFloat = 0
+        for letter in letters {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: String(letter), attributes: [Self.fontKey: font]))
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            if !ink.isNull { sides = max(sides, -ink.minX, ink.maxX - CTLineGetTypographicBounds(line, nil, nil, nil)) }
+        }
         // With a point for antialiasing.
         return (
-            max(0, ink.maxY - CGFloat(metrics.ascent)) + 1, max(0, -ink.minY - CGFloat(metrics.descent)) + 1
+            max(0, ink.maxY - CGFloat(metrics.ascent)) + 1, max(0, -ink.minY - CGFloat(metrics.descent)) + 1, sides + 1
         )
     }
 
