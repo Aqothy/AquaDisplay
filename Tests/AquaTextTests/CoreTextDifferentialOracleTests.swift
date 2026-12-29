@@ -54,6 +54,12 @@ struct CoreTextDifferentialOracleTests {
             let underlined = allowDecorations && rng.int(in: 0..<6) == 0
             let struck = allowDecorations && rng.int(in: 0..<8) == 0
             let bg: TextColor? = allowDecorations && rng.int(in: 0..<8) == 0 ? .secondary : nil
+            if rng.int(in: 0..<8) == 0 {
+                let size = CGSize(width: rng.int(in: 0..<120), height: rng.int(in: 0..<50))
+                styled.append(
+                    TextAttachment(size: size, descent: CGFloat(rng.int(in: -8..<20))), font: font,
+                    style: TextRunStyle(tracking: tracking, baselineOffset: baselineOffset))
+            }
             styled.append(
                 piece, font: font,
                 style: TextRunStyle(

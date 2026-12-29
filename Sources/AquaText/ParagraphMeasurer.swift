@@ -53,13 +53,15 @@ struct ParagraphMeasurer {
     /// From the start of the line at `first`, whose direction is `isRTL` if there is any right-to-left text.
     init(
         units: [UInt16], from first: Int, preparedID: UInt64, text: NSString, start: Int, runs: [StyledRun], runSlice: Range<Int>,
-        tables: [FontWidthTable], isRTL: Bool?, nonASCIICount: Int
+        tables: [FontWidthTable], isRTL: Bool?, nonASCIICount: Int, hasAttachments: Bool
     ) {
         self.units = units
         nextUnit = first
         widths.start(first..<first, with: 0)
         metrics.start(first..<first, with: .zero)
-        isSparse = isRTL == nil && nonASCIICount * 2 < units.count && !tables.contains(where: \.hasASCIILigatures)
+        // Core Text measures attachments with the text around them, as it draws them.
+        isSparse =
+            isRTL == nil && nonASCIICount * 2 < units.count && !hasAttachments && !tables.contains(where: \.hasASCIILigatures)
         direction = isRTL.map { $0 ? .rightToLeft : .leftToRight }
         sparseRun = runSlice.lowerBound
         self.preparedID = preparedID

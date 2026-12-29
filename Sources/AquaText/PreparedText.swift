@@ -251,6 +251,7 @@ public final class PreparedText: Sendable {
         var hasInlineDecorations = false
         var hasTabs = false
         var hasCustomShaping = false
+        var hasAttachments = false
         private var backgroundInsets: TextEdgeInsets?
         /// How far the baseline goes up and down.
         private var (raise, drop) = (CGFloat(0), CGFloat(0))
@@ -258,7 +259,8 @@ public final class PreparedText: Sendable {
             tables.reserveCapacity(runSlice.count)
             for run in runs[runSlice] {
                 let s = run.style
-                if s.backgroundColor != nil || s.isUnderlined || s.isStruck || s.linkIndex != nil {
+                if s.attachment != nil { hasAttachments = true }
+                if s.backgroundColor != nil || s.isUnderlined || s.isStruck || s.linkIndex != nil || s.attachment != nil {
                     hasInlineDecorations = true
                 }
                 if run.tabInterval > 0 { hasTabs = true }
@@ -363,7 +365,8 @@ public final class PreparedText: Sendable {
         let primaryOpps = tokenizeRange(nsString, range: CFRange(location: pStart + keptEnd, length: pLen - keptEnd))
         var measurer = ParagraphMeasurer(
             units: units, from: keptEnd, preparedID: preparedID, text: nsString, start: pStart, runs: allRuns, runSlice: runSlice,
-            tables: fonts.tables, isRTL: hasBiDiUnits ? currentBiDiIsRTL : nil, nonASCIICount: nonASCIICount)
+            tables: fonts.tables, isRTL: hasBiDiUnits ? currentBiDiIsRTL : nil, nonASCIICount: nonASCIICount,
+            hasAttachments: fonts.hasAttachments)
         segs.reserveCapacity(segs.count + primaryOpps.count + 4)
         func emit(_ start: Int, _ segEnd: Int, isPrimary: Bool, isHard: Bool) {
             var segStart = start

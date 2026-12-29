@@ -129,6 +129,7 @@ public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
         var linkIndex: Int?
         var tracking: CGFloat = 0
         var baselineOffset: CGFloat = 0
+        var attachment: TextAttachment?
 
         static let `default` = Extras()
     }
@@ -184,6 +185,12 @@ public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
         set { updateExtras { $0.baselineOffset = newValue } }
     }
 
+    /// What the run leaves room for, which ``StyledText/append(_:font:style:)`` sets.
+    public internal(set) var attachment: TextAttachment? {
+        get { extras?.value.attachment }
+        set { updateExtras { $0.attachment = newValue } }
+    }
+
     public init(
         color: TextColor = .primary,
         backgroundColor: TextColor? = nil,
@@ -215,7 +222,7 @@ public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
     }
 
     public var debugDescription: String {
-        "AquaText.TextRunStyle(color: \(String(reflecting: color)), backgroundColor: \(String(reflecting: backgroundColor)), backgroundCornerRadius: \(backgroundCornerRadius), backgroundInsets: \(String(reflecting: backgroundInsets)), isUnderlined: \(isUnderlined), isStruck: \(isStruck), linkIndex: \(String(reflecting: linkIndex)), tracking: \(tracking), baselineOffset: \(baselineOffset))"
+        "AquaText.TextRunStyle(color: \(String(reflecting: color)), backgroundColor: \(String(reflecting: backgroundColor)), backgroundCornerRadius: \(backgroundCornerRadius), backgroundInsets: \(String(reflecting: backgroundInsets)), isUnderlined: \(isUnderlined), isStruck: \(isStruck), linkIndex: \(String(reflecting: linkIndex)), tracking: \(tracking), baselineOffset: \(baselineOffset), attachment: \(String(reflecting: attachment)))"
     }
 }
 

@@ -74,11 +74,11 @@ public enum TextRenderer {
                 ? shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
                 : CTLineCreateWithAttributedString(StyledText.attributedSlice(of: ns, range: range, runs: runs, colors: colors))
 
-            var decorations: [TextDecoration] = []
+            var (decorations, attachments): ([TextDecoration], [PlacedTextAttachment]) = ([], [])
             if line.hasInlineDecorations {
                 appendInlineDecorations(
                     of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline,
-                    isRTL: line.bidiIsRTL, into: &decorations)
+                    isRTL: line.bidiIsRTL, into: &decorations, attachments: &attachments)
             }
             draw(
                 decorations,
@@ -88,10 +88,24 @@ public enum TextRenderer {
                     let color = runs[StyledRun.firstIndex(endingAfter: line.range.lowerBound, in: runs)...].first?.style.color
                     context.setFillColor(color.flatMap(colors.resolve) ?? CGColor(gray: 0, alpha: 0))
                     drawCTLine(ctLine, x: x, baseline: line.baseline, isBlank: isBlank, in: context)
+                    draw(attachments, runs: runs, clip: local, colors: colors, in: context)
                 }, clip: local, colors: colors, in: context)
         }
 
         context.restoreGState()
+    }
+
+    private static func draw(
+        _ attachments: [PlacedTextAttachment], runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, in context: CGContext
+    ) {
+        for placed in attachments where placed.frame.intersects(clip) {
+            guard let content = placed.attachment.content as? any TextAttachmentDrawing,
+                let color = colors.resolve(runs[StyledRun.firstIndex(endingAfter: placed.offset, in: runs)].style.color)
+            else { continue }
+            context.saveGState()
+            content.draw(in: placed.frame, of: context, color: color, colors: colors)
+            context.restoreGState()
+        }
     }
 
     private static func drawCTLine(
@@ -258,7 +272,7 @@ public enum TextRenderer {
 
     static func appendInlineDecorations(
         of ctLine: CTLine, runs: [StyledRun], lineX: CGFloat, baseline: CGFloat, isRTL: Bool,
-        into out: inout [TextDecoration]
+        into out: inout [TextDecoration], attachments: inout [PlacedTextAttachment]
     ) {
         let fontKey = kCTFontAttributeName as String
         var runX = TextLayoutEngine.visualStartX(of: ctLine, lineX: lineX, isRTL: isRTL)
@@ -277,6 +291,18 @@ public enum TextRenderer {
                 runs.indices.contains(styleIdx)
             else { continue }
             let style = runs[styleIdx].style
+            if let attachment = style.attachment {
+                let (size, isRTL) = (attachment.size, CTRunGetStatus(run).contains(.rightToLeft))
+                attachments.append(
+                    PlacedTextAttachment(
+                        attachment: attachment,
+                        // Tracking adds space after it.
+                        frame: CGRect(
+                            x: isRTL ? runX - size.width : start,
+                            y: baseline - style.baselineOffset + attachment.descent - size.height,
+                            width: size.width, height: size.height),
+                        offset: runs[styleIdx].range.lowerBound))
+            }
             guard style.backgroundColor != nil || style.isUnderlined || style.isStruck else {
                 continue
             }

@@ -239,16 +239,30 @@ public struct TextLayout: Sendable {
     /// Returns an empty array without calling Core Text when `lines[index].hasInlineDecorations`
     /// is `false`.
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
+        decorationsAndAttachments(ofLineAt: index).0
+    }
+
+    private func decorationsAndAttachments(ofLineAt index: Int) -> ([TextDecoration], [PlacedTextAttachment]) {
         let line = lines[index]
-        guard line.hasInlineDecorations else { return [] }
+        guard line.hasInlineDecorations else { return ([], []) }
         var shaper = LineShaper(self)
         defer { shaper.finish() }
         let ctLine = shaper.shape(line, includeStyleIndex: true).line
-        var result: [TextDecoration] = []
+        var (decorations, attachments): ([TextDecoration], [PlacedTextAttachment]) = ([], [])
         TextRenderer.appendInlineDecorations(
             of: ctLine, runs: prepared.runs,
-            lineX: line.x, baseline: line.baseline, isRTL: line.bidiIsRTL, into: &result)
-        return result
+            lineX: line.x, baseline: line.baseline, isRTL: line.bidiIsRTL, into: &decorations, attachments: &attachments)
+        return (decorations, attachments)
+    }
+
+    /// The attachments that show, and where they are. One that a line limit hides isn't among them.
+    public var attachments: [PlacedTextAttachment] {
+        var lastLine: Int?
+        return prepared.runs.filter { $0.style.attachment != nil }.flatMap { run -> [PlacedTextAttachment] in
+            guard let line = lineIndex(forUTF16Offset: run.range.lowerBound), line != lastLine else { return [] }
+            lastLine = line
+            return decorationsAndAttachments(ofLineAt: line).1
+        }
     }
 
     /// Inline decorations across every line in the layout.

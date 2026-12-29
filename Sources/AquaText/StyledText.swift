@@ -148,6 +148,26 @@ public struct StyledText: Equatable, Sendable {
         }
     }
 
+    /// Appends `attachment`, as one character in a run of its own. A line with nothing else is as high as it is.
+    public mutating func append(_ attachment: TextAttachment, font: TextFont, style: TextRunStyle = TextRunStyle()) {
+        var style = style
+        style.attachment = attachment
+        text += TextAttachment.character
+        runs.append(StyledRun(range: length..<(length + 1), font: font, style: style, tabInterval: 0))
+        length += 1
+    }
+
+    /// The text in `range` (UTF-16), or all of it, with what each attachment stands for in its place.
+    public func plainText(in range: Range<Int>? = nil) -> String {
+        let range = range ?? 0..<length
+        let plain = NSMutableString(string: (text as NSString).substring(with: NSRange(range)))
+        for run in runs.reversed() where range.contains(run.range.lowerBound) {
+            guard let attachment = run.style.attachment else { continue }
+            plain.replaceCharacters(in: NSRange(location: run.range.lowerBound - range.lowerBound, length: 1), with: attachment.text)
+        }
+        return plain as String
+    }
+
     /// Sets ``StyledRun/tabInterval`` on every run completely contained within `range` (UTF-16).
     public mutating func setTabInterval(_ interval: CGFloat, in range: NSRange) {
         guard range.length > 0, !runs.isEmpty else { return }
@@ -237,7 +257,7 @@ public struct StyledText: Equatable, Sendable {
                     runs[idx].range.lowerBound < range.upperBound
                 {
                     let next = runs[idx]
-                    guard next.tabInterval == runTab,
+                    guard run.style.attachment == nil, next.style.attachment == nil, next.tabInterval == runTab,
                         next.style.tracking == runTracking,
                         next.style.baselineOffset == runBaselineOffset,
                         colors == nil || next.style.color == runColor,
@@ -267,6 +287,9 @@ public struct StyledText: Equatable, Sendable {
                 CFAttributedStringSetAttribute(
                     attributed, cfRange, kCTBaselineOffsetAttributeName,
                     NSNumber(value: Double(run.style.baselineOffset)))
+            }
+            if let delegate = run.style.attachment?.runDelegate {
+                CFAttributedStringSetAttribute(attributed, cfRange, kCTRunDelegateAttributeName, delegate)
             }
             if includeStyleIndex {
                 CFAttributedStringSetAttribute(
