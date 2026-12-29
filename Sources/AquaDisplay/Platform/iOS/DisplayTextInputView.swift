@@ -62,6 +62,9 @@
         private var cachedAccessibilityElements: [Any]?
         var onAccessibleElementsChange = { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
 
+        /// The link that VoiceOver is on.
+        private weak var voiceOverLink: DisplayAccessibilityRow?
+
         /// VoiceOver may keep the rows and overlays it was given until it is told that there are others. It then stops at
         /// the last row, and skips the buttons of rows that came near the view later.
         func invalidateAccessibilityElements() {
@@ -71,6 +74,12 @@
             guard !given.isEqual(to: elements) else { return }
             cachedAccessibilityElements = nil
             onAccessibleElementsChange()
+        }
+
+        @objc func voiceOverMoved(_ note: Notification) {
+            // It leaves one element before it is on the next.
+            guard let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject else { return }
+            voiceOverLink = (element as? DisplayAccessibilityRow).flatMap { $0.url == nil ? nil : $0 }
         }
 
         weak var inputDelegate: (any UITextInputDelegate)?
@@ -440,20 +449,31 @@
             set {}
         }
 
+        /// As in Apple's text views, only the rotor goes to links. But VoiceOver goes back to a link's row if it doesn't
+        /// find the link that it is on.
         override var accessibilityElements: [Any]? {
             get {
-                if let cachedAccessibilityElements { return cachedAccessibilityElements }
-                let built = accessibleItemElements()
-                cachedAccessibilityElements = built
-                return built
+                var elements = rowsAndOverlays
+                if let link = voiceOverLink,
+                    let row = elements.firstIndex(where: { element in
+                        (element as? DisplayAccessibilityRow)?.links.contains { $0 === link } == true
+                    })
+                { elements.insert(link, at: row + 1) }
+                return elements
             }
             set {}
+        }
+
+        private var rowsAndOverlays: [Any] {
+            let elements = cachedAccessibilityElements ?? accessibleItemElements()
+            cachedAccessibilityElements = elements
+            return elements
         }
 
         /// VoiceOver's rotor for links, which UIKit gives a label and a text view that have some.
         override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? {
             get {
-                let rows = (accessibilityElements ?? []).lazy.compactMap { $0 as? DisplayAccessibilityRow }
+                let rows = rowsAndOverlays.lazy.compactMap { $0 as? DisplayAccessibilityRow }
                 guard rows.contains(where: { !$0.links.isEmpty }) else { return nil }
                 return [
                     UIAccessibilityCustomRotor(systemType: .link) { [weak self] search in
@@ -469,7 +489,7 @@
         private func link(
             after current: (any NSObjectProtocol)?, _ direction: UIAccessibilityCustomRotor.Direction
         ) -> NSObject? {
-            let elements = (accessibilityElements ?? []).compactMap { $0 as? NSObject }
+            let elements = rowsAndOverlays.compactMap { $0 as? NSObject }
                 .flatMap { [$0] + (($0 as? DisplayAccessibilityRow)?.links ?? []) }
             // It may be something inside a button's view, which isn't listed.
             var (outer, place) = (current as? NSObject, Int?.none)
@@ -489,15 +509,14 @@
             guard let controller else { return [] }
             var old = element.links
             return controller.links(inItemAt: item.index).map { link in
-                // VoiceOver may be on one, and must open the address it said, so each stays with its address. It is in its
-                // row, or VoiceOver would leave it for nothing when it is told of other rows.
+                // VoiceOver may be on one, and must open the address it said, so each stays with its address.
                 let row =
                     old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
-                    ?? DisplayAccessibilityRow(accessibilityContainer: element)
+                    ?? DisplayAccessibilityRow(accessibilityContainer: self)
                 row.url = link.url
                 let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
                 let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
-                row.accessibilityFrameInContainerSpace = frame.offsetBy(dx: -item.frame.minX, dy: -item.frame.minY)
+                row.accessibilityFrameInContainerSpace = frame
                 row.accessibilityLabel = link.text
                 row.accessibilityTraits = .link
                 let point = rects.first ?? frame

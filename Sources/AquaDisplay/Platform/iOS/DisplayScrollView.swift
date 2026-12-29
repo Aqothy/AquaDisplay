@@ -104,6 +104,9 @@
             contentView.alpha = 0
             addSubview(contentView)
             NotificationCenter.default.addObserver(
+                contentView, selector: #selector(DisplayTextInputView.voiceOverMoved),
+                name: UIAccessibility.elementFocusedNotification, object: nil)
+            NotificationCenter.default.addObserver(
                 self, selector: #selector(keyboardWillChangeFrame(_:)),
                 name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
             for name in [

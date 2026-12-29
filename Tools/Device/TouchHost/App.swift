@@ -127,9 +127,7 @@ final class ListController: UIViewController {
     @objc private func focusMoved(_ note: Notification) {
         let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject
         guard element !== state, let label = element?.accessibilityLabel else { return }  // Focus leaves an element first.
-        let row = (element as? UIAccessibilityElement)?.accessibilityContainer as? UIAccessibilityElement
-        let isInRow = row.map { $0.accessibilityFrame.contains(element?.accessibilityFrame ?? .null) } ?? true
-        focused.append(label.split(separator: " ").prefix(2).joined(separator: " ") + (isInRow ? "" : " outside its row"))
+        focused.append(label.split(separator: " ").prefix(2).joined(separator: " "))
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(), .init("org.aquadisplay.focus" as CFString), nil, nil, true)
         guard mode == "links", label.hasPrefix("Link") else { return }

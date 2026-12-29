@@ -158,20 +158,24 @@ import XCTest
         XCTAssertEqual(moveVoiceOver(by: .rightArrow, [.control, .option], times: 24), Array(all[next...].prefix(24)))
     }
 
-    /// As in Apple's text views, VoiceOver's command for the next link must find those in the text, also while rows
-    /// arrive.
+    /// As in Apple's text views, VoiceOver's command for the next link must find those in the text. It must also stay on
+    /// one while rows arrive.
     func testVoiceOverGoesToLinks() {
         startVoiceOver(in: "links")
         goToRow(5)
-        let links = moveVoiceOver(by: XCUIKeyboardKey(rawValue: "l"), [.control, .option, .command], times: 4)
-        XCTAssertEqual(links, ["Link 5", "Link 7", "Link 9", "Link 11"])
+        let link = XCUIKeyboardKey(rawValue: "l")
+        XCTAssert(press(link, [.control, .option, .command]))
+        // A row has arrived. VoiceOver takes most of a second to leave an element that it thinks is gone.
+        let left = XCTDarwinNotificationExpectation(notificationName: "org.aquadisplay.focus")
+        left.isInverted = true
+        wait(for: [left], timeout: 2)
+        _ = moveVoiceOver(by: link, [.control, .option, .command], times: 3)
+        XCTAssertEqual(focused.suffix(5), ["Row 5", "Link 5", "Link 7", "Link 9", "Link 11"])
     }
 
-    /// Row by row from the first, as VoiceOver can start over in the first seconds after an app opens.
+    /// Row by row from the first. In the first seconds after an app opens, VoiceOver can start over and miss a key.
     private func goToRow(_ index: Int) {
-        for _ in 0..<20 where focused.last != "Row \(index)" {
-            _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1)
-        }
+        for _ in 0..<20 where focused.last != "Row \(index)" { _ = press(.rightArrow, [.control, .option]) }
         XCTAssertEqual(focused.last, "Row \(index)")
     }
 
@@ -182,16 +186,20 @@ import XCTest
     /// what it went to. The app tells of each, as reading its screen meanwhile would ask it for the elements that
     /// VoiceOver is moving between. After a touch, XCTest would wait five seconds while VoiceOver is on.
     private func moveVoiceOver(by key: XCUIKeyboardKey, _ flags: XCUIElement.KeyModifierFlags, times: Int) -> [String] {
-        let before = focused.count
         for _ in 0..<times {
-            let moved = XCTDarwinNotificationExpectation(notificationName: "org.aquadisplay.focus")
-            app.typeKey(key, modifierFlags: flags)
-            guard XCTWaiter().wait(for: [moved], timeout: 5) == .completed else {
+            guard press(key, flags) else {
                 XCTFail("VoiceOver stopped after \(focused)")
                 break
             }
         }
-        return Array(focused.dropFirst(before))
+        return focused.suffix(times)
+    }
+
+    /// Whether VoiceOver moved.
+    private func press(_ key: XCUIKeyboardKey, _ flags: XCUIElement.KeyModifierFlags) -> Bool {
+        let moved = XCTDarwinNotificationExpectation(notificationName: "org.aquadisplay.focus")
+        app.typeKey(key, modifierFlags: flags)
+        return XCTWaiter().wait(for: [moved], timeout: 5) == .completed
     }
 
     private func startVoiceOver(in mode: String) {

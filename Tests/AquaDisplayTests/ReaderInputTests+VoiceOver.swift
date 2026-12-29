@@ -409,6 +409,42 @@ extension ReaderInputTests {
             #expect(lastRow() != last)
         }
 
+        /// It goes back to the row of a link that it is on but doesn't find.
+        @Test
+        func voiceOverFindsTheLinkThatItIsOn() async throws {
+            let text = NSAttributedString(string: "link", attributes: [.link: "https://example.com"])
+            let styled = StyledText(attributedString: text, defaultFont: .system(size: 14))
+            func rows(_ range: Range<Int>) -> [TextItem] { range.map { TextItem(id: "r\($0)", styledText: styled) } }
+            let rig = await Self.makeRig(rows(0..<4))
+            defer { rig.detach() }
+            func given() -> [DisplayAccessibilityRow] {
+                (rig.view.contentView.accessibilityElements ?? []).compactMap { $0 as? DisplayAccessibilityRow }
+            }
+            func voiceOverMoves(to element: NSObject) {
+                for info in [[:], [UIAccessibility.focusedElementUserInfoKey: element]] {
+                    NotificationCenter.default.post(
+                        name: UIAccessibility.elementFocusedNotification, object: nil, userInfo: info)
+                }
+            }
+            let all = given()
+            let links = all.compactMap(\.links.first)
+            try #require(all.count == 4 && links.count == 4)
+            voiceOverMoves(to: links[1])
+            #expect(given() == [all[0], all[1], links[1], all[2], all[3]])
+            rig.controller.setItems(rows(0..<5))
+            _ = await rig.settle()
+            #expect(given().count == 6 && given()[2] == links[1])
+            #expect(Self.links(rig).count == 5, "the rotor finds each once")
+            voiceOverMoves(to: links[2])
+            #expect(given().firstIndex(of: links[2]) == 3 && !given().contains(links[1]))
+            rig.controller.setItems(rows(3..<5))
+            _ = await rig.settle()
+            #expect(given().count == 2, "the link is gone")
+            voiceOverMoves(to: links[3])
+            voiceOverMoves(to: all[3])
+            #expect(given().count == 2)
+        }
+
         /// VoiceOver doesn't look inside an element.
         static func elements(_ rig: HostRig) -> [DisplayAccessibilityRow] {
             guard !rig.view.contentView.isAccessibilityElement else { return [] }
@@ -447,9 +483,7 @@ extension ReaderInputTests {
 
         static func links(_ rig: HostRig) -> [(name: String, frame: CGRect, press: () -> Void)] {
             rotorLinks(rig.view.contentView).compactMap { $0 as? DisplayAccessibilityRow }.map { link in
-                let row = (link.accessibilityContainer as? DisplayAccessibilityRow)?.accessibilityFrameInContainerSpace ?? .null
-                let frame = link.accessibilityFrameInContainerSpace.offsetBy(dx: row.minX, dy: row.minY)
-                return (name(ofLink: link), frame, { _ = link.accessibilityActivate() })
+                (name(ofLink: link), link.accessibilityFrameInContainerSpace, { _ = link.accessibilityActivate() })
             }
         }
 
@@ -478,8 +512,6 @@ extension ReaderInputTests {
             let rows = Self.elements(rig)
             let links = rows.flatMap(\.links)
             #expect(links.count == 2)
-            // Or VoiceOver leaves a link for nothing when it is told of other rows.
-            #expect(links.map(\.accessibilityContainer) as NSArray == [rows[1], rows[3]])
             let rotor = try #require(rig.view.contentView.accessibilityCustomRotors?.first)
             func go(_ direction: UIAccessibilityCustomRotor.Direction, from element: NSObject) -> NSObject? {
                 let search = UIAccessibilityCustomRotorSearchPredicate()
