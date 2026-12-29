@@ -51,8 +51,7 @@ public struct DisplaySizeConstraint: Hashable, Sendable {
 ///
 /// A layout only sees sizes by item index; the controller owns item identity, grouping, selection,
 /// and scroll anchoring, so a custom layout implements placement and lookup and nothing else.
-/// `AquaDisplay` ships ``ListLayout`` (single vertical column) and ``WaterfallLayout`` (masonry
-/// columns).
+/// `AquaDisplay` ships ``ListLayout``, a single vertical column.
 ///
 /// Layouts are value types the controller mutates in place. Frames must lie within
 /// ``contentSize`` and keep the same index order as the sizes the controller passed in.

@@ -78,10 +78,7 @@ import Testing
 
     @Test(arguments: 0..<6)
     func layoutsMatchOnesBuiltAtOnce(seed: UInt64) {
-        let columns: WaterfallLayout.Columns = seed.isMultiple(of: 2) ? .fixed(1 + Int(seed)) : .adaptive(minimumWidth: 130)
         compareWithRebuilt(ListLayout(maxWidth: 640, horizontalPadding: 16), seed: seed)
-        compareWithRebuilt(
-            WaterfallLayout(columns: columns, columnSpacing: 8, rowSpacing: 6, insets: DisplayEdgeInsets(all: 12)), seed: seed)
     }
 
     private func compareWithRebuilt(_ empty: some DisplayLayout, seed: UInt64) {
@@ -201,7 +198,7 @@ struct StateMachineFuzzTests {
         case viewportNilToggle
         case themeBump
         case appearanceColorOnly
-        case switchLayout(waterfall: Bool)
+        case switchLayout(toColumns: Bool)
         case detachReattach
         case storeOrphanedEntry
         case dropFar
@@ -235,7 +232,7 @@ struct StateMachineFuzzTests {
                 case 76..<80: .viewportNilToggle
                 case 80..<83: .themeBump
                 case 83..<86: .appearanceColorOnly
-                case 86..<89: .switchLayout(waterfall: rng.chance(50))
+                case 86..<89: .switchLayout(toColumns: rng.chance(50))
                 case 89..<92: .detachReattach
                 case 92..<94: .storeOrphanedEntry
                 case 94..<96: .dropFar
@@ -397,14 +394,14 @@ struct StateMachineFuzzTests {
             case .resizeWidth(let newWidth):
                 savedViewport.size.width = newWidth
                 guard host.viewport != nil else { break }
-                let wasAtTopInsetWaterfall =
+                let wasAtTopInset =
                     !controller.isAwaitingInitialAlignment && !controller.isFollowing
-                    && controller.layout is WaterfallLayout && host.viewportTop == 0
+                    && controller.layout is ColumnsLayout && host.viewportTop == 0
                     && controller.itemWidth > 0 && newWidth > 60
                 host.viewport = savedViewport
                 controller.viewportDidChange()
-                if wasAtTopInsetWaterfall, host.viewportTop > 0.5 {
-                    return "step \(step) (\(action)): top-of-inset WaterfallLayout jumped to \(host.viewportTop)"
+                if wasAtTopInset, host.viewportTop > 0.5 {
+                    return "step \(step) (\(action)): top-of-inset columns jumped to \(host.viewportTop)"
                 }
 
             case .liveResizeToggle:
@@ -458,12 +455,10 @@ struct StateMachineFuzzTests {
                         inactiveSelectionColor: cur.inactiveSelectionColor, colors: cur.colors,
                         theme: cur.theme, themeVersion: cur.themeVersion))
 
-            case .switchLayout(let waterfall):
+            case .switchLayout(let toColumns):
                 let nextLayout: any DisplayLayout =
-                    waterfall
-                    ? WaterfallLayout(
-                        columns: .fixed(2), columnSpacing: 8, rowSpacing: 8,
-                        insets: DisplayEdgeInsets(all: 12))
+                    toColumns
+                    ? ColumnsLayout(columns: 2, rowSpacing: 8)
                     : ListLayout(horizontalPadding: 20)
                 controller.setLayout(nextLayout)
 

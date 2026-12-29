@@ -59,7 +59,7 @@ struct ImageItemTests {
         #expect(controller.accessibleItems(around: CGRect(x: 0, y: 0, width: 400, height: 800)).map(\.label) == ["First", "Last"])
     }
 
-    @Test func waterfallFeedCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
+    @Test func feedInColumnsCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
         let img1 = try TestImageHelpers.makeSolidImage(width: 400, height: 600, r: 0.2, g: 0.5, b: 0.9)
         let img2 = try TestImageHelpers.makeSolidImage(width: 600, height: 400, r: 0.2, g: 0.5, b: 0.9)
         let items: [any DisplayItem] = [
@@ -70,7 +70,7 @@ struct ImageItemTests {
 
         let controller = DisplayController(
             configuration: DisplayConfiguration(
-                layout: WaterfallLayout(columns: .fixed(2), columnSpacing: 12, rowSpacing: 12)))
+                layout: ColumnsLayout(columns: 2)))
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 420, height: 800)))
         controller.attach(host)
         controller.setItems(items)

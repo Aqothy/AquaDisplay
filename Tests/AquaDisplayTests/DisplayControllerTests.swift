@@ -303,14 +303,12 @@ struct DisplayControllerTests {
         #expect(!controller.isFollowing)
     }
 
-    func waterfall(_ heights: [CGFloat]) -> (
+    func columns(_ heights: [CGFloat]) -> (
         DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]
     ) {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
-                layout: WaterfallLayout(
-                    columns: .fixed(2), columnSpacing: 12, rowSpacing: 12, insets: DisplayEdgeInsets(all: 12)),
-                laysOutItems: false, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+                layout: ColumnsLayout(columns: 2), laysOutItems: false, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
         let items: [any DisplayItem] = heights.indices.map { TestTextItem(id: "c\($0)", text: "card \($0)") }
         let sizes = Dictionary(
@@ -324,20 +322,20 @@ struct DisplayControllerTests {
     /// the viewport top, so a change elsewhere never moves what the reader sees.
     @Test func multiColumnViewportStaysPutThroughChangesElsewhere() {
         // The top sits in the leading column's gap after c0 (12..<200, c2 from 212), nearer c0.
-        let (gap, gapHost, _, _) = waterfall((0..<40).map { $0.isMultiple(of: 2) ? 188 : 288 })
+        let (gap, gapHost, _, _) = columns((0..<40).map { $0.isMultiple(of: 2) ? 188 : 288 })
         gapHost.simulateReaderScroll(to: 205, controller: gap)
         gap.setSizes(["c39": CGSize(width: 232, height: 300)])
         #expect(gapHost.viewportTop == 205)
 
         // The leading column ends at 561, above the top; the trailing column's c10 runs on.
-        let (column, host, items, sizes) = waterfall([101, 100, 100, 100, 100, 100, 100, 100, 100, 100, 2_000])
+        let (column, host, items, sizes) = columns([101, 100, 100, 100, 100, 100, 100, 100, 100, 100, 2_000])
         #expect(column.layout.frame(forItemAt: 9).maxY == 561)
         host.simulateReaderScroll(to: 800, controller: column)
         let saved = column.savedPlace()
         column.setSizes(["c3": CGSize(width: 232, height: 101)])
         #expect(host.viewportTop == 800)
 
-        let (restored, restoredHost, _, _) = waterfall([])
+        let (restored, restoredHost, _, _) = columns([])
         restored.detach(restoredHost)
         restored.setItems(items, measuredSizes: sizes)
         if let saved { restored.restoreSavedPlace(saved) }
@@ -672,7 +670,7 @@ struct DisplayControllerTests {
     }
 
     @Test func firstColumnSelectionRectMatchesColumnSelectionRectsFirst() {
-        for layout in [ListLayout() as any DisplayLayout, WaterfallLayout(columns: .fixed(2))] {
+        for layout in [ListLayout() as any DisplayLayout, ColumnsLayout(columns: 2)] {
             let controller = DisplayController(
                 configuration: DisplayConfiguration(layout: layout, laysOutItems: false),
                 appearance: .testAppearance)

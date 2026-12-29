@@ -276,8 +276,8 @@ public final class DisplayController {
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
     var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
 
-    /// Swaps the active ``DisplayLayout`` at runtime (for example switching between ``ListLayout``
-    /// and ``WaterfallLayout``) while preserving cached prepared items whose constraint still matches.
+    /// Swaps the active ``DisplayLayout`` at runtime while preserving cached prepared items whose constraint still
+    /// matches.
     public func setLayout(_ newLayout: any DisplayLayout) {
         updating {
             var next = newLayout

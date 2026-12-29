@@ -5,7 +5,7 @@ public import Foundation
 /// How an ``ImageItem`` calculates its layout size from a ``DisplaySizeConstraint``.
 public enum DisplayImageSizing: Hashable, Sendable {
     /// Fills the available constraint width (minus insets) and derives height from
-    /// `width / aspectRatio` (`width / height`). Ideal for zero-CLS feeds and ``WaterfallLayout``.
+    /// `width / aspectRatio` (`width / height`). Nothing moves when the image arrives.
     case aspectRatio(CGFloat)
     /// Uses a fixed content size in points (clamped to the constraint width and optional maxHeight).
     case fixed(CGSize)

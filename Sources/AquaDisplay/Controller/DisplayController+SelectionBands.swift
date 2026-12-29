@@ -26,7 +26,7 @@ extension DisplayController {
     /// The highlight from `start` to `end`, as wide as the column, with one band for all text between two items that
     /// can't be selected. So UIKit gets few, however much is selected. With `firstOnly`, it stops at the first.
     ///
-    /// In more than one column (such as ``WaterfallLayout``), each line has its own.
+    /// In a layout that can have more than one column, each line has its own.
     func columnSelectionRects(
         from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 },
         firstOnly: Bool = false

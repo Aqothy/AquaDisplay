@@ -133,7 +133,7 @@ struct TextItemTests {
         let ctx = DisplayContext(appearance: .testAppearance)
         let truncatedItem = TextItem(
             id: "card-1",
-            text: String(repeating: "Waterfall card caption with truncation ", count: 6),
+            text: String(repeating: "Card caption with truncation ", count: 6),
             alignment: .center,
             options: TextLayoutOptions(lineSpacing: 2, maximumNumberOfLines: 2),
             insets: DisplayEdgeInsets(all: 10),

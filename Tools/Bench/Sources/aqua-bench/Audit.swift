@@ -72,66 +72,6 @@ import Foundation
         sink &+= totalPlacements
     }
 
-    // 2. DisplayDocumentView WaterfallLayout(4) 3k backfill Main-Thread CPU & settle time
-    do {
-        var wallSamples: [Double] = []
-        var cpuSamples: [Double] = []
-        for _ in 0..<5 {
-            let controller = DisplayController(
-                configuration: DisplayConfiguration(
-                    layout: WaterfallLayout(columns: .fixed(4)),
-                    scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
-            let items: [any DisplayItem] = (0..<3_000).map {
-                TextItem(id: "w\($0)", text: "Card \($0): " + String(repeating: "word ", count: 10 + ($0 % 25)))
-            }
-            controller.setItems(items)
-            let size = NSSize(width: 900, height: 600)
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-            let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
-            let document = DisplayDocumentView(controller: controller)
-            scrollView.documentView = document
-            window.contentView = scrollView
-            window.layoutIfNeeded()
-            while controller.isAwaitingInitialAlignment {
-                try? await Task.sleep(for: .milliseconds(1))
-            }
-            let start = ContinuousClock.now
-            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            var quiet = 0
-            while quiet < 3 {
-                if controller.hasPendingInboxDrain { controller.frameDidTick() }
-                var idle = false
-                if case .idle = controller.backfill {
-                    idle = controller.layoutInbox.state.withLock { $0.items.isEmpty }
-                        && !controller.hasPendingInboxDrain
-                }
-                quiet = idle ? quiet + 1 : 0
-                try? await Task.sleep(for: .milliseconds(1))
-            }
-            let cpuUs = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e3
-            let elapsed = ContinuousClock.now - start
-            wallSamples.append(
-                Double(elapsed.components.seconds) * 1e6
-                    + Double(elapsed.components.attoseconds) / 1e12)
-            cpuSamples.append(cpuUs)
-            withExtendedLifetime(window) { sink &+= document.subviews.count }
-        }
-        wallSamples.sort()
-        cpuSamples.sort()
-        print(
-            String(
-                format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 3k Waterfall(4) main-thread CPU" as NSString,
-                cpuSamples[cpuSamples.count / 2], cpuSamples[0]))
-        print(
-            String(
-                format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 3k Waterfall(4) settle wall" as NSString,
-                wallSamples[wallSamples.count / 2], wallSamples[0]))
-    }
-
     // 3. PreparedText(previous:) 500 KB non-ASCII real streaming appends (20 fresh ticks)
     do {
         var paras: [StyledParagraph] = [StyledParagraph(start: 0)]

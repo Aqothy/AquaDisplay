@@ -196,7 +196,7 @@ extension ReaderInputTests {
     @Test func aRowThatPeeksInAfterAReloadDoesNotTakeThePlace() async throws {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
-                layout: WaterfallLayout(columns: .fixed(1), rowSpacing: 6, insets: DisplayEdgeInsets(all: 10))))
+                layout: ColumnsLayout(columns: 1, rowSpacing: 6, inset: 10)))
         let rig = HostRig(controller: controller, size: CGSize(width: 420, height: 420))
         defer { rig.detach() }
         let rows = (0..<40).map { TestTextItem(id: "r\($0)", text: "row \($0)") }

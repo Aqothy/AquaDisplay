@@ -52,7 +52,7 @@ struct HostHistoryTests {
         let seed: UInt64
         var steps: [Step]
         var pinsToEnd: Bool { seed.isMultiple(of: 2) }
-        var usesWaterfall: Bool { seed % 5 == 4 }
+        var usesColumns: Bool { seed % 5 == 4 }
     }
 
     /// How far a color may be from the same item drawn in one pass. iOS smooths the corners of a card
@@ -183,8 +183,8 @@ struct HostHistoryTests {
 
     private static func makeController(_ program: Program) -> DisplayController {
         let layout: any DisplayLayout =
-            program.usesWaterfall
-            ? WaterfallLayout(columns: .adaptive(minimumWidth: 200), columnSpacing: 8, rowSpacing: 6, insets: DisplayEdgeInsets(all: 10))
+            program.usesColumns
+            ? ColumnsLayout(minimumWidth: 200, rowSpacing: 6, inset: 10)
             : ListLayout(maxWidth: 600, horizontalPadding: 12)
         return DisplayController(
             configuration: DisplayConfiguration(
@@ -295,8 +295,8 @@ struct HostHistoryTests {
                 case .otherWindow: rig.moveToNewWindow()
                 }
                 let top = place.map { controller.offset(for: $0) ?? -.infinity }
-                // The new row can be a point off its estimate, which in a waterfall moves only the items below it.
-                let slack: CGFloat = program.usesWaterfall ? 1 : 0.5
+                // The new row can be a point off its estimate, which in columns moves only the items below it.
+                let slack: CGFloat = program.usesColumns ? 1 : 0.5
                 // Items measured shorter than their estimates can bring the end up to the view.
                 if isDrawn, top.map({ abs($0 - controller.viewportTop) > slack }) ?? (controller.savedPlace() != nil),
                     !controller.isEndVisible
@@ -399,7 +399,7 @@ struct HostHistoryTests {
         let (minimal, minimalError) = await Self.shrink(program, error)
         Issue.record(
             """
-            seed \(seed) (pinsToEnd \(program.pinsToEnd), waterfall \(program.usesWaterfall)): \(error)
+            seed \(seed) (pinsToEnd \(program.pinsToEnd), columns \(program.usesColumns)): \(error)
             Shrunk to \(minimal.steps.count) steps: \(minimalError)
             \(minimal.steps.map { "\($0)" }.joined(separator: "\n"))
             """)
