@@ -125,14 +125,22 @@ public struct DisplaySavedPlace: Equatable, Sendable {
     public let groupID: String
     /// Distance in points from the start of ``groupID`` to the viewport top.
     public let offsetIntoGroup: CGFloat
+    /// The character of ``anchorID`` in the line at the viewport top, or `nil` without text there. It finds that line
+    /// again at another width, where ``offsetIntoItem`` is somewhere else in the text.
+    public let characterOffset: Int?
+    /// Distance in points from the top of that line to the viewport top.
+    public let offsetIntoLine: CGFloat
 
     public init(
-        anchorID: String, offsetIntoItem: CGFloat, groupID: String, offsetIntoGroup: CGFloat
+        anchorID: String, offsetIntoItem: CGFloat, groupID: String, offsetIntoGroup: CGFloat,
+        characterOffset: Int? = nil, offsetIntoLine: CGFloat = 0
     ) {
         self.anchorID = anchorID
         self.offsetIntoItem = offsetIntoItem
         self.groupID = groupID
         self.offsetIntoGroup = offsetIntoGroup
+        self.characterOffset = characterOffset
+        self.offsetIntoLine = offsetIntoLine
     }
 }
 

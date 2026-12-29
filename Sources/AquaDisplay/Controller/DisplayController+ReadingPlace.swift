@@ -38,7 +38,24 @@ extension DisplayController {
     var anchoredHeight: CGFloat { host?.viewport?.visibleHeight ?? Self.fallbackScreenHeight }
 
     func offset(for place: ReadingPlace) -> CGFloat? { itemIndex.offset(for: place, in: layout) }
-    func offset(for saved: DisplaySavedPlace) -> CGFloat? { itemIndex.offset(for: saved, in: layout) }
+
+    func offset(for saved: DisplaySavedPlace) -> CGFloat? {
+        let line = saved.characterOffset.flatMap { lineTop(of: $0, inItem: saved.anchorID) }
+        return itemIndex.offset(for: saved, lineTop: line, in: layout)
+    }
+
+    /// A character of the line at `y` in an item, and where that line starts, or `nil` without text there.
+    func textLine(at y: CGFloat, inItem id: String) -> (character: Int, top: CGFloat)? {
+        let text = preparedCache[id]?.content as? any SelectablePreparedItem
+        guard let character = text?.textOffset(closestTo: CGPoint(x: 0, y: y)), let top = lineTop(of: character, inItem: id)
+        else { return nil }
+        return (character, top)
+    }
+
+    /// Where the line that holds `character` starts in its item.
+    func lineTop(of character: Int, inItem id: String) -> CGFloat? {
+        (preparedCache[id]?.content as? any SelectablePreparedItem)?.caretRect(for: character)?.minY
+    }
 }
 
 extension DisplayLayout {
@@ -100,14 +117,16 @@ extension ItemIndex {
         return nil
     }
 
-    func offset(for saved: DisplaySavedPlace, in layout: any DisplayLayout) -> CGFloat? {
+    /// Strictly inside the item or group, so that it is in view and gets its real height if its estimate was too low.
+    /// `lineTop` is where the saved line starts in the item, if that is known.
+    func offset(for saved: DisplaySavedPlace, lineTop: CGFloat?, in layout: any DisplayLayout) -> CGFloat? {
         if let idx = index(for: saved.anchorID) {
             let frame = layout.frame(forItemAt: idx)
-            return frame.minY + min(saved.offsetIntoItem, frame.height)
+            let offset = lineTop.map { $0 + saved.offsetIntoLine } ?? saved.offsetIntoItem
+            return frame.minY + min(offset, max(0, frame.height - 1))
         }
         if let start = groupStart(for: saved.groupID) {
             let startY = layout.frame(forItemAt: start).minY
-            // Stay strictly inside the group so an under-estimated expandable placeholder overlaps the viewport.
             let height = groupBottom(from: start, in: layout) - startY
             return startY + min(saved.offsetIntoGroup, max(0, height - 1))
         }
@@ -144,10 +163,12 @@ extension DisplayController {
         return readingPlace(
             atViewportTop: viewportTop, includeFallbacks: false,
             isUnseen: { measuredItemSizes[items[$0].id] == nil }
-        ).map {
-            DisplaySavedPlace(
-                anchorID: $0.anchorID, offsetIntoItem: $0.offsetIntoItem, groupID: $0.groupID,
-                offsetIntoGroup: $0.offsetIntoGroup)
+        ).map { place in
+            let line = place.offsetIntoItem < 0 ? nil : textLine(at: place.offsetIntoItem, inItem: place.anchorID)
+            return DisplaySavedPlace(
+                anchorID: place.anchorID, offsetIntoItem: place.offsetIntoItem, groupID: place.groupID,
+                offsetIntoGroup: place.offsetIntoGroup, characterOffset: line?.character,
+                offsetIntoLine: line.map { place.offsetIntoItem - $0.top } ?? 0)
         }
     }
 
@@ -180,10 +201,9 @@ struct ResizeAnchor {
             fraction = 0
             return
         }
-        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
-        characterOffset = text?.textOffset(closestTo: CGPoint(x: 0, y: localY))
-        let lineY = characterOffset.flatMap { text?.caretRect(for: $0)?.minY }
-        lineDeltaY = lineY.map { min(0, localY - $0) } ?? 0
+        let line = controller.textLine(at: localY, inItem: itemID)
+        characterOffset = line?.character
+        lineDeltaY = line.map { min(0, localY - $0.top) } ?? 0
         fraction = frame.height > 0 ? min(1, localY / frame.height) : 0
     }
 
@@ -191,9 +211,8 @@ struct ResizeAnchor {
         guard let index = controller.itemIndex.index(for: itemID) else { return nil }
         let frame = controller.layout.frame(forItemAt: index)
         if offset < 0 { return max(0, frame.minY + offset) }
-        let text = controller.preparedCache[itemID]?.content as? any SelectablePreparedItem
-        if let lineY = characterOffset.flatMap({ text?.caretRect(for: $0)?.minY }) {
-            return frame.minY + min(frame.height, max(0, lineY + lineDeltaY))
+        if let line = characterOffset.flatMap({ controller.lineTop(of: $0, inItem: itemID) }) {
+            return frame.minY + min(frame.height, max(0, line + lineDeltaY))
         }
         return frame.minY + fraction * frame.height
     }

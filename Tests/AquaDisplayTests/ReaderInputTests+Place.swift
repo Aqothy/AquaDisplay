@@ -37,6 +37,46 @@ extension ReaderInputTests {
         }
     }
 
+    /// A saved place reopens in a new list at the line the reader was on, also at another width, and at the same width at
+    /// the same point.
+    @Test(arguments: 0..<UInt64(5 * scale))
+    func aSavedPlaceReopensAtItsLine(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
+        let items = (0..<6).map { TextItem(id: "i\($0)", text: words, insets: DisplayEdgeInsets(horizontal: 0, vertical: 30)) }
+        let rig = await Self.makeRig(items)
+        defer { rig.detach() }
+        rig.scroll(to: rig.controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
+        #expect(await rig.settle() == nil)
+        let place = try #require(rig.controller.savedPlace())
+        let line = CGPoint(x: 10, y: rig.controller.viewportTop + 1)
+        let before = try #require(rig.controller.textPosition(atDocumentPoint: line))
+        for width in [rng.pick([CGFloat(130), 180, 300, 500]), 220] {
+            let controller = DisplayController(configuration: rig.controller.configuration)
+            controller.setItems(items)
+            controller.restoreSavedPlace(place)
+            let reopened = HostRig(controller: controller, size: CGSize(width: width, height: 300))
+            defer { reopened.detach() }
+            #expect(await reopened.settle() == nil)
+            let caret = try #require(controller.caretRect(for: before))
+            let distance = max(caret.minY - controller.viewportTop, controller.viewportTop - caret.maxY)
+            #expect(distance <= 30, "\(before) is at \(caret), the view at \(controller.viewportTop), \(width) wide")
+            let again = try #require(controller.savedPlace())
+            if width == 220 { #expect(again.anchorID == place.anchorID && abs(again.offsetIntoItem - place.offsetIntoItem) < 0.5) }
+        }
+    }
+
+    /// An item that is taller than its estimate is measured before the place in it is shown, or the next one would be.
+    @Test
+    func aSavedPlaceIsInItsItem() throws {
+        let controller = DisplayController(configuration: DisplayConfiguration())
+        controller.attach(FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 100, height: 300))))
+        controller.setItems((0..<9).map { GrowingRow(id: "\($0)", estimate: 50) })
+        let place = DisplaySavedPlace(anchorID: "2", offsetIntoItem: 300, groupID: "2", offsetIntoGroup: 300)
+        let top = try #require(controller.offset(for: place))
+        #expect(controller.layout.index(at: CGPoint(x: 50, y: top)) == 2)
+    }
+
     /// Scrolling to an item shows its top, or as near as the end allows, however wrong the heights above it still are, and
     /// scrolling to the end shows that. So it does when the view is folded before or on the way.
     @Test(arguments: 0..<UInt64(5 * scale))
