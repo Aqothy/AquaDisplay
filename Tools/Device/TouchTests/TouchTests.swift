@@ -153,9 +153,8 @@ import XCTest
     func testVoiceOverReadsRowsInOrder() {
         startVoiceOver(in: "voiceover")
         let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
-        // Once, a second or two after an app opens, VoiceOver can start over.
-        while focused.last != "Fork 1" { _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1) }
-        let next = (all.firstIndex(of: "Fork 1") ?? 0) + 1
+        goToRow(2)
+        let next = (all.firstIndex(of: "Row 2") ?? 0) + 1
         XCTAssertEqual(moveVoiceOver(by: .rightArrow, [.control, .option], times: 24), Array(all[next...].prefix(24)))
     }
 
@@ -163,11 +162,17 @@ import XCTest
     /// arrive.
     func testVoiceOverGoesToLinks() {
         startVoiceOver(in: "links")
-        func goToLinks(_ times: Int) -> [String] {
-            moveVoiceOver(by: XCUIKeyboardKey(rawValue: "l"), [.control, .option, .command], times: times)
+        goToRow(5)
+        let links = moveVoiceOver(by: XCUIKeyboardKey(rawValue: "l"), [.control, .option, .command], times: 4)
+        XCTAssertEqual(links, ["Link 5", "Link 7", "Link 9", "Link 11"])
+    }
+
+    /// Row by row from the first, as VoiceOver can start over in the first seconds after an app opens.
+    private func goToRow(_ index: Int) {
+        for _ in 0..<20 where focused.last != "Row \(index)" {
+            _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1)
         }
-        _ = moveVoiceOver(by: .rightArrow, [.control, .option], times: 1)
-        XCTAssertEqual(goToLinks(4), ["Link 1", "Link 3", "Link 5", "Link 7"])
+        XCTAssertEqual(focused.last, "Row \(index)")
     }
 
     /// What VoiceOver was on so far.

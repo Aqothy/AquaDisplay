@@ -53,7 +53,7 @@ final class ListController: UIViewController {
                 })
             storm = Storm(scrollView, controller)
         } else if mode == "links" {
-            controller.setItems((0..<8).map(Self.rowWithLink))
+            controller.setItems((0..<20).map(Self.rowWithLink))
         } else {
             let rows = (0..<(mode == "scroll" ? 2_000 : 80)).map {
                 Self.row($0, String(repeating: "lorem ipsum ", count: words + $0 % 9))
