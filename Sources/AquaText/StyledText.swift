@@ -160,6 +160,7 @@ public struct StyledText: Equatable, Sendable {
     /// The text in `range` (UTF-16), or all of it, with what each attachment stands for in its place.
     public func plainText(in range: Range<Int>? = nil) -> String {
         let range = range ?? 0..<length
+        if range.count == length, !runs.contains(where: { $0.style.attachment != nil }) { return text }
         let plain = NSMutableString(string: (text as NSString).substring(with: NSRange(range)))
         for run in runs.reversed() where range.contains(run.range.lowerBound) {
             guard let attachment = run.style.attachment else { continue }

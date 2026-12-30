@@ -255,13 +255,15 @@ public struct TextLayout: Sendable {
         return (decorations, attachments)
     }
 
-    /// The attachments that show, and where they are. One that a line limit hides isn't among them.
+    /// The attachments that show, in the order of the text, and where they are. One that a line limit hides isn't among them.
     public var attachments: [PlacedTextAttachment] {
+        guard lines.contains(where: \.hasInlineDecorations) else { return [] }
         var lastLine: Int?
         return prepared.runs.filter { $0.style.attachment != nil }.flatMap { run -> [PlacedTextAttachment] in
             guard let line = lineIndex(forUTF16Offset: run.range.lowerBound), line != lastLine else { return [] }
             lastLine = line
-            return decorationsAndAttachments(ofLineAt: line).1
+            // A line has them from left to right.
+            return decorationsAndAttachments(ofLineAt: line).1.sorted { $0.offset < $1.offset }
         }
     }
 

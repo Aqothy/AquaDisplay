@@ -73,6 +73,7 @@ struct TextAttachmentTests {
             #expect(layout.lines.map(\.range) == ranges, "\(note)")
             guard layout.lines.map(\.range) == ranges else { return }
 
+            #expect(layout.attachments.map(\.offset) == text.runs.filter { $0.style.attachment != nil }.map(\.range.lowerBound))
             let placed = Dictionary(uniqueKeysWithValues: layout.attachments.map { ($0.offset, $0.frame) })
             #expect(placed.count == text.runs.count { $0.style.attachment != nil }, "\(note)")
             for (index, line) in lines.enumerated() {
