@@ -8,11 +8,19 @@ import Testing
 struct DisplayViewTests {
     @Observable @MainActor final class Chat {
         var controller = DisplayController()
+        @ObservationIgnored var opened: [URL] = []
     }
 
     private struct Screen: View {
         let chat: Chat
-        var body: some View { DisplayView(controller: chat.controller) }
+        var body: some View {
+            DisplayView(controller: chat.controller).environment(
+                \.openURL,
+                OpenURLAction { url in
+                    chat.opened.append(url)
+                    return .handled
+                })
+        }
     }
 
     /// As an app does that opens another chat.
@@ -41,6 +49,14 @@ struct DisplayViewTests {
         }
         let first = chat.controller
         #expect(try await shows(first))
+        // The app opens links itself, as with SwiftUI's own text.
+        let link = try #require(URL(string: "https://example.com"))
+        #if os(macOS)
+            (first.host as? DisplayDocumentView)?.openURL(link)
+        #else
+            (first.host as? DisplayScrollView)?.openURL(link)
+        #endif
+        #expect(chat.opened == [link])
         chat.controller = DisplayController()
         #expect(try await shows(chat.controller))
         #expect(first.host == nil)

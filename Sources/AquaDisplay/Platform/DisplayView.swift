@@ -3,7 +3,7 @@ public import SwiftUI
 /// SwiftUI view that hosts a ``DisplayController`` using native platform scrolling and selection.
 ///
 /// Uses `DisplayDocumentView` inside an `NSScrollView` on macOS and `DisplayScrollView` on iOS. Another
-/// ``controller`` gets a view of its own.
+/// ``controller`` gets a view of its own. Links open with the environment's `openURL`, which an app can replace.
 public struct DisplayView: View {
     public let controller: DisplayController
     /// Optional provider returning custom actions appended to the selection context or edit menu.
@@ -74,6 +74,7 @@ public struct DisplayView: View {
             document?.overlayProvider = content.overlayProvider
             document?.imageProvider = content.imageProvider
             document?.onTapItem = content.onTapItem
+            document?.openURL = { [openURL = context.environment.openURL] in openURL($0) }
             document?.displayAccessibilityLabel = content.accessibilityLabel
         }
     }
@@ -92,6 +93,7 @@ public struct DisplayView: View {
             scrollView.overlayProvider = content.overlayProvider
             scrollView.imageProvider = content.imageProvider
             scrollView.onTapItem = content.onTapItem
+            scrollView.openURL = { [openURL = context.environment.openURL] in openURL($0) }
             scrollView.accessibilityLabel = content.accessibilityLabel
             scrollView.setViewportInsets(
                 UIEdgeInsets(top: content.insets.top, left: 0, bottom: content.insets.bottom, right: 0))

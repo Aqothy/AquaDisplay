@@ -6,16 +6,17 @@ import UIKit
 /// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
 /// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm"]
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm", "bar"]
     private let mode: String
     private lazy var controller = DisplayController(
-        configuration: DisplayConfiguration(scrollBehavior: mode == "stream" ? .bottomPinned : .default))
+        configuration: DisplayConfiguration(scrollBehavior: ["stream", "bar"].contains(mode) ? .bottomPinned : .default))
     private lazy var scrollView = DisplayScrollView(controller: controller)
     private let state = UILabel(frame: CGRect(x: 0, y: 60, width: 4, height: 4))
     private let buttons = Buttons()
     private var hasShrunk = false
     private var streamed = 0
     private var overlaps = 0
+    private var taps = 0
     private var focused: [String] = []
     private var hasMovedFocus = false
     private var lateFrames = 0
@@ -53,6 +54,14 @@ final class ListController: UIViewController {
                     [photo, Storm.row(index)]
                 })
             storm = Storm(scrollView, controller)
+        } else if mode == "bar" {
+            scrollView.verticalScrollIndicatorInsets.top = 100
+            controller.setItems(
+                (0..<2_000).map { index in
+                    let words = String(repeating: "lorem ipsum ", count: index % 50 == 0 ? 4_000 : 40)
+                    return Message(text: Self.row(index, words), hasButtons: false, guess: [0.2, 3, 0.5, 4, 1][index / 50 % 5])
+                })
+            controller.scrollToItem("r0")
         } else if mode == "links" {
             controller.setItems((0..<20).map(Self.rowWithLink))
         } else {
@@ -65,12 +74,16 @@ final class ListController: UIViewController {
                     ? rows.enumerated().map { Message(text: $0 % 4 == 2 ? Self.rowWithButton($0) : $1, hasButtons: $0 % 2 == 1) }
                     : rows)
         }
+        scrollView.onTapItem = { [weak self] _, _ in
+            self?.taps += 1
+            return false
+        }
         controller.onDidShow = { [weak self] in
             guard let self, ["rest", "drag"].contains(mode) else { return }
             controller.jumpToEnd()
         }
         for (index, name) in Self.modes.enumerated() {
-            let button = UIButton(frame: CGRect(x: 40 + index * 40, y: 50, width: 36, height: 20))
+            let button = UIButton(frame: CGRect(x: 20 + index * 37, y: 50, width: 34, height: 20))
             button.accessibilityIdentifier = name
             button.addAction(
                 UIAction { [weak self] _ in
@@ -179,6 +192,11 @@ final class ListController: UIViewController {
             streamed += 3
             controller.replaceItems(79..<count, with: [Self.row(79, String(repeating: "streamed words ", count: streamed))])
         }
+        if mode == "bar", scrollView.isTracking {
+            // The finger has moved the rows for the next frame already, which is laid out before it is shown.
+            scrollView.layoutIfNeeded()
+            if Shown(in: scrollView, isNext: true).missesRows { blankFrames += 1 }
+        }
         if overlapsOnScreen() { overlaps += 1 }
         let inset = scrollView.adjustedContentInset
         let end = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
@@ -188,7 +206,8 @@ final class ListController: UIViewController {
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
-            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "handles=\(handles())",
+            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)",
+            "handles=\(handles())",
             "focused=\(focused.joined(separator: ","))", "width=\(Int(scrollView.bounds.width))",
             "top=\(controller.savedPlace().map { "\($0.anchorID),\($0.characterOffset ?? -1)" } ?? "")",
         ].joined(separator: ";")
@@ -219,6 +238,8 @@ final class ListController: UIViewController {
 private struct Message: AccessibleDisplayItem, Equatable {
     let text: TextItem
     let hasButtons: Bool
+    /// How many times its real height it says to have until it is laid out.
+    var guess: CGFloat = 1
     var id: String { text.id }
 
     struct Prepared: OverlayPreparedItem {
@@ -245,7 +266,8 @@ private struct Message: AccessibleDisplayItem, Equatable {
         text.accessibilityDescriptor(context: context)
     }
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
-        text.estimatedSize(for: constraint, context: context)
+        let size = text.estimatedSize(for: constraint, context: context)
+        return CGSize(width: size.width, height: size.height * guess)
     }
     func prepare(
         for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
@@ -269,8 +291,8 @@ private final class Buttons: DisplayOverlayProvider {
     /// Whether part of the view has no row, or a row without its text.
     let missesRows: Bool
 
-    init(in scrollView: UIScrollView) {
-        let screen = scrollView.layer.presentation() ?? scrollView.layer
+    init(in scrollView: UIScrollView, isNext: Bool = false) {
+        let screen = isNext ? scrollView.layer : scrollView.layer.presentation() ?? scrollView.layer
         func inView(_ kind: String, _ layer: CALayer) -> [(layer: CALayer, frame: CGRect)] {
             (layer.sublayers ?? []).filter { !$0.isHidden }.flatMap { layer -> [(layer: CALayer, frame: CGRect)] in
                 guard NSStringFromClass(type(of: layer)).contains(kind) else { return inView(kind, layer) }
@@ -282,8 +304,10 @@ private final class Buttons: DisplayOverlayProvider {
         let photos = inView("DisplayImageLayer", screen)
         blankPhoto = photos.contains { $0.layer.contents == nil }
         let covered = rows.reduce(0) { $0 + $1.frame.intersection(screen.bounds).height }
+        let list = rows.first?.layer.superlayer
+        let document = list.map { $0.convert($0.bounds, to: screen) } ?? .null
         missesRows =
-            covered < min(screen.bounds.height, scrollView.contentSize.height) - 1
+            covered < screen.bounds.intersection(document).height - 1 || rows.isEmpty
             || rows.contains { ($0.layer.sublayers ?? []).isEmpty }
             || inView("DisplayBandLayer", screen).contains { $0.layer.contents == nil }
     }

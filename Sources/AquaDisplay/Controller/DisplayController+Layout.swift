@@ -139,6 +139,7 @@ extension DisplayController {
         preparedCache[items[index].id]
     }
 
+    /// Lays out what is in view before it is shown, however long that takes: the reader never sees an empty item.
     func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         defer { shownFor = (layout.constraint(forViewportWidth: viewportWidth), appearance.themeVersion) }

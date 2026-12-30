@@ -453,6 +453,32 @@ extension DisplayControllerTests {
     }
 
     /// UIKit asks how far a selection is from the start, which may not take the text of the rows after it.
+    /// Hundreds of screens take a while to lay out. The list waits for them.
+    @Test func aHugeMessageIsNeverEmpty() async throws {
+        struct Row: DisplayItem {
+            let id: String
+            var guess: CGFloat = 100
+            var height: CGFloat = 120
+            func isContentEqual(to other: any DisplayItem) -> Bool { (other as? Row)?.id == id }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: guess)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                EmptyPreparedItem(width: constraint.width, height: height)
+            }
+        }
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
+        controller.setItems(
+            (0..<80).map { Row(id: "\($0)") } + [Row(id: "huge", guess: 60_000, height: 80_000)] + (81..<160).map { Row(id: "\($0)") })
+        let rig = HostRig(controller: controller, size: CGSize(width: 400, height: 500))
+        #expect(await rig.settle() == nil)
+        rig.scroll(to: controller.layout.frame(forItemAt: 80).midY)
+        #expect(controller.preparedCache["huge"] != nil)
+        #expect(rig.shownItemFrames.map(\.id) == ["huge"])
+    }
+
     @Test func distancesAskOnlyTheRowsUpToThem() {
         final class Asked: Sendable { let rows = Mutex<Set<String>>([]) }
         struct Row: SelectableDisplayItem {

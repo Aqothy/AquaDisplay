@@ -108,7 +108,34 @@ import XCTest
         // The system's own actions are there too, as in Apple's text view.
         XCTAssert(app.menuItems["Look Up"].firstMatch.exists)
         copy.tap()
-        XCTAssertFalse(state("selected").isEmpty)
+        let word = state("selected")
+        XCTAssertFalse(word.isEmpty)
+        // A tap on it shows the menu again and keeps it.
+        let handles = state("handles").split(separator: ",").compactMap { Double($0) }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: (handles[0] + handles[2]) / 2, dy: handles[1])).tap()
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertEqual(state("selected"), word)
+        XCTAssertEqual(state("taps"), "0")
+        point(0.5, 0.8).tap()
+        XCTAssert(waits(5) { $0.contains("selected=;") })
+    }
+
+    /// The next touch after a tap scrolls. Apple's text view would select words with it, or ignore it.
+    func testScrollsRightAfterATap() {
+        show("plain")
+        for taps in 1...3 {
+            let top = state("top")
+            point(0.5, 0.6).tap()
+            point(0.5, 0.6).press(forDuration: 0, thenDragTo: point(0.5, 0.3), withVelocity: .fast, thenHoldForDuration: 0)
+            wait(for: "moving=false")
+            XCTAssertNotEqual(state("top"), top)
+            XCTAssertEqual(state("selected"), "")
+            XCTAssertEqual(state("taps"), "\(taps)")
+        }
+        // Two taps only select a word, and would open no link.
+        point(0.5, 0.6).doubleTap()
+        XCTAssert(waits(5) { !$0.contains("selected=;") })
+        XCTAssertEqual(state("taps"), "3")
     }
 
     /// As in Apple's text view: held at the bottom or top, a handle selects on past the screen, from the other handle.
@@ -133,6 +160,20 @@ import XCTest
             XCTAssert(goesDown ? selected.hasPrefix(word) : selected.hasSuffix(word))
             XCTAssert(app.menuItems["Copy"].firstMatch.waitForExistence(timeout: 5))
         }
+    }
+
+    /// The scroll bar goes to the end past rows of any length, which are far taller or shorter than they guessed. None is
+    /// ever empty.
+    func testScrollBarShowsNoEmptyRows() {
+        show("bar")
+        let screen = app.windows.firstMatch.frame.size
+        // The bar shows once the list scrolls.
+        point(0.5, 0.6).press(forDuration: 0, thenDragTo: point(0.5, 0.57), withVelocity: .slow, thenHoldForDuration: 0.1)
+        point(1 - 4 / screen.width, 118 / screen.height).press(
+            forDuration: 0.3, thenDragTo: point(1 - 4 / screen.width, 1), withVelocity: 800, thenHoldForDuration: 0.3)
+        wait(for: "moving=false")
+        XCTAssertEqual(state("blank"), "0")
+        XCTAssertEqual(state("following"), "true")
     }
 
     func testFlingsDropNoFrames() {

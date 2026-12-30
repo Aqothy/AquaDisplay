@@ -37,8 +37,8 @@
             get { contentView.onTapItem }
             set { contentView.onTapItem = newValue }
         }
-        /// Tests replace this: they must never open a browser.
-        var openURL: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
+        /// Opens a link that the reader taps, unless ``onTapItem`` takes the tap. ``DisplayView`` sets SwiftUI's `openURL`.
+        public var openURL: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
 
         let contentView = DisplayTextInputView()
         private let itemsView = UIView()
@@ -552,7 +552,31 @@
             if let overlaysView, touch.view?.isDescendant(of: overlaysView) == true {
                 return false
             }
-            return !(touch.view is UIControl)
+            guard let list = gestureRecognizer.view as? DisplayScrollView else { return false }
+            // A touch that stops the list or a code block is no tap.
+            let isStop = list.isDecelerating || list.scrollableRegions.values.contains {
+                $0.isDecelerating && $0.bounds.contains(touch.location(in: $0))
+            }
+            return !isStop && !(touch.view is UIControl)
+        }
+
+        /// UIKit's own taps, which show the menu, would keep this one from its app. And this one, while it waits, would keep
+        /// the next touch from scrolling.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            other is UITapGestureRecognizer || other is UIPanGestureRecognizer
+        }
+
+        /// On text, a tap waits for UIKit's double tap, which selects a word instead, as links in Apple's text view do.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer
+        ) -> Bool {
+            guard let tap = gestureRecognizer as? UITapGestureRecognizer, let list = tap.view as? DisplayScrollView,
+                let other = other as? UITapGestureRecognizer, other.numberOfTapsRequired > tap.numberOfTapsRequired
+            else { return false }
+            let item = list.controller.layout.index(at: gestureRecognizer.location(in: list.contentView))
+            return item.map(list.controller.isSelectable(at:)) ?? false
         }
     }
 
@@ -561,14 +585,12 @@
             let selection = UITextInteraction(for: .nonEditable)
             selection.textInput = contentView
             selection.delegate = contentView
-            addInteraction(selection)
+            // Not to the scroll view, whose scrolling UIKit's text gestures would stop for a moment after each tap.
+            contentView.addInteraction(selection)
             edgeScroller = SelectionEdgeScroller(self, following: selection)
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = tapDelegate
-            for gesture in selection.gesturesForFailureRequirements {
-                tap.require(toFail: gesture)
-            }
             addGestureRecognizer(tap)
         }
 
@@ -580,16 +602,16 @@
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
+            let link = controller.link(atDocumentPoint: point, scrollX: { scrollableRegions[$0]?.scrollX ?? 0 })
+            // UIKit shows or hides the menu there.
+            if link == nil, controller.hasSelectionRect(near: point, scrollX: { scrollableRegions[$0]?.scrollX ?? 0 }) { return }
             if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
             {
                 return
             }
-            if let url = controller.link(
-                atDocumentPoint: point,
-                scrollX: { scrollableRegions[$0]?.scrollX ?? 0 })
-            {
-                openURL(url)
+            if let link {
+                openURL(link)
             } else if controller.selection != nil {
                 controller.setSelection(nil)
             }

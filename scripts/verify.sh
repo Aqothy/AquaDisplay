@@ -94,7 +94,7 @@ lint() {
 # scrolls, and Siri. The touch test that takes as long as all others has a second simulator. Both stay up, as booting
 # takes longer than the tests. Touches run again only if what they touch changed, not for a change to the package's tests.
 ios_tests() {
-  local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
+  local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,ScrollsRightAfterATap,ScrollBarShowsNoEmptyRows,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
   local simulator job=() failed=0 log="$WORK/ios.log" touched=$(state touches)
   if passed_before touches $touched; then touches=(); fi
   # The iPhone Duo's simulator doesn't turn its screen.
