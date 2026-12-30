@@ -31,9 +31,8 @@ public struct TextAttachment: Hashable, Sendable {
     }
 
     public static func == (lhs: TextAttachment, rhs: TextAttachment) -> Bool {
-        func erased(_ content: (any TextAttachmentContent)?) -> AnyHashable? { content.map { AnyHashable($0) } }
-        return lhs.size == rhs.size && lhs.descent == rhs.descent && lhs.text == rhs.text
-            && erased(lhs.content) == erased(rhs.content)
+        lhs.size == rhs.size && lhs.descent == rhs.descent && lhs.text == rhs.text
+            && lhs.content.map { AnyHashable($0) } == rhs.content.map { AnyHashable($0) }
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -46,19 +45,15 @@ public struct TextAttachment: Hashable, Sendable {
 
     /// Tells Core Text how much room to leave.
     var runDelegate: CTRunDelegate? {
-        final class Room {
-            let width, ascent, descent: CGFloat
-            init(_ attachment: TextAttachment) {
-                width = attachment.size.width
-                ascent = attachment.size.height - attachment.descent
-                descent = attachment.descent
-            }
-            static func of(_ pointer: UnsafeMutableRawPointer) -> Room { Unmanaged<Room>.fromOpaque(pointer).takeUnretainedValue() }
-        }
+        typealias Room = (ascent: CGFloat, descent: CGFloat, width: CGFloat)
+        let room = UnsafeMutablePointer<Room>.allocate(capacity: 1)
+        room.initialize(to: (size.height - descent, descent, size.width))
         var callbacks = CTRunDelegateCallbacks(
-            version: kCTRunDelegateVersion1, dealloc: { Unmanaged<Room>.fromOpaque($0).release() },
-            getAscent: { Room.of($0).ascent }, getDescent: { Room.of($0).descent }, getWidth: { Room.of($0).width })
-        return CTRunDelegateCreate(&callbacks, Unmanaged.passRetained(Room(self)).toOpaque())
+            version: kCTRunDelegateVersion1, dealloc: { $0.deallocate() },
+            getAscent: { $0.load(as: Room.self).ascent },
+            getDescent: { $0.load(as: Room.self).descent },
+            getWidth: { $0.load(as: Room.self).width })
+        return CTRunDelegateCreate(&callbacks, room)
     }
 }
 

@@ -28,9 +28,6 @@ struct TextAttachmentTests {
             guard let attachment = run.style.attachment else { continue }
             let room = UnsafeMutablePointer<(CGFloat, CGFloat, CGFloat)>.allocate(capacity: 1)
             room.initialize(to: (attachment.size.height - attachment.descent, attachment.descent, attachment.size.width))
-            func value(_ pointer: UnsafeMutableRawPointer) -> (CGFloat, CGFloat, CGFloat) {
-                pointer.load(as: (CGFloat, CGFloat, CGFloat).self)
-            }
             var callbacks = CTRunDelegateCallbacks(
                 version: kCTRunDelegateVersion1, dealloc: { $0.deallocate() },
                 getAscent: { $0.load(as: (CGFloat, CGFloat, CGFloat).self).0 },

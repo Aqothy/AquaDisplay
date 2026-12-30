@@ -113,17 +113,14 @@ final class ListController: UIViewController {
 
     /// Every other row has a link.
     private static func rowWithLink(_ index: Int) -> TextItem {
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let text = NSMutableAttributedString(string: "Row \(index) is about ", attributes: [.font: font])
-        let url = "https://example.com/\(index)"
-        text.append(NSAttributedString(string: "Link \(index)", attributes: index % 2 == 1 ? [.font: font, .link: url] : [.font: font]))
-        var styled = StyledText(attributedString: text, defaultFont: .system(size: font.pointSize))
+        let font = TextFont.system(size: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        var styled = StyledText("Row \(index) is about ", font: font)
+        let style = TextRunStyle(linkIndex: index % 2 == 1 ? URL(string: "https://example.com/\(index)").map { styled.link($0) } : nil)
         if index % 4 == 1 {
             // A chip with a link.
-            styled = StyledText("Row \(index) is about ", font: .system(size: font.pointSize))
-            let style = TextRunStyle(linkIndex: URL(string: url).map { styled.link($0) })
-            let chip = TextAttachment(size: CGSize(width: 60, height: 20), centeredIn: .system(size: font.pointSize), text: "Link \(index)")
-            styled.append(chip, font: .system(size: font.pointSize), style: style)
+            styled.append(TextAttachment(size: CGSize(width: 60, height: 20), centeredIn: font, text: "Link \(index)"), font: font, style: style)
+        } else {
+            styled.append("Link \(index)", font: font, style: style)
         }
         return TextItem(id: "r\(index)", styledText: styled, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
