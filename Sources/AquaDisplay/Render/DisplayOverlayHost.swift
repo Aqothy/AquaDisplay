@@ -7,7 +7,6 @@ import Foundation
     import UIKit
 #endif
 
-// Shared pooled overlay lifecycle host for macOS (DisplayDocumentView) and iOS (DisplayScrollView).
 @MainActor
 final class DisplayOverlayHost {
     private struct MountedOverlay {

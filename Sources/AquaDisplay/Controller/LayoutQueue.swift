@@ -165,9 +165,7 @@ actor LayoutQueue {
             urgent[job.id] = nil
             return (job, false)
         }
-        // Backfill runs at most 1 .utility job and yields whenever paused or urgent work is active.
-        // Because `running` is empty and the urgent check above returned nil, both `urgent` and
-        // `running` are guaranteed empty here.
+        // Backfill runs one job at a time, and only when there is nothing else to do.
         guard !backfillPausedBox.withLock({ $0 }), running.isEmpty else { return nil }
         return backfillStack.popLast().map { ($0, true) }
     }

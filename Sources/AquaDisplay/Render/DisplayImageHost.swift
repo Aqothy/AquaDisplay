@@ -50,15 +50,11 @@ final class DisplayImageHost {
         weak var image: SharedCGImage?
     }
 
-    // Caps concurrent offscreen (`.nearby` and `.prefetch`) loads so high-velocity flings across
-    // hundreds of uncached images never spawn unbounded concurrent decoders or spike transient
-    // memory. `.visible` loads bypass this limit.
+    // A fling past hundreds of uncached images would else decode them all at once. `.visible` loads have no limit.
     static let maxConcurrentOffscreenLoads = 4
 
     private(set) var provider: (any DisplayImageProvider)?
-    /// Is told of the images that came.
     weak var controller: DisplayController?
-    /// Those it wasn't told of yet.
     private var arrivals: [DisplayImageKey: CGSize] = [:]
     private(set) var loads: [DisplayImageRequest: DisplayImageLoad] = [:]
     private var preloadWindow: [DisplayImageRequest: CGFloat] = [:]

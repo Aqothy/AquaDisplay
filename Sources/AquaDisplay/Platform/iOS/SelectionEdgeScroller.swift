@@ -17,7 +17,7 @@
         init(_ list: DisplayScrollView, following interaction: UITextInteraction) {
             self.list = list
             super.init()
-            // UIKit has no constant for the name. Without this gesture there is no scrolling, and `testHandleAtTheEdgeScrolls` fails.
+            // UIKit has no constant for the name. Without this gesture there is no scrolling.
             gesture = interaction.gesturesForFailureRequirements.first { $0.name == "UITextInteractionNameRangeAdjustment" }
             gesture?.addTarget(self, action: #selector(handleMoved(_:)))
         }

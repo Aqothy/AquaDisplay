@@ -230,7 +230,7 @@ struct LineFitter {
         }
     }
 
-    // Pre-measured short hard lines emit in O(1) during resize; only wrapping lines fall back to Core Text.
+    // Lines that fit are only placed, and just the others are shaped to break them.
     private mutating func fit(_ hardLines: [PreparedText.CoreTextHardLine]) {
         for hard in hardLines {
             let (start, end) = (Int(hard.start), Int(hard.end))

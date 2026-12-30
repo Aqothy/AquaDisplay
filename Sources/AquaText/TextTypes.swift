@@ -134,7 +134,7 @@ public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
         static let `default` = Extras()
     }
 
-    // Boxes rare decoration/shaping attributes so common runs keep `StyledRun` at 64 bytes.
+    // Boxes rare decoration/shaping attributes to keep `StyledRun` small.
     private final class Box: Hashable, Sendable {
         let value: Extras
         init(_ value: Extras) { self.value = value }
@@ -281,8 +281,8 @@ public struct StyledParagraph: Equatable, Sendable {
     }
 }
 
-// Packed to 64 bytes: a 1 MB paragraph has ~26k lines, rebuilt every frame of a live resize. Geometry that
-// feeds glyph positions stays CGFloat; heights and gaps are whole or small values that Float holds exactly.
+// Packed, as a live resize rebuilds all lines of a long paragraph every frame. Geometry that feeds glyph positions
+// stays CGFloat; heights and gaps are whole or small values that Float holds exactly.
 /// Geometry and metadata for one laid-out line inside a ``TextLayout``.
 ///
 /// Coordinates are top-down in points (y increases downward), and ``range`` is in UTF-16 code units.

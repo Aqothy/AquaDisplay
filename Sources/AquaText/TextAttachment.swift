@@ -6,7 +6,6 @@ import CoreText
 /// Add it by ``StyledText/append(_:font:style:)``. It takes the place of one character: lines wrap around it, grow with
 /// it, and are selected with it. One that is wider than the lines sticks out of them. ``TextLayout/attachments`` tells where it ended up.
 public struct TextAttachment: Hashable, Sendable {
-    /// The character that has the attachment.
     static let character = "\u{FFFC}"
 
     public let size: CGSize

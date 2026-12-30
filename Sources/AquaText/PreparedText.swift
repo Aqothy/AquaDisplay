@@ -455,7 +455,7 @@ public final class PreparedText: Sendable {
     /// How many characters of a long word are measured together.
     static let wordPieceLength = 32
 
-    // Reusing tokenizers avoids ~0.5 ms of NL/ICU setup per prepared text on iOS.
+    // Setting up a tokenizer takes longer than reading a short text with it.
     private final class TokenizerPool: Sendable {
         private static let capacity = 8
         private struct Idle: @unchecked Sendable { let tokenizer: CFStringTokenizer }

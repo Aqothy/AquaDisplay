@@ -166,10 +166,8 @@ public final class DisplayController {
         case needsRebuild
     }
 
-    /// Display ticks without activity required before offscreen backfill resumes. On a 120 Hz
-    /// display, 60 Hz input or streaming commits arrive every second frame (tick 0 closes the
-    /// active frame, tick 1 passes the intervening 8.3 ms frame, tick 2 confirms no 60 Hz update
-    /// arrived on the following frame).
+    /// Display ticks without activity required before offscreen backfill resumes. Input or streaming at 60 Hz
+    /// has one between its updates on a 120 Hz display.
     static let quietFramesToResume = 3
     /// Backfill results coalesced in ``LayoutInbox`` before waking the main actor, unless urgent
     /// work arrives or backfill finishes/pauses a batch.

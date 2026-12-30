@@ -134,7 +134,7 @@ public enum TextRenderer {
     }
 
     // Pure-ASCII lines without ligatures draw their glyphs straight from the width table: the same glyphs and
-    // positions as CTLineDraw without shaping the line (1.6-2.3x faster bands on E-cores).
+    // positions as CTLineDraw without shaping the line.
     private static func drawFastASCIIProseLine(
         ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
         runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, isBlank: Bool, in context: CGContext

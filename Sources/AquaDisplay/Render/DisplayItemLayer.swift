@@ -136,7 +136,7 @@ final class DisplayItemLayer: CALayer {
     var itemID: String? { mounted.itemID }
     var layoutKey: LayoutKey? { mounted.layoutKey }
     var content: any DisplayPreparedItem { mounted.content }
-    // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
+    // The painted bounds split into a grid of bands, created only where drawn.
     private var tiles: [TileKey: DisplayBandLayer] = [:]
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?

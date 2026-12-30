@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 struct PreparedCache: Sendable {
-    // Some 1,500 rows. Those far from the view are laid out again long before they come back into it.
+    // Rows far from the view are laid out again long before they come back into it.
     static let byteBudget = 8 * 1024 * 1024
 
     private(set) var entries: [String: PreparedEntry] = [:]
@@ -51,9 +51,8 @@ struct PreparedCache: Sendable {
             let distance = max(keepRange.lowerBound - frame.maxY, frame.minY - keepRange.upperBound)
             if distance > 0 { candidates.append((distance, id)) }
         }
-        // Evict farthest items first. Evicting a prefix in `Dictionary.keys` (hash-bucket) order
-        // clears only low buckets while leaving high buckets packed solid, causing primary
-        // clustering that degrades dictionary lookups by ~100x.
+        // The farthest first. Never in the dictionary's own order: that empties its first buckets and leaves the
+        // others full, which makes lookups very slow.
         candidates.sort { $0.distance > $1.distance }
         let target = (byteBudget * 3) / 4
         var evicted: [PreparedEntry] = []

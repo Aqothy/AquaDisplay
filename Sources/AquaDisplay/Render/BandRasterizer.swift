@@ -7,7 +7,7 @@ import Synchronization
 
 /// Direct access to `AquaDisplay`'s `IOSurface` tiling geometry and offscreen rasterizer.
 public enum DisplayRasterizer {
-    /// Maximum point dimensions (`768 x 512` pt) of a single rasterized `IOSurface` band or 2D tile.
+    /// Maximum point dimensions of a single rasterized `IOSurface` band or 2D tile.
     public static let tileSize = CGSize(
         width: DisplayItemLayer.bandWidth, height: DisplayItemLayer.bandHeight)
     /// Default sRGB color space used when no display-specific color space is available.
@@ -136,12 +136,10 @@ enum BandRasterizer {
     }
 }
 
-// Retired band surfaces, reused before the kernel has to create, zero-fill and later tear down new ones
-// (IOSurface creation, first-touch page faults and dealloc were ~25% of band raster time on an iPhone 14).
-// Sizes round up to 128 px buckets so bands of different items share surfaces, and heights up to 256 px to 64 px
-// buckets, which take less memory for short rows. Bounded to 64 MB (a live resize retires and redraws every visible
-// band each frame; 24 MB still created ~10x more surfaces), emptied after 2 s without traffic and on memory
-// warnings; a surface the render server still reads (`isInUse`) is never handed out.
+// Retired band surfaces, as creating, zero-filling, and freeing new ones is a large part of drawing a band. Sizes are
+// rounded up so that bands of different items share surfaces, those of short rows less, to waste less memory. The
+// limit has room for a live resize, which retires and redraws every visible band each frame. A surface that the render
+// server still reads (`isInUse`) is never handed out.
 final class BandSurfacePool: @unchecked Sendable {
     static let shared = BandSurfacePool()
 
