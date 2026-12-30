@@ -4,7 +4,6 @@ import Foundation
 // to a shift log instead of rehashing every ID after the edit; lookups replay the (bounded) log.
 struct ItemIndex: ~Copyable, Sendable {
     static let maxLoggedEdits = 128
-    static let maxScannedRemovals = 16
 
     private struct Edit: Sendable { let start, removed, added: Int }
     private struct Entry: Sendable {
@@ -103,10 +102,8 @@ struct ItemIndex: ~Copyable, Sendable {
         }
         // A tail splice shifts no surviving position before `start`, so it needs no log entry.
         if !isTail {
-            // Avoid O(removed * n) fallback scans when duplicates or scattered groups are present.
-            if edits.count >= Self.maxLoggedEdits
-                || ((hasDuplicateIDs || hasScatteredGroups) && removedIDs.count > Self.maxScannedRemovals)
-            {
+            // Another place of an ID that is used twice, or of a group in parts, may come first now.
+            if edits.count >= Self.maxLoggedEdits || hasDuplicateIDs || hasScatteredGroups {
                 rebuildIndex()
                 return
             }
@@ -126,10 +123,7 @@ struct ItemIndex: ~Copyable, Sendable {
                 }
             }
         } else {
-            for oldID in removedIDs where index(for: oldID) == nil {
-                let next = hasDuplicateIDs ? ids.firstIndex(of: oldID) : nil
-                indices[oldID] = next.map { Entry(index: $0, epoch: epoch) }
-            }
+            for oldID in removedIDs where index(for: oldID) == nil { indices[oldID] = nil }
             if hasCustomGroups {
                 let after = start + newGroups.count
                 if start > 0, after < groups.count, groups[start - 1] == groups[after],
@@ -141,11 +135,8 @@ struct ItemIndex: ~Copyable, Sendable {
                 for oldGroup in removedGroups where oldGroup != lastGroup {
                     lastGroup = oldGroup
                     guard groupStart(for: oldGroup) == nil else { continue }
-                    let next =
-                        hasScatteredGroups
-                        ? groups.firstIndex(of: oldGroup)
-                        : after < groups.count && groups[after] == oldGroup ? after : nil
-                    groupStarts[oldGroup] = next.map { Entry(index: $0, epoch: epoch) }
+                    let goesOn = after < groups.count && groups[after] == oldGroup
+                    groupStarts[oldGroup] = goesOn ? Entry(index: after, epoch: epoch) : nil
                 }
             }
         }
