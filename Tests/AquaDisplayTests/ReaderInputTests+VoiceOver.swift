@@ -452,8 +452,20 @@ extension ReaderInputTests {
             return (rig.view.contentView.accessibilityElements ?? []).compactMap { $0 as? DisplayAccessibilityRow }
         }
 
+        /// VoiceOver says it in the reader's language, as it does not with a value of ours.
+        @Test
+        func aDisclosureSaysWhetherItIsOpen() async {
+            let rig = await Self.makeRig([true, false].map {
+                RoleItem(id: "\($0)", descriptor: DisplayAccessibilityDescriptor(label: "Sources", role: .disclosure(isExpanded: $0)))
+            })
+            defer { rig.detach() }
+            let rows = Self.elements(rig)
+            #expect(rows.map(\.accessibilityExpandedStatus) == [.expanded, .collapsed])
+            #expect(rows.allSatisfy { $0.accessibilityValue == nil })
+        }
+
         static func spoken(_ element: DisplayAccessibilityRow) -> [String] {
-            ["\(element.accessibilityTraits.rawValue)"]
+            ["\(element.accessibilityTraits.rawValue) \(element.accessibilityExpandedStatus.rawValue)"]
                 + [element.accessibilityLabel, element.accessibilityValue].compactMap { $0 }
         }
 

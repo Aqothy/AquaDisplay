@@ -545,12 +545,12 @@
                 element.accessibilityFrameInContainerSpace = item.frame
                 element.accessibilityIdentifier = item.id
                 element.accessibilityLabel = item.label
-                element.accessibilityValue = nil
+                element.accessibilityExpandedStatus = .unsupported
                 element.onActivate = nil
                 switch item.role {
                 case .disclosure(let isExpanded):
                     element.accessibilityTraits = .button
-                    element.accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
+                    element.accessibilityExpandedStatus = isExpanded ? .expanded : .collapsed
                     element.onActivate = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.accessibilityTraits = .staticText
