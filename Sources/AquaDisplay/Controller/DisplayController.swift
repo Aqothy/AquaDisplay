@@ -85,6 +85,8 @@ public final class DisplayController {
     @ObservationIgnored var dragAnchor: DisplaySelection?
     /// Where the controller last put the view or saw it. While there is no viewport, the reading place.
     @ObservationIgnored var baselineTop: CGFloat = 0 { didSet { lostPlace = nil } }
+    /// The character that was at the top of the view when the width last changed.
+    @ObservationIgnored var keptCharacter: (itemID: String, offset: Int)?
     /// Where the reader was when the view was away and every item around them went, in case they return.
     @ObservationIgnored var lostPlace: ReadingPlace?
     /// What the items in view were last prepared for.

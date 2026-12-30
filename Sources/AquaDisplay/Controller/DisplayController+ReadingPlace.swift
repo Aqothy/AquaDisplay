@@ -45,10 +45,14 @@ extension DisplayController {
     }
 
     /// A character of the line at `y` in an item, and where that line starts, or `nil` without text there.
+    ///
+    /// The last one kept through a new width, if it is on this line. The first one on the line can come before
+    /// it, so keeping that instead would go further back each time.
     func textLine(at y: CGFloat, inItem id: String) -> (character: Int, top: CGFloat)? {
         let text = preparedCache[id]?.content as? any SelectablePreparedItem
-        guard let character = text?.textOffset(closestTo: CGPoint(x: 0, y: y)), let top = lineTop(of: character, inItem: id)
+        guard let character = text?.characterOffset(at: CGPoint(x: 0, y: y)), let top = lineTop(of: character, inItem: id)
         else { return nil }
+        if let kept = keptCharacter, kept.itemID == id, lineTop(of: kept.offset, inItem: id) == top { return (kept.offset, top) }
         return (character, top)
     }
 
@@ -205,6 +209,7 @@ struct ResizeAnchor {
         characterOffset = line?.character
         lineDeltaY = line.map { min(0, localY - $0.top) } ?? 0
         fraction = frame.height > 0 ? min(1, localY / frame.height) : 0
+        controller.keptCharacter = characterOffset.map { [itemID] in (itemID, $0) }
     }
 
     @MainActor func viewportTop(in controller: DisplayController) -> CGFloat? {

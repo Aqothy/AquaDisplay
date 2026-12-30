@@ -37,6 +37,28 @@ extension ReaderInputTests {
         }
     }
 
+    /// Dragging the edge of the window changes the width many times, and the line the reader was on stays through all of them.
+    @Test(arguments: 0..<UInt64(4 * scale))
+    func draggingTheWindowsEdgeKeepsTheLine(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let words = (0..<900).map { seed.isMultiple(of: 2) ? "w\($0)" : "مرحبا\($0)" }.joined(separator: " ")
+        let rig = await Self.makeRig((0..<3).map { TextItem(id: "i\($0)", text: words) })
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.scroll(to: controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
+        #expect(await rig.settle() == nil)
+        let index = try #require(controller.layout.indices(overlapping: rig.visibleRect).first)
+        func line() -> (character: Int, top: CGFloat)? {
+            controller.textLine(at: controller.viewportTop - controller.layout.frame(forItemAt: index).minY, inItem: "i\(index)")
+        }
+        let before = try #require(line())
+        for width in Array(stride(from: 224, to: 600, by: 12)) + Array(stride(from: 588, to: 130, by: -12)) {
+            rig.resize(to: CGSize(width: CGFloat(width), height: 300))
+            let now = line()
+            #expect(now?.top == controller.lineTop(of: before.character, inItem: "i\(index)"), "\(before) became \(now as Any) at \(width)")
+        }
+    }
+
     /// A saved place reopens in a new list at the line the reader was on, also at another width, and at the same width at
     /// the same point.
     @Test(arguments: 0..<UInt64(5 * scale))
