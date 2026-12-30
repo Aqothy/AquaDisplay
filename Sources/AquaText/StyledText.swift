@@ -368,8 +368,8 @@ extension StyledText {
     package func lineLength(width: CGFloat) -> Int {
         guard let font = runs.first?.font else { return 1 }
         let widths = FontTable.table(for: font).letterWidths
-        let (letter, square) = (widths[Int(UInt8(ascii: "o"))], Float(font.pointSize))
-        var (left, length) = (Float(width), 0)
+        let (letter, square) = (widths[Int(UInt8(ascii: "o"))], font.pointSize)
+        var (left, length) = (width, 0)
         for byte in text.utf8 {
             switch byte {
             case 0..<0x80: left -= widths[Int(byte)]

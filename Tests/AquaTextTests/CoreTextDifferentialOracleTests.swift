@@ -441,6 +441,61 @@ struct CoreTextDifferentialOracleTests {
         #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - plain) < 0.05)
     }
 
+    /// Text as models write it, whose words are mostly added up: Core Text ends each line there too and sets it as wide.
+    @Test(arguments: 0..<UInt64(4))
+    func linesOfAddedUpWordsAreThoseOfCoreText(seed: UInt64) {
+        var rng = TextTestRNG(seed: seed)
+        let words = [
+            "the", "features.", "To", "AVATAR", "Yes,", "offline", "model-backed", "**Auto-approve**", "12:45", "v2:3", "}", "}", "})", "]", "{",
+            "[", "\"name\":", "\"!go\",", "(./tools/permissions.md),", "https://example.com/a?b=c", "it’s", "“curly”—dash", "café", "…", "--flag",
+            "a/b", "$5", "100%", "=", "// note", "aB3x9Q_kaB3x9Q_kaB3x9Q_kaB3x9Q_k", " ", "XML", "code", "server", "first",
+        ]
+        let fonts =
+            [13, 15, 28].map { TextFont.system(size: $0) }
+            + ["Times New Roman", "Arial", "Georgia", "Zapfino", "Menlo"].map { TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil)) }
+        for _ in 0..<(10 * fuzzScale) {
+            var text = StyledText()
+            var font = rng.pick(fonts)
+            for _ in 0..<rng.int(in: 1..<60) {
+                if rng.int(in: 0..<12) == 0 { font = rng.pick(fonts) }
+                text.append(rng.pick(words) + rng.pick([" ", " ", " ", " ", " ", " ", "\n", ""]), font: font)
+            }
+            let (string, prepared) = (text.text as NSString, PreparedText(text))
+            let paragraphs = Self.splitParagraphs(string).map { range in
+                (range, CTTypesetterCreateWithAttributedString(StyledText.attributedSlice(of: string, range: range, runs: text.runs)))
+            }
+            for _ in 0..<4 {
+                let width = CGFloat(rng.int(in: 40..<500))
+                let lines = prepared.fit(width: width).lines
+                var expected: [(range: Range<Int>, width: Double)] = []
+                for (range, typesetter) in paragraphs {
+                    var start = 0
+                    while start < range.count {
+                        let length = CTTypesetterSuggestLineBreak(typesetter, start, width)
+                        let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: length))
+                        expected.append((range.lowerBound + start..<range.lowerBound + start + length, LineBreaker.visibleWidth(of: line)))
+                        start += length
+                    }
+                }
+                #expect(lines.map(\.range) == expected.map(\.range), "width \(width), \(text.text.debugDescription)")
+                for (line, expected) in zip(lines, expected) where line.range == expected.range {
+                    #expect(abs(line.width - expected.width) < 0.02, "\(string.substring(with: NSRange(line.range)).debugDescription), width \(width)")
+                }
+            }
+        }
+    }
+
+    /// Also if the last word only just fits.
+    @Test func aReturnStaysWithItsLineFeed() {
+        for text in ["of office fluffy \r\nalpha", "office\r\nalpha", "a  \r\n\r\nb"] {
+            let prepared = PreparedText(StyledText(text, font: .system(size: 15)))
+            for width in stride(from: 5, to: 150, by: 0.25) {
+                let starts = prepared.fit(width: width).lines.map { (text as NSString).character(at: $0.range.lowerBound) }
+                #expect(!starts.contains(0x0A), "\(text.debugDescription), width \(width)")
+            }
+        }
+    }
+
     @Test(arguments: 0..<3)
     func coreTextLineHeightAndBreakParityOracle(seed: UInt64) {
         var rng = TextTestRNG(seed: 0xC07E_5000 ^ seed)
@@ -455,7 +510,7 @@ struct CoreTextDifferentialOracleTests {
             let wraps = rng.int(in: 0..<3) != 0
             let prepared = PreparedText(styled, options: TextLayoutOptions(wraps: wraps))
             let ns = styled.text as NSString
-            let paraRanges = Self.splitParagraphs(ns, includeLineSeparator: !wraps)
+            let (paragraphs, paraRanges) = (Self.splitParagraphs(ns), Self.splitParagraphs(ns, includeLineSeparator: !wraps))
 
             for width in widths {
                 let layout = prepared.fit(width: width)
@@ -486,9 +541,13 @@ struct CoreTextDifferentialOracleTests {
                             lineCursor < layout.lines.count
                             ? (lineIsRTL ? .rightToLeft : .leftToRight)
                             : nil
+                        // The fonts of a line can depend on the line before a line separator.
+                        let whole = paragraphs.first { $0.contains(para.lowerBound) } ?? para
                         let noWrapAttr = StyledText.attributedSlice(
-                            of: ns, range: para, runs: styled.runs, baseWritingDirection: baseDir)
-                        let ctLine = CTLineCreateWithAttributedString(noWrapAttr)
+                            of: ns, range: whole, runs: styled.runs, baseWritingDirection: baseDir)
+                        let ctLine = CTTypesetterCreateLine(
+                            CTTypesetterCreateWithAttributedString(noWrapAttr),
+                            CFRange(location: para.lowerBound - whole.lowerBound, length: para.count))
                         let m = LineBreaker.metrics(of: ctLine)
                         let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
                         expected.append((para, ctLine.visibleWidths(isRTL: lineIsRTL), h))

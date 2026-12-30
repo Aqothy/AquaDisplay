@@ -147,7 +147,7 @@ public final class PreparedText: Sendable {
         code: String, font: TextFont, lineHeight: CGFloat? = nil, tabInterval: CGFloat = 0,
         colorSpans: [TextColorSpan] = [], defaultColor: TextColor = .primary, previous: PreparedText? = nil
     ) {
-        let characterWidth = CGFloat(FontTable.table(for: font).letterWidths[0x30])
+        let characterWidth = FontTable.table(for: font).letterWidths[0x30]
         self.init(
             StyledText(
                 code: code, font: font, tabInterval: tabInterval > 0 ? tabInterval : max(1, characterWidth),
