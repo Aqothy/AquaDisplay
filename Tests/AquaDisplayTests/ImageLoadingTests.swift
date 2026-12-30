@@ -15,9 +15,18 @@ struct ImageLoadingTests {
         struct Load { let request: DisplayImageRequest, priority: DisplayImagePriority }
 
         let sources: [DisplayImageKey: CGSize]
+        /// Whether it has all images in memory.
+        let isCache: Bool
         let loads = Mutex<[Load]>([])
 
-        init(_ sources: [DisplayImageKey: CGSize]) { self.sources = sources }
+        init(_ sources: [DisplayImageKey: CGSize], isCache: Bool = false) {
+            self.sources = sources
+            self.isCache = isCache
+        }
+
+        func cachedImage(for request: DisplayImageRequest) -> CGImage? {
+            isCache ? sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) } : nil
+        }
 
         func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
             loads.withLock { $0.append(Load(request: request, priority: priority)) }
@@ -121,11 +130,12 @@ struct ImageLoadingTests {
 
     /// The app hears of the proportions of each image, also of those still below the view, which then have their height
     /// before the reader gets there.
-    @Test func rowsTakeTheProportionsOfTheirImages() async throws {
+    @Test(arguments: [false, true])
+    func rowsTakeTheProportionsOfTheirImages(isCached: Bool) async throws {
         let sizes = [CGSize(width: 400, height: 100), CGSize(width: 300, height: 600), CGSize(width: 90, height: 90)]
         let keys = (0..<12).map { DisplayImageKey("\($0)") }
         let sources = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, sizes[$0 % 3]) })
-        let provider = SourceProvider(sources)
+        let provider = SourceProvider(sources, isCache: isCached)
         func row(_ key: DisplayImageKey, _ ratio: CGFloat) -> ImageItem {
             ImageItem(id: key.rawValue, key: key, aspectRatio: ratio)
         }

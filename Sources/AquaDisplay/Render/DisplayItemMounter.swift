@@ -168,6 +168,7 @@ final class DisplayItemMounter {
         if !placedOnlyVisible, imageHost.provider != nil { prefetchImages(placement) }
         imageHost.updateLoads()
         showNewOverlays()
+        imageHost.reportArrivals()
     }
 
     /// More in the direction of the scroll, and what the platform view asked to have ready.

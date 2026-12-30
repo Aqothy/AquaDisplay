@@ -248,7 +248,8 @@ public final class DisplayController {
     /// takes its place, passing the ``DisplaySavedPlace`` to persist, or `nil` if initial alignment
     /// never finished or the view was following the end.
     @ObservationIgnored public var onDetach: ((_ savedPlace: DisplaySavedPlace?) -> Void)?
-    /// Callback invoked when an image was loaded, with its size in pixels, which may be that of a smaller copy.
+    /// Callback invoked when an image was loaded or found in the provider's cache, with its size in pixels, which may be
+    /// that of a smaller copy. An image that comes into view again is told again.
     ///
     /// For an ``ImageItem`` whose proportions aren't known yet: give it a guess, then update it with these, and store them
     /// with your content, so that the row has its height from the start the next time.

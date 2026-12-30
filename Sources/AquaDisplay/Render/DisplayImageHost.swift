@@ -56,8 +56,10 @@ final class DisplayImageHost {
     static let maxConcurrentOffscreenLoads = 4
 
     private(set) var provider: (any DisplayImageProvider)?
-    /// Is told of the images that were loaded.
+    /// Is told of the images that came.
     weak var controller: DisplayController?
+    /// Those it wasn't told of yet.
+    private var arrivals: [DisplayImageKey: CGSize] = [:]
     private(set) var loads: [DisplayImageRequest: DisplayImageLoad] = [:]
     private var preloadWindow: [DisplayImageRequest: CGFloat] = [:]
     /// The images that arrived for the preload window, as a provider may not cache them.
@@ -215,7 +217,7 @@ final class DisplayImageHost {
         let (request, asset) = (load.request, load.request.asset)
         loads[request] = nil
         if let image {
-            keepLive(image, for: request)
+            noteArrival(of: image, for: request)
             if load.prefetchDistance != nil { prefetched[request] = image }
         }
         for layer in load.layers {
@@ -230,21 +232,25 @@ final class DisplayImageHost {
             }
         }
         updateLoads()
-        if let image = image?.cgImage {
-            controller?.onImageLoad?(request.key, CGSize(width: image.width, height: image.height))
-        }
+        reportArrivals()
+    }
+
+    /// Comes last, as the app can change the list.
+    func reportArrivals() {
+        for (key, size) in exchange(&arrivals, with: [:]) { controller?.onImageLoad?(key, size) }
     }
 
     /// An image that is good enough for `request` and needs no loading.
     private func availableImage(for request: DisplayImageRequest) -> SharedCGImage? {
-        if let image = liveImages[request.asset]?.image, image.covers(request) { return image }
-        guard let cached = provider?.cachedImage(for: request) else { return nil }
-        let image = SharedCGImage(cached, for: request)
-        keepLive(image, for: request)
+        let live = liveImages[request.asset]?.image.flatMap { $0.covers(request) ? $0 : nil }
+        guard let image = live ?? provider?.cachedImage(for: request).map({ SharedCGImage($0, for: request) }) else { return nil }
+        noteArrival(of: image, for: request)
         return image
     }
 
-    private func keepLive(_ image: SharedCGImage, for request: DisplayImageRequest) {
+    /// Lets other slots use `image`, and the app know of it.
+    private func noteArrival(of image: SharedCGImage, for request: DisplayImageRequest) {
+        arrivals[request.key] = CGSize(width: image.cgImage.width, height: image.cgImage.height)
         if liveImages.count >= liveImagesPruneAt { pruneLiveImages() }
         if liveImages[request.asset]?.image?.covers(request) != true {
             liveImages[request.asset] = WeakImage(image: image)
