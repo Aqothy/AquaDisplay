@@ -49,7 +49,7 @@ struct LineFitter {
     }
     private var characters: Characters?
 
-    init(prepared: PreparedText, width: CGFloat, expectedLineCount: Int) {
+    init(prepared: PreparedText, width: CGFloat) {
         self.prepared = prepared
         self.width = width
         ns = prepared.text as NSString
@@ -60,7 +60,6 @@ struct LineFitter {
         alignsRTLToWidth = options.alignsRTLToWidth
         finiteWidth = TextLayoutEngine.hasFiniteWidth(width)
         maxLines = options.maximumNumberOfLines
-        lines.reserveCapacity(max(8, prepared.paragraphs.count * 2, expectedLineCount))
     }
 
     mutating func fit(paragraphAt index: Int) {

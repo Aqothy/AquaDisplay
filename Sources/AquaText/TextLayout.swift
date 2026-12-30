@@ -31,14 +31,13 @@ struct ShapedLineInfo: Sendable {
 
 /// An immutable laid-out block of text fitted to a specific column width.
 ///
-/// `TextLayout` owns the line array and bounding size produced by ``PreparedText/fit(width:expectedLineCount:)``.
+/// `TextLayout` owns the line array and bounding size produced by ``PreparedText/fit(width:)``.
 /// All coordinates are top-down in points (origin at top-left, y increasing downward), and all
 /// character indices and ranges are UTF-16 code unit offsets into ``string``.
 ///
 /// Shaping of individual lines for caret geometry, selection rectangles, and links happens lazily
 /// on demand and is shared across layouts in a bounded LRU cache.
 public struct TextLayout: Sendable {
-    private static let lineCountHeadroom = 1.05
     // A divisor, not a fraction: `1.0 / 3` differs by 1 ulp from `/ 3`.
     private static let lineBreakSelectionDivisor: CGFloat = 3
     private static let selectionMergeTolerance: CGFloat = 0.5
@@ -134,15 +133,7 @@ public struct TextLayout: Sendable {
                 prepared: prepared, availableWidth: width, size: size, minX: minX, lines: lines,
                 isTruncated: isTruncated)
         }
-        let expected: Int
-        if TextLayoutEngine.hasFiniteWidth(availableWidth), width > 0 {
-            let scaled =
-                (Double(lines.count) * Double(availableWidth) / Double(width) * Self.lineCountHeadroom).rounded(.up)
-            expected = Int(max(0, min(scaled, Double(prepared.length + 1))))
-        } else {
-            expected = lines.count
-        }
-        return prepared.fit(width: width, expectedLineCount: expected)
+        return prepared.fit(width: width)
     }
 
     /// Returns the half-open index range of ``lines`` overlapping the vertical interval `minY..<maxY`.

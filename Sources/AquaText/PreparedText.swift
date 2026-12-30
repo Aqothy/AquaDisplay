@@ -60,7 +60,7 @@ struct PreparedSegment: Equatable, Sendable {
 /// Width-independent pre-measured text ready for fast line fitting at any column width.
 ///
 /// `PreparedText` separates one-time text segmentation and width measurement from line wrapping.
-/// Construct it once off the main thread, then call ``fit(width:expectedLineCount:)`` repeatedly
+/// Construct it once off the main thread, then call ``fit(width:)`` repeatedly
 /// (for example on every frame of a live window resize) without re-measuring or re-shaping the
 /// underlying text.
 ///
@@ -228,13 +228,10 @@ public final class PreparedText: Sendable {
             options: TextLayoutOptions(wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight), previous: previous)
     }
 
-    /// Wraps this prepared text to `width` using pre-measured segment widths.
-    ///
-    /// Pass a positive `expectedLineCount` hint when resizing an existing layout to pre-size the
-    /// output line array. Pass `.greatestFiniteMagnitude` or `.infinity` for unconstrained width.
-    public func fit(width: CGFloat, expectedLineCount: Int = 0) -> TextLayout {
+    /// Wraps this prepared text to `width`, which `.greatestFiniteMagnitude` or `.infinity` leaves unlimited.
+    public func fit(width: CGFloat) -> TextLayout {
         guard length > 0 else { return .empty }
-        var fitter = LineFitter(prepared: self, width: width, expectedLineCount: expectedLineCount)
+        var fitter = LineFitter(prepared: self, width: width)
         for index in paragraphs.indices {
             fitter.fit(paragraphAt: index)
             if fitter.reachedLineLimit { break }
