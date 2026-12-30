@@ -99,7 +99,7 @@ final class DisplayBandLayer: CALayer {
 
 final class DisplayItemLayer: CALayer {
     static let bandWidth: CGFloat = 768
-    static let bandHeight: CGFloat = 512
+    static let bandHeight: CGFloat = 256
     // Keep CAShapeLayer backing textures under Metal's 16,384 px limit even at 3x scale.
     static let maxSelectionLayerDimension: CGFloat = 4096
 

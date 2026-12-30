@@ -206,7 +206,8 @@ struct BandPlacementTests {
 
     private struct Painted: DisplayPreparedItem {
         let size = CGSize(width: 2_000, height: 1_500)
-        var painted = CGRect(x: 30, y: 20, width: 1_700, height: 1_200)
+        /// Two bands and a part of a third, in both directions.
+        var painted = CGRect(x: 30, y: 20, width: 2 * DisplayItemLayer.bandWidth + 160, height: 2 * DisplayItemLayer.bandHeight + 100)
         var backgroundShape: DisplayBackgroundShape?
         func paintedBounds(in itemSize: CGSize) -> CGRect { painted }
         func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { .infinity }
@@ -265,10 +266,12 @@ struct BandPlacementTests {
             scale: 2)
         // Only what is asked for is drawn.
         layer.releaseBands(outside: .null)
-        layer.drawBands(in: CGRect(x: 0, y: 600, width: 700, height: 10), visible: .null)
+        // Where four meet.
+        let corner = CGPoint(x: content.painted.minX + small.width, y: content.painted.minY + small.height)
+        layer.drawBands(in: CGRect(x: 0, y: corner.y + 10, width: corner.x - 10, height: 10), visible: .null)
         #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 1)
         layer.releaseBands(outside: .null)
-        layer.drawBands(in: CGRect(x: 790, y: 525, width: 10, height: 10), visible: .null)  // Where four meet.
+        layer.drawBands(in: CGRect(origin: corner, size: .zero).insetBy(dx: -5, dy: -5), visible: .null)
         #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 4)
         layer.releaseBands(outside: CGRect(x: 100, y: 100, width: 10, height: 10))
         #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 1)
