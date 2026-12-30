@@ -52,6 +52,49 @@ final class RegressionTests {
         #expect(controller.activity == .idle)
     }
 
+    // MARK: - Jumps
+
+    /// A long message, as a pasted log is, can fill the cache of prepared items alone. In a list that follows its end,
+    /// going to one far from there prepared it, went back to the end, and dropped it from the cache, over and over.
+    @Test func goingToAMessageLargerThanTheCacheEnds() async {
+        struct LongMessage: DisplayItem, Equatable {
+            final class Preparations: Sendable { let count = Mutex(0) }
+            struct Prepared: DisplayPreparedItem {
+                let size: CGSize
+                let retainedBytes: Int
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+            }
+
+            let id = "long"
+            let preparations = Preparations()
+
+            static func == (lhs: Self, rhs: Self) -> Bool { lhs.preparations === rhs.preparations }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 5_000)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                // Small in the end, for the test to fail and not to hang.
+                let count = preparations.count.withLock { count in
+                    count += 1
+                    return count
+                }
+                return Prepared(
+                    size: CGSize(width: constraint.width, height: 9_000), retainedBytes: count < 20 ? PreparedCache.byteBudget + 1 : 0)
+            }
+        }
+        let long = LongMessage()
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .bottomPinned))
+        controller.setItems([long] + (0..<400).map { TextItem(id: "\($0)", text: "Row \($0)") })
+        controller.attach(host)
+        #expect(await eventually { !controller.isAwaitingInitialAlignment })
+        let before = long.preparations.count.withLock { $0 }
+        controller.scrollToItem("long")
+        #expect(host.viewportTop == 0 && !controller.isFollowing)
+        #expect(long.preparations.count.withLock { $0 } <= before + 1)
+    }
+
     // MARK: - Content versions
 
     /// An ID removed and added again before the next placement used to come back with the content

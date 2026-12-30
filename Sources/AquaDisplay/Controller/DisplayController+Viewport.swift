@@ -292,6 +292,10 @@ extension DisplayController {
                 .map { min($0, endTop(viewport)) } ?? viewportTop
         }
         var state: (CGFloat, CGFloat, CGFloat) { (target, viewportTop, layout.totalHeight) }
+        // The end that the list follows would take it back there each time something is prepared.
+        let followed = follow
+        follow = .off
+        defer { follow = followed }
         updating {
             var before: (CGFloat, CGFloat, CGFloat)
             repeat {
