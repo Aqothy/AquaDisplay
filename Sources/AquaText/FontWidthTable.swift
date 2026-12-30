@@ -56,7 +56,7 @@ package struct GlyphOverhang: Sendable {
     /// lower, with backgrounds that reach `backgroundInsets` past their text.
     init(
         of tables: [FontWidthTable], hasTallGlyphs: Bool, fixedLineHeight: CGFloat?,
-        lineMetrics: [LineFontMetrics] = [], raise: CGFloat = 0, drop: CGFloat = 0, backgroundInsets: TextEdgeInsets? = nil
+        lineMetrics: LineFontMetrics = .zero, raise: CGFloat = 0, drop: CGFloat = 0, backgroundInsets: TextEdgeInsets? = nil
     ) {
         for table in tables {
             // What any script, or three stacked marks, needs in the system's fonts.
@@ -71,7 +71,7 @@ package struct GlyphOverhang: Sendable {
         }
         if let fixedLineHeight {
             // Text is centered in its line, so it leaves a line that is too low on both sides.
-            var metrics = lineMetrics.reduce(into: LineFontMetrics.zero) { $0.formMax($1) }
+            var metrics = lineMetrics
             for table in tables {
                 var shifted = table.baseMetrics
                 shifted.ascent += Float(raise)

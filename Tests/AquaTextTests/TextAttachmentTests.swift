@@ -102,6 +102,8 @@ struct TextAttachmentTests {
         var rng = TextTestRNG(seed: 77 ^ seed)
         for _ in 0..<12 {
             var text = Self.randomText(&rng, raises: true)
+            // Long lines with a tab are measured only once they are broken.
+            if rng.int(in: 0..<4) == 0 { text.append(String(repeating: "word ", count: 60) + "\t", font: TextTestFonts.body) }
             text.append(" end", font: TextTestFonts.body)
             text.paragraphs = [StyledParagraph(start: 0, alignment: rng.pick([.natural, .center, .justified]))]
             let options = TextLayoutOptions(fixedLineHeight: rng.pick([nil, nil, 22]), maximumNumberOfLines: rng.pick([0, 0, 1, 2]))
