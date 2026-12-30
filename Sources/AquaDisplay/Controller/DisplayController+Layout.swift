@@ -267,7 +267,6 @@ extension DisplayController {
         setAppearance(appearance.with(themeVersion: appearance.themeVersion + 1))
     }
 
-    static let trimDistanceScreens: CGFloat = 2
     static let rescheduleDistanceScreens: CGFloat = 0.25
 
     func viewportDidMove(jumped: Bool? = nil) {
@@ -278,7 +277,6 @@ extension DisplayController {
         let shouldReschedule = moved > Self.rescheduleDistanceScreens * viewport.visibleHeight
         if shouldReschedule { backfill = .needsRebuild }
         noteActivity(jumped: jumped)
-        if moved > Self.trimDistanceScreens * viewport.visibleHeight { preparedCache.markTrimDue() }
         if shouldReschedule { scheduleWork() }
     }
 

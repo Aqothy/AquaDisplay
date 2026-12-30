@@ -7,12 +7,10 @@ struct PreparedCache: Sendable {
 
     private(set) var entries: [String: PreparedEntry] = [:]
     private(set) var bytes = 0
-    private var nextTrimBytes: Int
     let byteBudget: Int
 
     init(byteBudget: Int = Self.byteBudget) {
         self.byteBudget = byteBudget
-        nextTrimBytes = byteBudget
     }
 
     var count: Int { entries.count }
@@ -37,16 +35,12 @@ struct PreparedCache: Sendable {
         return old
     }
 
-    mutating func markTrimDue() {
-        nextTrimBytes = byteBudget
-    }
-
     mutating func trim(
         protecting protectedIDs: (String?, String?),
         keepRange: ClosedRange<CGFloat>,
         frameForID: (String) -> CGRect?
     ) -> [PreparedEntry] {
-        guard bytes > nextTrimBytes else { return [] }
+        guard bytes > byteBudget else { return [] }
         var candidates: [(distance: CGFloat, id: String)] = []
         candidates.reserveCapacity(entries.count)
         for id in entries.keys where id != protectedIDs.0 && id != protectedIDs.1 {
@@ -66,7 +60,6 @@ struct PreparedCache: Sendable {
         for candidate in candidates where bytes > target {
             if let old = remove(candidate.id) { evicted.append(old) }
         }
-        nextTrimBytes = max(byteBudget, bytes + byteBudget / 4)
         return evicted
     }
 
@@ -78,7 +71,6 @@ struct PreparedCache: Sendable {
         for id in keptIDs {
             if let entry = old[id] { insert(entry) }
         }
-        nextTrimBytes = byteBudget
         return old
     }
 
@@ -86,7 +78,6 @@ struct PreparedCache: Sendable {
         let taken = entries
         entries = [:]
         bytes = 0
-        nextTrimBytes = byteBudget
         return taken
     }
 }
