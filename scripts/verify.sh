@@ -97,8 +97,9 @@ ios_tests() {
   local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
   local simulator job=() failed=0 log="$WORK/ios.log" touched=$(state touches)
   if passed_before touches $touched; then touches=(); fi
+  # The iPhone Duo's simulator doesn't turn its screen.
   local simulators=($({ xcrun simctl list devices booted; xcrun simctl list devices available; } |
-    awk '/iPhone/ && match($0, /[0-9A-F-]{36}/) && !seen[$0 = substr($0, RSTART, RLENGTH)]++ && ++found <= 2'))
+    awk '/iPhone/ && !/iPhone Duo/ && match($0, /[0-9A-F-]{36}/) && !seen[$0 = substr($0, RSTART, RLENGTH)]++ && ++found <= 2'))
   (( $#simulators == 2 )) || fail "it takes two iPhone simulators"
   for simulator in $simulators; do xcrun simctl bootstatus $simulator -b; done
   export TEAM=none WIDTH=8

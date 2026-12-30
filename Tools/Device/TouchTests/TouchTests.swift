@@ -67,12 +67,30 @@ import XCTest
         XCTAssertEqual(state("past-end"), "0")
     }
 
+    /// Turns the screen, which goes on after XCTest returns.
+    private func turn(to orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        let hasTurned = waits(5) {
+            let size = app.windows.firstMatch.frame.size
+            return orientation.isLandscape == (size.width > size.height) && $0.contains("width=\(Int(size.width));")
+        }
+        XCTAssert(hasTurned)
+    }
+
+    /// The screen turns during the reply, and back while the reader is in the middle of it.
     func testStreamedReplyStaysInPlace() {
         show("stream")
+        turn(to: .landscapeLeft)
         wait(for: "streamed=300", timeout: 30)
-        XCTAssertEqual(state("overlaps"), "0")
         XCTAssertEqual(state("following"), "true")
         XCTAssertEqual(state("past-end"), "0")
+        point(0.5, 0.3).press(forDuration: 0.1, thenDragTo: point(0.5, 0.6), withVelocity: .slow, thenHoldForDuration: 0.1)
+        wait(for: "moving=false")
+        let top = state("top")
+        XCTAssertFalse(top.isEmpty)
+        turn(to: .portrait)
+        XCTAssertEqual(state("top"), top)
+        XCTAssertEqual(state("overlaps"), "0")
     }
 
     /// VoiceOver and other assistive apps see each row, not the list as one element. A long press selects

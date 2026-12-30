@@ -189,7 +189,8 @@ final class ListController: UIViewController {
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
             "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "handles=\(handles())",
-            "focused=\(focused.joined(separator: ","))",
+            "focused=\(focused.joined(separator: ","))", "width=\(Int(scrollView.bounds.width))",
+            "top=\(controller.savedPlace().map { "\($0.anchorID),\($0.characterOffset ?? -1)" } ?? "")",
         ].joined(separator: ";")
         // Setting it during a scroll would itself cost frames.
         let isMeasured = ["scroll", "photos", "storm"].contains(mode) && scrollView.isDecelerating

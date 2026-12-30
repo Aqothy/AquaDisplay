@@ -38,7 +38,7 @@ final class HostRig {
 
     init(
         controller: DisplayController, size: CGSize, insets: (top: CGFloat, bottom: CGFloat) = (0, 0),
-        scale: CGFloat = 2
+        scale: CGFloat = 2, isRightToLeft: Bool = false
     ) {
         self.controller = controller
         // Fixed colors, so a run doesn't depend on the machine's appearance settings.
@@ -61,6 +61,14 @@ final class HostRig {
         #if os(macOS)
             view.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
         #endif
+        if isRightToLeft {
+            #if os(macOS)
+                (scrollView.userInterfaceLayoutDirection, view.userInterfaceLayoutDirection) = (.rightToLeft, .rightToLeft)
+            #else
+                view.semanticContentAttribute = .forceRightToLeft
+                view.traitOverrides.layoutDirection = .rightToLeft
+            #endif
+        }
         view.openURL = { [weak self] in self?.opened.append($0) }
         view.overlayProvider = overlays
         view.imageProvider = pictures

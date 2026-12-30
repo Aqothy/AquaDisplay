@@ -53,6 +53,8 @@ struct HostHistoryTests {
         var steps: [Step]
         var pinsToEnd: Bool { seed.isMultiple(of: 2) }
         var usesColumns: Bool { seed % 5 == 4 }
+        /// Every item is where it is in an interface from left to right, with which it is compared.
+        var isRightToLeft: Bool { seed % 3 == 1 }
     }
 
     /// How far a color may be from the same item drawn in one pass. iOS smooths the corners of a card
@@ -222,7 +224,7 @@ struct HostHistoryTests {
         let controller = makeController(program)
         var size = CGSize(width: 420, height: 420)
         var insets: (top: CGFloat, bottom: CGFloat) = (0, 0)
-        let rig = HostRig(controller: controller, size: size)
+        let rig = HostRig(controller: controller, size: size, isRightToLeft: program.isRightToLeft)
         defer { rig.detach() }
         var rows: [String: Row] = [:]
         var nextID = 0

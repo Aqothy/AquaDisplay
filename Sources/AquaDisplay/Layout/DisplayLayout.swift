@@ -2,6 +2,8 @@ public import CoreGraphics
 import Foundation
 
 /// Edge padding in points for layouts and items.
+///
+/// ``leading`` is the left edge and ``trailing`` the right one, also in an interface from right to left.
 public struct DisplayEdgeInsets: Equatable, Hashable, Sendable {
     public var top: CGFloat
     public var leading: CGFloat
