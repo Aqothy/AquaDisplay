@@ -400,6 +400,19 @@ extension ReaderInputTests {
         #expect(taken().values.reduce(0, +) <= 2)
     }
 
+    @Test
+    func aStreamedRowIsPreparedOnce() async {
+        let count = CountedItem.Count()
+        let rig = await Self.makeRig((0..<100).map { CountedItem(id: "r\($0)", count: count) })
+        defer { rig.detach() }
+        count.prepared.withLock { $0 = [:] }
+        for revision in 1...20 {
+            rig.controller.updateItems([(3, CountedItem(id: "r3", count: count, revision: revision))])
+            #expect(await rig.settle() == nil)
+        }
+        #expect(count.prepared.withLock { $0 } == ["r3": 20])
+    }
+
     #if os(macOS)
         /// Rows shorter than their estimates can bring one into view that was too far away to be measured. The
         /// place saved then is the one the view keeps once that row has its real height. UIKit measures all of them

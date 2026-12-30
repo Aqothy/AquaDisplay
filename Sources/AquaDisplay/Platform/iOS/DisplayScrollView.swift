@@ -330,6 +330,13 @@
         public func setNeedsItemPlacement() {
             mounter.invalidate()
             setNeedsLayout()
+            prepareItemsInView()
+        }
+
+        /// Without waiting for the layout pass, before which the queue would lay them out too.
+        private func prepareItemsInView() {
+            guard hasResolvedAppearance, isContentVisible else { return }
+            controller.ensureVisibleItemsReady(in: visibleRect)
         }
 
         public func setNeedsFrameUpdates(_ needed: Bool) {
@@ -421,9 +428,7 @@
 
         private func placeItems() {
             guard hasResolvedAppearance, controller.itemWidth > 0 else { return }
-            if isContentVisible {
-                controller.ensureVisibleItemsReady(in: visibleRect)
-            }
+            prepareItemsInView()
             matchContentWidth()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
