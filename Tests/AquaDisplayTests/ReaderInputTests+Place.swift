@@ -23,7 +23,7 @@ extension ReaderInputTests {
         defer { rig.detach() }
         rig.scroll(to: rig.controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
         #expect(await rig.settle() == nil)
-        let line = CGPoint(x: 10, y: rig.controller.viewportTop + 1)
+        let line = CGPoint(x: 10, y: rig.controller.viewportTop)
         let before = try #require(rig.controller.textPosition(atDocumentPoint: line))
         let width = rng.pick([CGFloat(130), 180, 300, 500])
         rig.detach()
@@ -32,7 +32,7 @@ extension ReaderInputTests {
         for _ in 0..<2 {
             let top = rig.controller.viewportTop
             let caret = try #require(rig.controller.caretRect(for: before))
-            #expect(caret.minY <= top + 1 && top < caret.maxY, "\(before) is at \(caret), the view at \(top)")
+            #expect(caret.minY <= top && top < caret.maxY, "\(before) is at \(caret), the view at \(top)")
             #expect(await rig.settle() == nil)
         }
     }
@@ -49,7 +49,7 @@ extension ReaderInputTests {
         rig.scroll(to: rig.controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
         #expect(await rig.settle() == nil)
         let place = try #require(rig.controller.savedPlace())
-        let line = CGPoint(x: 10, y: rig.controller.viewportTop + 1)
+        let line = CGPoint(x: 10, y: rig.controller.viewportTop)
         let before = try #require(rig.controller.textPosition(atDocumentPoint: line))
         for width in [rng.pick([CGFloat(130), 180, 300, 500]), 220] {
             let controller = DisplayController(configuration: rig.controller.configuration)
