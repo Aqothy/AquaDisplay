@@ -132,10 +132,23 @@ import XCTest
             XCTAssertEqual(state("selected"), "")
             XCTAssertEqual(state("taps"), "\(taps)")
         }
-        // Two taps only select a word, and would open no link.
+        // Of two taps the second only selects a word.
         point(0.5, 0.6).doubleTap()
         XCTAssert(waits(5) { !$0.contains("selected=;") })
-        XCTAssertEqual(state("taps"), "3")
+        XCTAssertEqual(state("taps"), "4")
+    }
+
+    /// A link opens at the first tap, without waiting for a second one, which opens nothing.
+    func testOpensALinkAtOnce() {
+        show("links")
+        let link = state("link").split(separator: ",").compactMap { Double($0) }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link[0], dy: link[1])).doubleTap()
+        // UIKit selects the word that was tapped twice.
+        XCTAssert(waits(5) { !$0.contains("selected=;") })
+        XCTAssertEqual(state("opened"), "1")
+        // Its menu goes with it.
+        point(0.5, 0.8).tap()
+        XCTAssert(waits(5) { $0.contains("selected=;") })
     }
 
     /// As in Apple's text view: held at the bottom or top, a handle selects on past the screen, from the other handle.

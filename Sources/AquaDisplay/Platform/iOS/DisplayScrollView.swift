@@ -552,7 +552,8 @@
             if let overlaysView, touch.view?.isDescendant(of: overlaysView) == true {
                 return false
             }
-            guard let list = gestureRecognizer.view as? DisplayScrollView else { return false }
+            // The first tap acts at once. A second one is only UIKit's, which selects a word.
+            guard touch.tapCount < 2, let list = gestureRecognizer.view as? DisplayScrollView else { return false }
             // A touch that stops the list or a code block is no tap.
             let isStop = list.isDecelerating || list.scrollableRegions.values.contains {
                 $0.isDecelerating && $0.bounds.contains(touch.location(in: $0))
@@ -560,23 +561,12 @@
             return !isStop && !(touch.view is UIControl)
         }
 
-        /// UIKit's own taps, which show the menu, would keep this one from its app. And this one, while it waits, would keep
-        /// the next touch from scrolling.
+        /// UIKit's own taps, which show the menu, would keep this one from its app. And this one would keep the next touch
+        /// from scrolling.
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
             other is UITapGestureRecognizer || other is UIPanGestureRecognizer
-        }
-
-        /// On text, a tap waits for UIKit's double tap, which selects a word instead, as links in Apple's text view do.
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer
-        ) -> Bool {
-            guard let tap = gestureRecognizer as? UITapGestureRecognizer, let list = tap.view as? DisplayScrollView,
-                let other = other as? UITapGestureRecognizer, other.numberOfTapsRequired > tap.numberOfTapsRequired
-            else { return false }
-            let item = list.controller.layout.index(at: gestureRecognizer.location(in: list.contentView))
-            return item.map(list.controller.isSelectable(at:)) ?? false
         }
     }
 

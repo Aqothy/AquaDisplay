@@ -17,6 +17,7 @@ final class ListController: UIViewController {
     private var streamed = 0
     private var overlaps = 0
     private var taps = 0
+    private var opened = 0
     private var focused: [String] = []
     private var hasMovedFocus = false
     private var lateFrames = 0
@@ -74,6 +75,7 @@ final class ListController: UIViewController {
                     ? rows.enumerated().map { Message(text: $0 % 4 == 2 ? Self.rowWithButton($0) : $1, hasButtons: $0 % 2 == 1) }
                     : rows)
         }
+        scrollView.openURL = { [weak self] _ in self?.opened += 1 }
         scrollView.onTapItem = { [weak self] _, _ in
             self?.taps += 1
             return false
@@ -92,8 +94,8 @@ final class ListController: UIViewController {
                 }, for: .touchUpInside)
             view.addSubview(button)
         }
-        // VoiceOver starts on the first of them.
-        if ["voiceover", "links"].contains(mode) { view.accessibilityElements = [scrollView, state] }
+        // VoiceOver starts on the first of them, and has no use for the buttons.
+        if UIAccessibility.isVoiceOverRunning { view.accessibilityElements = [scrollView, state] }
         link = CADisplayLink(target: self, selector: #selector(frame))
         link?.add(to: .main, forMode: .common)
         NotificationCenter.default.addObserver(
@@ -167,8 +169,11 @@ final class ListController: UIViewController {
     /// Where on the screen the ends of the selection are.
     private func handles() -> String {
         guard let selection = controller.selection else { return "" }
-        return [selection.anchor, selection.focus].compactMap { controller.caretRect(for: $0) }
-            .map { "\(Int($0.midX)),\(Int($0.midY - scrollView.contentOffset.y))" }.joined(separator: ",")
+        return [selection.anchor, selection.focus].compactMap(onScreen).joined(separator: ",")
+    }
+
+    private func onScreen(_ position: TextPosition) -> String? {
+        controller.caretRect(for: position).map { "\(Int($0.midX)),\(Int($0.midY - scrollView.contentOffset.y))" }
     }
 
     @objc private func frame(_ link: CADisplayLink) {
@@ -206,8 +211,10 @@ final class ListController: UIViewController {
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
-            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)",
+            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)", "opened=\(opened)",
             "handles=\(handles())",
+            // Inside the link of "Row 3 is about Link 3".
+            "link=\(mode == "links" ? onScreen(TextPosition(itemID: "r3", offset: 18)) ?? "" : "")",
             "focused=\(focused.joined(separator: ","))", "width=\(Int(scrollView.bounds.width))",
             "top=\(controller.savedPlace().map { "\($0.anchorID),\($0.characterOffset ?? -1)" } ?? "")",
         ].joined(separator: ";")
