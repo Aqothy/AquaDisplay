@@ -106,7 +106,7 @@ custom_rules:
   no_new_unchecked_concurrency:
     name: "No New Unchecked Concurrency"
     included: "Sources/.*\\.swift"
-    excluded: "(ConcurrentMap|LineShaper|DisplayImageCache|URLDisplayImageProvider|BandRasterizer|DisplayImageLayer|TextTypes|PreparedText|DisplayAppearance|TextColor|StyledText\\+AttributedString|FontTable|StyledText)\\.swift"
+    excluded: "(ConcurrentMap|LineShaper|DisplayImageCache|BandRasterizer|DisplayImageLayer|TextTypes|PreparedText|DisplayAppearance|TextColor|StyledText\\+AttributedString|FontTable|StyledText)\\.swift"
     regex: "@unchecked\\s+Sendable|nonisolated\\(unsafe\\)"
     message: "Let the compiler check this: use a Mutex, an actor, or a Sendable value."
     severity: error
@@ -114,7 +114,7 @@ custom_rules:
   platform_code_in_platform:
     name: "Platform Code in Platform"
     included: "Sources/.*\\.swift"
-    excluded: "Sources/AquaDisplay/Platform/|(DisplayController\\+Selection|DisplayImageCache|DisplayAppearance|DisplayItem|DisplayOverlayHost|StyledText\\+AttributedString)\\.swift"
+    excluded: "Sources/AquaDisplay/Platform/|(DisplayController\\+Selection|DisplayAppearance|DisplayItem|DisplayOverlayHost|StyledText\\+AttributedString)\\.swift"
     regex: "\\bimport\\s+(AppKit|UIKit|SwiftUI)\\b"
     message: "Text, layout, and the controller are the same on both platforms. Ask the host through DisplayViewportHost, or put this in Platform."
     severity: error

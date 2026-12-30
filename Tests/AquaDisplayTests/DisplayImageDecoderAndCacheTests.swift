@@ -303,13 +303,19 @@ struct DisplayImageDecoderAndCacheTests {
                     space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                     provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
         }
+        func request(_ index: Int) -> DisplayImageRequest {
+            DisplayImageRequest(key: DisplayImageKey("\(index)"), targetPixelSize: CGSize(width: 16, height: 16), scale: 1)
+        }
         let cleared = DisplayImageCache()
-        for i in 0..<3 { cleared.insert(try trackedImage(), for: DisplayImageKey("cleared-\(i)")) }
+        for i in 0..<3 { cleared.insert(try trackedImage(), for: request(i)) }
         cleared.removeAll()
         do {
             let dropped = DisplayImageCache()
-            for i in 0..<3 { dropped.insert(try trackedImage(), for: DisplayImageKey("dropped-\(i)")) }
+            for i in 0..<3 { dropped.insert(try trackedImage(), for: request(i)) }
         }
-        try await TestImageHelpers.waitUntil { Self.releasedBitmaps.load(ordering: .relaxed) == 6 }
+        let full = DisplayImageCache(maxBytes: 3 * 64 * 16)
+        for i in 0..<8 { full.insert(try trackedImage(), for: request(i)) }
+        try await TestImageHelpers.waitUntil { Self.releasedBitmaps.load(ordering: .relaxed) == 11 }
+        #expect((0..<8).filter { full.image(for: request($0)) != nil } == [5, 6, 7])
     }
 }

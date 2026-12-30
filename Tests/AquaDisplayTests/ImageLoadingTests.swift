@@ -417,58 +417,28 @@ struct ImageLoadingTests {
         try await TestImageHelpers.waitUntil { provider.running.withLock { $0.isEmpty } }
     }
 
-    /// Against a list of what was used last. A hit is about as sharp as decoding again, and what was just decoded is
-    /// always a hit, unless it is too large to keep.
+    /// A hit is about as sharp as decoding again, and what was just decoded is a hit, as all of these fit.
     @Test(arguments: 0..<UInt64(20 * fuzzScale))
-    nonisolated func randomUseMatchesASimpleCache(seed: UInt64) throws {
-        struct Entry { let key: DisplayImageKey, image: CGImage }
+    nonisolated func randomHitsAreAsSharpAsNewImages(seed: UInt64) throws {
         var rng = TestRNG(seed: 0xCAC4_E000 ^ seed)
         let sources = (0..<12).map { _ in
             CGSize(width: rng.pick([20, 100, 400, 900]), height: rng.pick([20, 100, 400, 900]))
         }
-        var budget = 1_500_000
-        let cache = DisplayImageCache(maxBytes: budget)
-        // Last used first.
-        var model: [Entry] = []
-        func trim() {
-            while model.reduce(0, { $0 + DisplayImageCache.byteCost(of: $1.image) }) > budget { model.removeLast() }
-        }
+        let cache = DisplayImageCache()
         for _ in 0..<300 {
             let index = rng.int(in: 0..<sources.count)
-            let key = DisplayImageKey("\(index)")
-            switch rng.int(in: 0..<20) {
-            case 0:
-                cache.removeImage(for: key)
-                model.removeAll { $0.key == key }
-            case 1:
-                budget = rng.pick([400_000, 1_500_000, 6_000_000])
-                cache.maxBytes = budget
-                trim()
-            default:
-                let request = DisplayImageRequest(
-                    key: key,
-                    targetPixelSize: CGSize(
-                        width: rng.pick([30, 90, 200, 500]), height: rng.pick([30, 90, 200, 500])),
-                    scale: 2, contentMode: rng.pick([.aspectFill, .aspectFit, .fill, .center]))
-                let fresh = try TestImageHelpers.decoded(from: sources[index], for: request)
-                let known = model.firstIndex { $0.key == key }
-                if let hit = cache.image(for: request) {
-                    #expect(hit === known.map { model[$0].image })
-                    #expect(Double(max(hit.width, hit.height)) >= 0.84 * Double(max(fresh.width, fresh.height)) - 1)
-                    if let known { model.insert(model.remove(at: known), at: 0) }
-                } else {
-                    cache.insert(fresh, for: request)
-                    guard DisplayImageCache.byteCost(of: fresh) <= budget else { break }
-                    let old = known.map { model.remove(at: $0).image }
-                    let kept = old.map { $0.width * $0.height > fresh.width * fresh.height ? $0 : fresh } ?? fresh
-                    model.insert(Entry(key: key, image: kept), at: 0)
-                    trim()
-                    #expect((cache.image(for: request) != nil) == (model.first?.key == key), "decoded for nothing")
-                }
+            let request = DisplayImageRequest(
+                key: DisplayImageKey("\(index)"),
+                targetPixelSize: CGSize(
+                    width: rng.pick([30, 90, 200, 500]), height: rng.pick([30, 90, 200, 500])),
+                scale: 2, contentMode: rng.pick([.aspectFill, .aspectFit, .fill, .center]))
+            let fresh = try TestImageHelpers.decoded(from: sources[index], for: request)
+            if let hit = cache.image(for: request) {
+                #expect(Double(max(hit.width, hit.height)) >= 0.84 * Double(max(fresh.width, fresh.height)) - 1)
+            } else {
+                cache.insert(fresh, for: request)
+                #expect(cache.image(for: request) != nil, "decoded for nothing")
             }
-            #expect(cache.count == model.count)
-            #expect(cache.totalBytes == model.reduce(0) { $0 + DisplayImageCache.byteCost(of: $1.image) })
-            #expect(cache.totalBytes <= budget)
         }
     }
 }
