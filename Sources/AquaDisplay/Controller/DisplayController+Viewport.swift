@@ -85,7 +85,7 @@ extension DisplayController {
                 let widthChanged = viewport.size.width != last.size.width
                 let resizeAnchor =
                     widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
-                    ? ResizeAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
+                    ? LineAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
                 if widthChanged { setViewportWidth(viewport.size.width) }
                 if isAwaitingInitialAlignment {
                     move(to: initialTargetTop(viewport).top)
@@ -146,7 +146,7 @@ extension DisplayController {
             let widthChanged = viewportWidth != viewport.size.width
             let resizeAnchor =
                 widthChanged && !wasAwaiting
-                ? ResizeAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
+                ? LineAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
             if widthChanged { setViewportWidth(viewport.size.width) }
             if !isAwaitingInitialAlignment {
                 if !makeUnseenJump(), !wasAwaiting {
@@ -164,6 +164,17 @@ extension DisplayController {
             if !isAwaitingInitialAlignment, backfill == .needsRebuild { scheduleBackfill() }
             viewportDidMove()
         }
+    }
+
+    /// Keeps the line at the top of the view there through `change`, which lays out the items in view again.
+    func keepingLine(_ change: () -> Void) {
+        let line =
+            isFollowingEnd || isAwaitingInitialAlignment
+            ? nil : LineAnchor(atViewportTop: viewportTop, height: anchoredHeight, in: self)
+        change()
+        guard let top = line?.viewportTop(in: self) else { return }
+        baselineTop = top
+        move(to: top)
     }
 
     /// `isGrowth` unless the change only replaces guessed sizes with real ones.

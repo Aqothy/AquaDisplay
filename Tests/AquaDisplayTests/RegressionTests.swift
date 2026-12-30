@@ -785,10 +785,10 @@ final class RegressionTests {
         #expect(!controller.isAwaitingInitialAlignment)
 
         // Change theme while reading `bot`, so `bot` is measured under the new theme while `top` and `mid` are not.
-        controller.setTheme(90, version: 2)
-        if evictsCache { controller.dropFarPreparedItems(from: 900, screen: 10) }
         host.setViewportTop(700)
         controller.viewportDidChange()
+        controller.setTheme(90, version: 2)
+        if evictsCache { controller.dropFarPreparedItems(from: 900, screen: 10) }
         controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 700, width: 400, height: 200))
         #expect(controller.measuredItemSizes["bot"] != nil)
         #expect(controller.measuredItemSizes["top"] == nil)

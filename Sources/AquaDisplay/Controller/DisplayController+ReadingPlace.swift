@@ -46,7 +46,7 @@ extension DisplayController {
 
     /// A character of the line at `y` in an item, and where that line starts, or `nil` without text there.
     ///
-    /// The last one kept through a new width, if it is on this line. The first one on the line can come before
+    /// The last one kept through a new width or theme, if it is on this line. The first one on the line can come before
     /// it, so keeping that instead would go further back each time.
     func textLine(at y: CGFloat, inItem id: String) -> (character: Int, top: CGFloat)? {
         let text = preparedCache[id]?.content as? any SelectablePreparedItem
@@ -185,8 +185,8 @@ extension DisplayController {
     }
 }
 
-/// The character at the top of the view, which stays there when the width changes.
-struct ResizeAnchor {
+/// The character at the top of the view, which stays there when the width or the theme changes.
+struct LineAnchor {
     let itemID: String
     let offset: CGFloat
     let characterOffset: Int?

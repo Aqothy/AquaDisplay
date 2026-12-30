@@ -59,6 +59,30 @@ extension ReaderInputTests {
         }
     }
 
+    /// A new text size keeps the line the reader was on, also one that comes while the view is away.
+    @Test(arguments: 0..<UInt64(6 * scale))
+    func aNewTextSizeKeepsTheLine(seed: UInt64) async throws {
+        var rng = TestRNG(seed: seed)
+        let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
+        let rig = await Self.makeRig((0..<6).map { ThemedItem(id: "i\($0)", text: words) })
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.scroll(to: controller.layout.totalHeight * CGFloat(rng.int(in: 5..<80)) / 100)
+        #expect(await rig.settle() == nil)
+        let index = try #require(controller.layout.indices(overlapping: rig.visibleRect).first)
+        func top() -> CGFloat { controller.viewportTop - controller.layout.frame(forItemAt: index).minY }
+        let line = try #require(controller.textLine(at: top(), inItem: "i\(index)"))
+        let isAway = seed % 3 == 2
+        if isAway { rig.detach() }
+        rig.setTextSize(rng.int(in: 1..<3))
+        if isAway { rig.attach() }
+        for _ in 0..<2 {
+            let now = controller.textLine(at: top(), inItem: "i\(index)")
+            #expect(now?.top == controller.lineTop(of: line.character, inItem: "i\(index)"), "\(line) became \(now as Any)")
+            #expect(await rig.settle() == nil)
+        }
+    }
+
     /// A saved place reopens in a new list at the line the reader was on, also at another width, and at the same width at
     /// the same point.
     @Test(arguments: 0..<UInt64(5 * scale))

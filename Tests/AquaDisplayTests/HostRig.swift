@@ -191,6 +191,19 @@ final class HostRig {
         layOut()
     }
 
+    /// Makes `size` the theme, on iOS as an app does that follows the text size in Settings.
+    func setTextSize(_ size: Int) {
+        let setTheme: @MainActor () -> Void = { [controller] in controller.setTheme(size, version: controller.appearance.themeVersion + 1) }
+        #if os(macOS)
+            setTheme()
+        #else
+            controller.onEnvironmentChange = setTheme
+            view.traitOverrides.preferredContentSizeCategory = size == 1 ? .extraExtraExtraLarge : .accessibilityExtraExtraExtraLarge
+            view.updateTraitsIfNeeded()
+        #endif
+        layOut()
+    }
+
     /// Moves the window to a display that shows more colors than sRGB, or no more.
     func setWideGamut(_ isWide: Bool) {
         isWideGamut = isWide

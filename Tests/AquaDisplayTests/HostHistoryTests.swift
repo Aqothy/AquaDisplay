@@ -432,13 +432,13 @@ struct HostHistoryTests {
     }
 }
 
-/// Text whose size the theme decides, prepared from its old layout when it can be.
-private struct ThemedItem: DisplayItem, Equatable {
+/// Text whose size the theme decides, up to the largest that iOS offers, prepared from its old layout when it can be.
+struct ThemedItem: DisplayItem, Equatable {
     let id: String
     let text: String
 
     private func item(_ context: DisplayContext) -> TextItem {
-        TextItem(id: id, text: text, font: .system(size: CGFloat(13 + (context.appearance.theme as? Int ?? 0) % 3 * 5)))
+        TextItem(id: id, text: text, font: .system(size: CGFloat(13 + (context.appearance.theme as? Int ?? 0) % 3 * 20)))
     }
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
         item(context).estimatedSize(for: constraint, context: context)

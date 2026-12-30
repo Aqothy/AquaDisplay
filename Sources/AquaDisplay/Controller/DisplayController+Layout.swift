@@ -238,18 +238,23 @@ extension DisplayController {
             if visualChanged { requestPlacement() }
             return
         }
-        editSelection {
-            appearance = newAppearance
-            selectableSpans.forget(after: 0)
+        updating {
+            keepingLine {
+                editSelection {
+                    appearance = newAppearance
+                    selectableSpans.forget(after: 0)
+                }
+                clearMeasuredItemSizes()
+                applyRememberedSizesIfMatching()
+                if !isAwaitingInitialAlignment { prepareItemsInView() }
+            }
+            if configuration.laysOutItems {
+                scheduleWork()
+                backfill = .needsRebuild
+                syncBackfillPause()
+            }
+            requestPlacement()
         }
-        clearMeasuredItemSizes()
-        applyRememberedSizesIfMatching()
-        if configuration.laysOutItems {
-            scheduleWork()
-            backfill = .needsRebuild
-            syncBackfillPause()
-        }
-        requestPlacement()
     }
 
     /// Updates the caller-defined theme payload and `themeVersion` on ``appearance``.
