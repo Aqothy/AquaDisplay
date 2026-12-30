@@ -139,7 +139,6 @@ struct TextDiffAndRenderOracleTests {
                 let (top, bottom) = try inked(false)
                 #expect(top > -layout.overhang.above - 1, "\(text) \(prepared.options)")
                 #expect(bottom < layout.size.height + layout.overhang.below + 1, "\(text) \(prepared.options)")
-                guard layout.overhang.sides.isFinite else { continue }
                 let (left, right) = try inked(true)
                 #expect(left > layout.minX - layout.overhang.sides - 1, "\(text) \(prepared.options)")
                 #expect(right < layout.size.width + layout.overhang.sides + 1, "\(text) \(prepared.options)")

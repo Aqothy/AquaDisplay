@@ -33,14 +33,16 @@ public final class PreparedText: Sendable {
         /// UTF-16 range of this paragraph in ``PreparedText/text``.
         public let range: Range<Int>
         let hasInlineDecorations: Bool
+        /// The most that a background in it reaches out of its text.
+        let backgroundInsets: CGSize
         let hasBiDiUnits: Bool
     }
 
-    /// Lines at `width`, the highest of which has `metrics`.
+    /// Lines at `width`, and the most that any of them has of `overhang`.
     private struct FittedLines {
         let width: CGFloat
         let lines: [TextLine]
-        let metrics: LineFontMetrics
+        let overhang: GlyphOverhang
     }
 
     let cacheID = PreparedText.nextCacheID.wrappingAdd(1, ordering: .relaxed).oldValue
@@ -51,8 +53,6 @@ public final class PreparedText: Sendable {
     public let links: [URL]
     public let options: TextLayoutOptions
     public let paragraphs: [Paragraph]
-    /// The most any line's glyphs can leave a line of their own height.
-    private let overhang: GlyphOverhang
     /// Approximate heap memory retained by this prepared text, in bytes.
     public let retainedBytes: Int
     /// Those of the text before it changed, up to the change.
@@ -84,16 +84,14 @@ public final class PreparedText: Sendable {
         var buffer = CFStringInlineBuffer()
         CFStringInitInlineBuffer(string, &buffer, CFRange(location: 0, length: styled.length))
         let starts = styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
-        var (paragraphs, overhang, run) = ([Paragraph](), GlyphOverhang(), 0)
+        var (paragraphs, run) = ([Paragraph](), 0)
         for (index, paragraph) in starts.enumerated() {
             let range = paragraph.start..<max(paragraph.start, index + 1 < starts.count ? starts[index + 1].start : styled.length)
             guard !range.isEmpty else { continue }
-            var (hasBiDiUnits, hasTallGlyphs) = (false, false)
+            var hasBiDiUnits = false
             for offset in range {
                 let unit = CFStringGetCharacterFromInlineBuffer(&buffer, offset)
-                guard unit >= 0x80 else { continue }
-                if TextLayoutEngine.isBiDiCodeUnit(unit) { hasBiDiUnits = true }
-                if GlyphOverhang.isTall(unit) { hasTallGlyphs = true }
+                if unit >= 0x80, TextLayoutEngine.isBiDiCodeUnit(unit) { hasBiDiUnits = true }
             }
             while run < runs.count, runs[run].range.upperBound <= range.lowerBound { run += 1 }
             let own = runs[run...].prefix { $0.range.lowerBound < range.upperBound }
@@ -102,14 +100,15 @@ public final class PreparedText: Sendable {
                 return style.backgroundColor != nil || style.isUnderlined || style.isStruck || style.linkIndex != nil
                     || style.attachment != nil
             }
-            overhang.formMax(GlyphOverhang(of: own, hasTallGlyphs: hasTallGlyphs))
+            let insets = own.lazy.filter { $0.style.backgroundColor != nil }.map(\.style.backgroundInsets)
             paragraphs.append(
                 Paragraph(
                     styled: paragraph, range: range, hasInlineDecorations: hasInlineDecorations,
+                    backgroundInsets: CGSize(
+                        width: insets.map(\.horizontal).max() ?? 0, height: insets.map(\.vertical).max() ?? 0),
                     hasBiDiUnits: hasBiDiUnits))
         }
         self.paragraphs = paragraphs
-        self.overhang = overhang
         retainedBytes =
             256 + styled.text.utf8.count + styled.runs.capacity * MemoryLayout<StyledRun>.stride
             + paragraphs.capacity * MemoryLayout<Paragraph>.stride
@@ -130,7 +129,7 @@ public final class PreparedText: Sendable {
                 && TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: $0.range.upperBound - 1))
         }
         guard let count else { return nil }
-        return FittedLines(width: last.width, lines: Array(last.lines[...count]), metrics: last.metrics)
+        return FittedLines(width: last.width, lines: Array(last.lines[...count]), overhang: last.overhang)
     }
 
     /// Measures source code, whose lines don't wrap.
@@ -160,14 +159,14 @@ public final class PreparedText: Sendable {
     public func fit(width: CGFloat) -> TextLayout {
         guard length > 0 else { return .empty }
         let settled = settled?.width == width ? settled : nil
-        var breaker = LineBreaker(self, width: width, after: settled?.lines ?? [], metrics: settled?.metrics ?? .zero)
+        var breaker = LineBreaker(self, width: width, after: settled?.lines ?? [], overhang: settled?.overhang ?? GlyphOverhang())
         breaker.addLines()
         let lines = breaker.lines
-        lastFit.withLock { $0 = FittedLines(width: width, lines: lines, metrics: breaker.metrics) }
+        lastFit.withLock { $0 = FittedLines(width: width, lines: lines, overhang: breaker.overhang) }
         return TextLayout(
             prepared: self, availableWidth: width,
             size: CGSize(width: ceil(lines.lazy.map { $0.x + $0.width }.max() ?? 0), height: ceil(lines.last?.bottom ?? 0)),
             minX: lines.lazy.map(\.x).min() ?? 0, lines: lines, isTruncated: breaker.isTruncated,
-            overhang: overhang.inLines(of: options.fixedLineHeight, metrics: breaker.metrics))
+            overhang: breaker.overhang)
     }
 }

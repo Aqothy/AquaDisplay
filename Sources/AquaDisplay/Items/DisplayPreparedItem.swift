@@ -58,12 +58,10 @@ extension DisplayPreparedItem {
     public static func tightTextBounds(_ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize) -> CGRect {
         guard !layout.lines.isEmpty, itemSize.width > 0, itemSize.height > 0 else { return .zero }
         let overhang = layout.overhang
-        // If it isn't known how far letters reach, they do up to the item's sides, and backgrounds past those.
-        let room = overhang.sides.isFinite ? overhang.sides : overhang.backgroundSides
         let item = CGRect(origin: .zero, size: itemSize).integral
         let (right, bottom) = (origin.x + layout.size.width, origin.y + layout.size.height)
-        var minX = origin.x + layout.minX < 0 ? 0 : max(-room, origin.x + layout.minX - overhang.sides).rounded(.down)
-        let maxX = right > item.maxX ? item.maxX : min(item.maxX + room, right + overhang.sides).rounded(.up)
+        var minX = origin.x + layout.minX < 0 ? 0 : (origin.x + layout.minX - overhang.sides).rounded(.down)
+        let maxX = right > item.maxX ? item.maxX : (right + overhang.sides).rounded(.up)
         var minY = origin.y < 0 ? 0 : (origin.y - overhang.above).rounded(.down)
         let maxY = bottom > item.maxY ? item.maxY : (bottom + overhang.below).rounded(.up)
         guard minX < maxX, minY < maxY else { return .zero }
