@@ -18,6 +18,7 @@ struct LineShaper {
     private struct Paragraph: @unchecked Sendable {
         let preparedID: UInt64
         let range: Range<Int>
+        let direction: CTWritingDirection?
         let includesStyleIndex: Bool
         /// Of its runs, as the app can give others for the same text. Without them, it is drawn in the fill color.
         let colors: [CGColor?]?
@@ -61,8 +62,12 @@ struct LineShaper {
     }
 
     /// Keeps the text in `range`, which was shaped to measure it.
-    static func keep(_ typesetter: CTTypesetter, of range: Range<Int>, preparedID: UInt64) {
-        keep([Paragraph(preparedID: preparedID, range: range, includesStyleIndex: false, colors: nil, typesetter: typesetter)])
+    static func keep(_ typesetter: CTTypesetter, of range: Range<Int>, _ direction: CTWritingDirection?, preparedID: UInt64) {
+        keep([
+            Paragraph(
+                preparedID: preparedID, range: range, direction: direction, includesStyleIndex: false, colors: nil,
+                typesetter: typesetter)
+        ])
     }
 
     /// `line`, whose indices count from `origin` in the text.
@@ -116,7 +121,8 @@ struct LineShaper {
         of line: TextLine, _ direction: CTWritingDirection?, _ colors: (any TextColorResolving)?, includeStyleIndex: Bool
     ) -> Paragraph? {
         func isOfLine(_ paragraph: Paragraph) -> Bool {
-            paragraph.range.contains(line.range) && paragraph.includesStyleIndex == includeStyleIndex
+            paragraph.range.contains(line.range) && paragraph.direction == direction
+                && paragraph.includesStyleIndex == includeStyleIndex
         }
         // Its colors are the same, as this shaper has only one palette.
         if let last = used.last, isOfLine(last), (last.colors == nil) == (colors == nil) { return last }
@@ -138,7 +144,8 @@ struct LineShaper {
         let paragraph =
             idle
             ?? Paragraph(
-                preparedID: prepared.cacheID, range: range, includesStyleIndex: includeStyleIndex, colors: runColors,
+                preparedID: prepared.cacheID, range: range, direction: direction, includesStyleIndex: includeStyleIndex,
+                colors: runColors,
                 typesetter: CTTypesetterCreateWithAttributedString(
                     slice(range, direction, colors, includeStyleIndex: includeStyleIndex)))
         used.append(paragraph)

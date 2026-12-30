@@ -152,7 +152,7 @@ struct MixedDirectionTests {
     }
 
     /// Text that is shaped to measure it stays for drawing. It has to be what shaping it for that alone gives, also where
-    /// a paragraph's style ends inside the text that decides a line's order.
+    /// a paragraph's style ends inside the text that decides a line's order, and whatever line is drawn first.
     @Test(arguments: 0..<UInt64(4))
     func measuredTextIsDrawnAsIfShapedForIt(seed: UInt64) {
         var rng = TextTestRNG(seed: 0x5A4E_0000 ^ seed)
@@ -162,7 +162,8 @@ struct MixedDirectionTests {
                 text.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: rng.int(in: 1..<text.length))]
             }
             let layout = PreparedText(text).fit(width: Self.width)
-            func glyphs(_ line: TextLine, isMeasured: Bool) -> [(CGGlyph, CGFloat)] {
+            let backwards = PreparedText(text).fit(width: Self.width)
+            func glyphs(_ line: TextLine, isMeasured: Bool, in layout: TextLayout) -> [(CGGlyph, CGFloat)] {
                 var shaper = LineShaper(layout)
                 defer { shaper.finish() }
                 // Measuring doesn't need the styles, so text with them was shaped apart.
@@ -174,9 +175,13 @@ struct MixedDirectionTests {
                     return Array(zip(glyphs, positions.map(\.x)))
                 }
             }
-            for line in layout.lines where !line.range.isEmpty {
+            let shapedBackwards = Array(backwards.lines.reversed().map { glyphs($0, isMeasured: false, in: backwards) }.reversed())
+            for (index, line) in layout.lines.enumerated() where !line.range.isEmpty {
+                let measured = glyphs(line, isMeasured: true, in: layout)
                 #expect(
-                    glyphs(line, isMeasured: true).elementsEqual(glyphs(line, isMeasured: false)) { $0.0 == $1.0 && abs($0.1 - $1.1) < 0.05 },
+                    [glyphs(line, isMeasured: false, in: layout), shapedBackwards[index]].allSatisfy { shaped in
+                        measured.elementsEqual(shaped) { $0.0 == $1.0 && abs($0.1 - $1.1) < 0.05 }
+                    },
                     "\(line.range) of \(text.text.debugDescription), paragraphs from \(text.paragraphs.map(\.start))")
             }
         }

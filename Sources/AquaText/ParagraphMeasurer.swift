@@ -137,7 +137,9 @@ struct ParagraphMeasurer {
             return start + offset == 0 || start + offset == text.length
                 || TextLayoutEngine.isBiDiParagraphSeparator(text.character(at: start + offset - 1))
         }
-        if isEnd(low), isEnd(high) { LineShaper.keep(typesetter, of: (start + low)..<(start + high), preparedID: preparedID) }
+        if isEnd(low), isEnd(high) {
+            LineShaper.keep(typesetter, of: (start + low)..<(start + high), direction, preparedID: preparedID)
+        }
         if direction != nil && windowEnd < count
             && TextLayoutEngine.isBiDiParagraphSeparator(units[windowEnd - 1])
         {
