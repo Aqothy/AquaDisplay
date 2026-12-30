@@ -44,6 +44,8 @@ public struct DisplayOverlaySlot: Sendable {
     public let frame: CGRect
     /// Arbitrary `Sendable` data forwarded to ``DisplayOverlayProvider/configureOverlayView(_:for:)``.
     public let payload: any Sendable
+    /// Whether it is in a line of text, and so comes after the words before it.
+    var isInText = false
 
     public init(id: String, reuseIdentifier: String, frame: CGRect, payload: any Sendable) {
         self.id = id

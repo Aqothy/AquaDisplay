@@ -218,10 +218,10 @@ import SwiftUI
     }
 }
 
-/// A row of a chat: a line, one with a button beside it, one with buttons below, or a tall block of code that scrolls
-/// sideways, with a button above it. Some of those with buttons below are taller than the window.
+/// A row of a chat: a line, one with a button beside it, one with a button in its text, one with buttons below, or a tall
+/// block of code that scrolls sideways, with a button above it. Some of those with buttons below are taller than the window.
 private struct Message: AccessibleDisplayItem, Equatable {
-    enum Kind { case line, beside, below, code }
+    enum Kind { case line, beside, inside, below, code }
 
     let index: Int
     let kind: Kind
@@ -229,8 +229,8 @@ private struct Message: AccessibleDisplayItem, Equatable {
 
     init(_ index: Int, words: Int? = nil) {
         self.index = index
-        self.words = words ?? ([3, 5].contains(index % 6) ? 90 : 2)
-        kind = [.line, .beside, .below, .code, .line, .below][index % 6]
+        self.words = words ?? ([3, 5].contains(index % 8) ? 90 : 2)
+        kind = [.line, .beside, .below, .code, .inside, .below, .line, .inside][index % 8]
     }
 
     var id: String { "r\(index)" }
@@ -238,13 +238,20 @@ private struct Message: AccessibleDisplayItem, Equatable {
     var reading: [String] {
         switch kind {
         case .line: ["Row \(index)"]
-        case .beside: ["Row \(index)", "Copy \(index)"]
+        case .beside, .inside: ["Row \(index)", "Copy \(index)"]
         case .below: ["Row \(index)", "Copy \(index)", "Fork \(index)"]
         case .code: ["Copy \(index)", "Row \(index)"]
         }
     }
     private var text: TextItem {
-        TextItem(id: id, text: "Row \(index) " + String(repeating: "with a few words ", count: words))
+        let (start, font) = ("Row \(index) " + String(repeating: "with a few words ", count: words), TextFont.system())
+        guard kind == .inside else { return TextItem(id: id, text: start) }
+        // In the first line, or in the second of more.
+        var text = StyledText(index % 8 == 4 ? "Row \(index) " : start, font: font)
+        let button = AttachedView(reuseIdentifier: "button", payload: "Copy \(index)")
+        text.append(TextAttachment(size: CGSize(width: 76, height: 16), centeredIn: font, text: "Copy", content: button), font: font)
+        text.append(index % 8 == 4 ? " and more" : " " + String(repeating: "and more of them ", count: 12), font: font)
+        return TextItem(id: id, styledText: text)
     }
 
     struct Prepared: OverlayPreparedItem, ScrollableRegionPreparedItem {
@@ -267,6 +274,7 @@ private struct Message: AccessibleDisplayItem, Equatable {
             if kind != .code { text.draw(in: context, clip: clip, displayContext: displayContext) }
         }
         func overlaySlots() -> [DisplayOverlaySlot] {
+            if kind == .inside { return (text as? any OverlayPreparedItem)?.overlaySlots() ?? [] }
             let names = kind == .line ? [] : kind == .below ? ["Copy", "Fork"] : ["Copy"]
             return names.enumerated().map { place, name in
                 DisplayOverlaySlot(

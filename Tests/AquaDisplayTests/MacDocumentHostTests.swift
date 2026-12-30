@@ -594,6 +594,45 @@
             }
         }
 
+        /// VoiceOver must also come to a row before the views in its text, except for one that the text begins with.
+        @Test(arguments: 0..<UInt64(5 * fuzzScale))
+        func rowsComeBeforeTheViewsInTheirText(seed: UInt64) async throws {
+            var rng = TestRNG(seed: seed)
+            let items = (0..<8).map { index in
+                var text = StyledText()
+                for part in 0..<rng.int(in: 1..<5) {
+                    if part > 0 || rng.chance(80) { text.append(String(repeating: "word ", count: rng.int(in: 1..<60)), font: .system()) }
+                    let size = CGSize(width: 40, height: rng.pick([12, 24, 60]))
+                    let view = AttachedView(reuseIdentifier: "badge", payload: "Copy \(index)")
+                    text.append(TextAttachment(size: size, centeredIn: .system(), content: view), font: .system())
+                }
+                return TextItem(id: "\(index)", styledText: text, insets: DisplayEdgeInsets(horizontal: 0, vertical: rng.pick([0, 6])))
+            }
+            let controller = DisplayController(configuration: DisplayConfiguration(layout: ListLayout(maxWidth: 400)))
+            controller.setItems(items)
+            let (window, _, document) = makeHostedView(controller: controller, size: NSSize(width: 500, height: 5_000))
+            for _ in 0..<80 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
+            document.overlayProvider = RecordingOverlayProvider()
+            document.needsLayout = true
+            document.layoutSubtreeIfNeeded()
+            let children = try #require(document.accessibilityChildren()).compactMap { $0 as? any NSAccessibilityProtocol }
+            let frames = children.map { child in
+                // A button says that it is a point larger on each side.
+                document.convert(window.convertFromScreen(child.accessibilityFrame()), from: nil)
+                    .insetBy(dx: child is DisplayAccessibilityElement ? 0 : 1, dy: child is DisplayAccessibilityElement ? 0 : 1)
+            }
+            for (index, item) in items.enumerated() {
+                let place = try #require(children.firstIndex { $0.accessibilityIdentifier() == item.id })
+                let row = controller.layout.frame(forItemAt: index)
+                let views = children.indices.filter { !(children[$0] is DisplayAccessibilityElement) && row.intersects(frames[$0]) }
+                let beginsWithView = item.content.text.hasPrefix("\u{FFFC}")
+                #expect(row.contains(frames[place]) && !frames[place].isEmpty)
+                #expect(beginsWithView || views.allSatisfy { place < $0 })
+                // A view alone leaves nothing to choose from.
+                #expect(views.allSatisfy { !frames[$0].intersects(frames[place]) } || beginsWithView && frames[place] == row)
+            }
+        }
+
         /// VoiceOver scrolls to an element that can't scroll itself, such as a host's button
         /// overlay, from where it sits in the scroll view's contents. Those must be the whole
         /// document, not the elements listed near the view, in any scroll view an app uses.

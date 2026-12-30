@@ -27,13 +27,6 @@
     // Opted into AppKit responsive scrolling (no scrollWheel or draw overrides).
     /// Native AppKit document view for hosting a ``DisplayController`` inside an `NSScrollView`.
     ///
-    /// VoiceOver reads the scroll view's elements in its navigation order, which AppKit works out
-    /// from their frames, and scrolls to elements that can't scroll themselves from where they sit
-    /// in the scroll view's contents. ``DisplayView``'s scroll view gives the reading order and the
-    /// whole document; a scroll view of your own should do the same, returning its
-    /// `accessibilityChildren()` from `accessibilityChildrenInNavigationOrder()` and this view from
-    /// `accessibilityContents()`.
-    ///
     /// Participates in AppKit responsive scrolling (`isCompatibleWithResponsiveScrolling == true`),
     /// manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
     /// regions, VoiceOver children, Services, Look Up, Share, and cross-item text selection.
@@ -702,10 +695,9 @@
             // Overlays of the listed items only: views mounted for items further away would put controls from elsewhere
             // in the document into the reading order. The text in a scrollable region is read with its item.
             let span = items.reduce(CGRect.null) { $0.union($1.frame) }
-            for child in super.accessibilityChildren() ?? [] where !(child is DisplayScrollableRegionView) {
-                guard let element = child as? any NSAccessibilityProtocol, let window else { continue }
-                let frame = convert(window.convertFromScreen(element.accessibilityFrame()), from: nil)
-                if span.intersects(frame) { ordered.append((frame.origin, child)) }
+            for view in overlaysView.subviews where !view.isHidden && span.intersects(view.frame) {
+                // An `NSButton` says that it is larger than that, and so would come before the row it is in.
+                ordered += NSAccessibility.unignoredChildren(from: [view]).map { (view.frame.origin, $0) }
             }
             return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
         }
@@ -758,23 +750,31 @@
             return window.convertToScreen(convert(frameBesideOverlays(ofItemAt: index), to: nil))
         }
 
-        /// The tallest part of an item above, below, or between its overlays. VoiceOver goes by where elements are, and
+        /// The largest part of an item above, below, or between its overlays. VoiceOver goes by where elements are, and
         /// reads what is inside one before it: buttons came before their row, and from a row taller than the view it
-        /// went back to them.
+        /// went back to them. A view in the text comes after the words before it, so the part is above or left of that.
         private func frameBesideOverlays(ofItemAt index: Int) -> CGRect {
             let frame = controller.layout.frame(forItemAt: index)
             let content = controller.preparedEntry(forItemAt: index)?.content as? any OverlayPreparedItem
-            let overlays = (content?.overlaySlots() ?? []).map(\.frame).sorted { $0.minY < $1.minY }
-            var part = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 0)
+            let overlays = (content?.overlaySlots() ?? []).sorted { $0.frame.minY < $1.frame.minY }
+            var part = CGRect.zero
+            func consider(from top: CGFloat, to bottom: CGFloat, width: CGFloat) {
+                guard (bottom - top) * width > part.width * part.height else { return }
+                part = CGRect(x: 0, y: top, width: width, height: bottom - top)
+            }
             var top: CGFloat = 0
-            for (start, end) in overlays.map({ ($0.minY, $0.maxY) }) + [(frame.height, frame.height)] {
-                if start - top > part.height {
-                    part.origin.y = frame.minY + top
-                    part.size.height = start - top
+            for overlay in overlays {
+                let (start, end) = (overlay.frame.minY, overlay.frame.maxY)
+                consider(from: top, to: start, width: frame.width)
+                if overlay.isInText {
+                    let left = overlays.filter { $0.frame.minY < end && $0.frame.maxY > start }.map(\.frame.minX).min()
+                    consider(from: start, to: end, width: left ?? 0)
+                    if !part.isEmpty { break }
                 }
                 top = max(top, end)
             }
-            return part.height > 0 ? part : frame
+            if part.isEmpty || !overlays.contains(where: \.isInText) { consider(from: top, to: frame.height, width: frame.width) }
+            return part.isEmpty ? frame : part.offsetBy(dx: frame.minX, dy: frame.minY)
         }
 
         private func scrollItemToVisible(_ id: String) {

@@ -61,7 +61,9 @@ final class ListController: UIViewController {
             }
             scrollView.overlayProvider = buttons
             controller.setItems(
-                mode == "voiceover" ? rows.enumerated().map { Message(text: $1, hasButtons: $0 % 2 == 1) } : rows)
+                mode == "voiceover"
+                    ? rows.enumerated().map { Message(text: $0 % 4 == 2 ? Self.rowWithButton($0) : $1, hasButtons: $0 % 2 == 1) }
+                    : rows)
         }
         controller.onDidShow = { [weak self] in
             guard let self, ["rest", "drag"].contains(mode) else { return }
@@ -123,6 +125,16 @@ final class ListController: UIViewController {
             styled.append("Link \(index)", font: font, style: style)
         }
         return TextItem(id: "r\(index)", styledText: styled, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
+    }
+
+    /// A button in the first line of the text.
+    private static func rowWithButton(_ index: Int) -> TextItem {
+        let font = TextFont.system()
+        var text = StyledText("Row \(index) ", font: font)
+        let button = AttachedView(reuseIdentifier: "button", payload: "Copy \(index)")
+        text.append(TextAttachment(size: CGSize(width: 24, height: 24), centeredIn: font, text: "Copy", content: button), font: font)
+        text.append(String(repeating: " lorem ipsum", count: 40), font: font)
+        return TextItem(id: "r\(index)", styledText: text, insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
     }
 
     static func row(_ index: Int, _ text: String) -> TextItem {
@@ -202,7 +214,7 @@ final class ListController: UIViewController {
     }
 }
 
-/// A row of a chat, with two buttons below its text if it ends a reply.
+/// A row of a chat, with two buttons below its text if it ends a reply, or in it.
 private struct Message: AccessibleDisplayItem, Equatable {
     let text: TextItem
     let hasButtons: Bool
@@ -218,7 +230,7 @@ private struct Message: AccessibleDisplayItem, Equatable {
             text.draw(in: context, clip: clip, displayContext: displayContext)
         }
         func overlaySlots() -> [DisplayOverlaySlot] {
-            guard hasButtons else { return [] }
+            guard hasButtons else { return (text as? any OverlayPreparedItem)?.overlaySlots() ?? [] }
             return ["Copy", "Fork"].enumerated().map { index, name in
                 DisplayOverlaySlot(
                     id: name, reuseIdentifier: "button",

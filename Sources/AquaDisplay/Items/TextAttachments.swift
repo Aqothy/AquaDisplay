@@ -68,7 +68,9 @@ public struct TextAttachmentSlots: Sendable {
                     slot.isInText = true
                     images.append(slot)
                 case let view as any AttachedViewContent:
-                    overlays.append(view.slot(id: id, frame: frame))
+                    var slot = view.slot(id: id, frame: frame)
+                    slot.isInText = true
+                    overlays.append(slot)
                 default: break
                 }
             }

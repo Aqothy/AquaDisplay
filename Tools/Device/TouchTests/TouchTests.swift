@@ -167,7 +167,8 @@ import XCTest
     /// first rows are used again for later ones.
     func testVoiceOverReadsRowsInOrder() {
         startVoiceOver(in: "voiceover")
-        let all = (0..<80).flatMap { $0 % 2 == 1 ? ["Row \($0)", "Copy \($0)", "Fork \($0)"] : ["Row \($0)"] }
+        let buttons = [[], ["Copy", "Fork"], ["Copy"], ["Copy", "Fork"]]
+        let all = (0..<80).flatMap { row in (["Row"] + buttons[row % 4]).map { "\($0) \(row)" } }
         goToRow(2)
         let next = (all.firstIndex(of: "Row 2") ?? 0) + 1
         XCTAssertEqual(moveVoiceOver(by: .rightArrow, [.control, .option], times: 24), Array(all[next...].prefix(24)))
