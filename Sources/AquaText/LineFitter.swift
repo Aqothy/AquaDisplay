@@ -384,7 +384,8 @@ struct LineFitter {
                     continue
                 }
                 // Core Text's space rule: an overflow inside trailing whitespace still ends the line here, with
-                // whatever invisible follows. So does one in an invisible rest, which would be a blank line.
+                // whatever invisible follows. So does one in an invisible rest, which would be a blank line. Its
+                // typesetter also takes a no-break space from the next word, but TextKit doesn't, and nor do we.
                 var last = k
                 while last + 1 < count, !segments[last].isHardBreak, segments[last + 1].visibleWidth == 0 { last += 1 }
                 let isInvisibleRest = seg.visibleWidth == 0 && (last + 1 == count || segments[last].isHardBreak)

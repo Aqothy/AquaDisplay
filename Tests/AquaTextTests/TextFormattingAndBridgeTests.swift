@@ -608,4 +608,28 @@ struct TextFormattingAndBridgeTests {
             for (a, b) in zip(try #require(back.components), try #require(wide.components)) { #expect(abs(a - b) < 0.002) }
         }
     }
+
+    /// Where a line is full at a space, Core Text's typesetter leaves a no-break space after that on it. Apple's text views
+    /// start the next line with it, as a word's first character.
+    @Test func noBreakSpacesStartALineAsInATextView() throws {
+        for text in ["word a \u{A0}bcd e", "longer word \u{A0}b", "a word \u{202F}more a", "a longer \u{A0}\u{A0}bcd"] {
+            let styled = StyledText(text, font: TextTestFonts.body)
+            let prepared = PreparedText(styled)
+            for width in stride(from: CGFloat(60), to: 130, by: 0.5) {
+                let (content, manager) = (NSTextContentStorage(), NSTextLayoutManager())
+                let container = NSTextContainer(size: CGSize(width: width, height: 10_000))
+                container.lineFragmentPadding = 0
+                manager.textContainer = container
+                content.addTextLayoutManager(manager)
+                content.attributedString = StyledText.attributedSlice(
+                    of: text as NSString, range: 0..<text.utf16.count, runs: styled.runs)
+                var lines: [Range<Int>] = []
+                manager.enumerateTextLayoutFragments(from: nil, options: .ensuresLayout) { fragment in
+                    lines += fragment.textLineFragments.compactMap { Range($0.characterRange) }
+                    return true
+                }
+                #expect(prepared.fit(width: width).lines.map(\.range) == lines, "\(text.debugDescription) at \(width)")
+            }
+        }
+    }
 }
