@@ -138,13 +138,9 @@ final class DisplayItemLayer: CALayer {
     var content: any DisplayPreparedItem { mounted.content }
     // The painted bounds split into a grid of bands (768 x 512 pt), created only where drawn.
     private var tiles: [TileKey: DisplayBandLayer] = [:]
-    private var tilePool: [DisplayBandLayer] = []
-    private static let maxPooledBands = 16
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
     private(set) var imageLayers: [DisplayImageLayer] = []
-    private var imageLayerPool: [DisplayImageLayer] = []
-    private static let maxPooledImageLayers = 16
     private var selectionLayer: CAShapeLayer?
     var placementStamp = 0
 
@@ -318,7 +314,7 @@ final class DisplayItemLayer: CALayer {
 
     @MainActor
     func releaseBands(outside rect: CGRect) {
-        for (key, band) in tiles where !band.frame.intersects(rect) { recycle(key, band) }
+        for (key, band) in tiles where !band.frame.intersects(rect) { remove(band, at: key) }
     }
 
     @MainActor
@@ -326,7 +322,7 @@ final class DisplayItemLayer: CALayer {
         mounted = MountedState()
         selectionLayer?.isHidden = true
         selectionLayer?.path = nil
-        for (key, band) in tiles { recycle(key, band) }
+        releaseBands(outside: .null)
         syncImageLayers(for: [])
         shape?.isHidden = true
     }
@@ -343,7 +339,7 @@ final class DisplayItemLayer: CALayer {
     @MainActor
     private func tile(_ key: TileKey, frame: CGRect) -> DisplayBandLayer {
         if let existing = tiles[key] { return existing }
-        let band = tilePool.popLast() ?? DisplayBandLayer()
+        let band = DisplayBandLayer()
         band.frame = frame
         band.contentsScale = contentsScale
         band.invalidate()
@@ -353,11 +349,10 @@ final class DisplayItemLayer: CALayer {
     }
 
     @MainActor
-    private func recycle(_ key: TileKey, _ band: DisplayBandLayer) {
+    private func remove(_ band: DisplayBandLayer, at key: TileKey) {
         tiles[key] = nil
         band.release()
         band.removeFromSuperlayer()
-        if tilePool.count < Self.maxPooledBands { tilePool.append(band) }
     }
 
     @MainActor
@@ -371,7 +366,7 @@ final class DisplayItemLayer: CALayer {
         mounted.colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0
         for (key, band) in tiles {
             guard key.row < mounted.rowCount, key.col < mounted.colCount else {
-                recycle(key, band)
+                remove(band, at: key)
                 continue
             }
             let frame = tileFrame(col: key.col, row: key.row)
@@ -419,25 +414,19 @@ final class DisplayItemLayer: CALayer {
         // Slots are told apart by order too, since an app may use an ID twice.
         var unused = Dictionary(grouping: imageLayers) { $0.slot?.id }
         imageLayers = slots.map { slot in
-            guard let first = unused[slot.id]?.first else { return imageLayerPool.popLast() ?? DisplayImageLayer() }
+            guard let first = unused[slot.id]?.first else { return DisplayImageLayer() }
             unused[slot.id]?.removeFirst()
             return first
         }
         for layer in unused.values.joined() {
-            layer.resetForReuse()
+            layer.release()
             layer.removeFromSuperlayer()
-            if imageLayerPool.count < Self.maxPooledImageLayers { imageLayerPool.append(layer) }
         }
         let start = shape == nil ? 0 : 1
         for (index, layer) in zip(start..., imageLayers) {
             let current = sublayers ?? []
             if index >= current.count || current[index] !== layer { insertSublayer(layer, at: UInt32(index)) }
         }
-    }
-
-    @MainActor
-    func drainImageLayerPool() {
-        imageLayerPool.removeAll()
     }
 
     // Above the background shape and image layers, below the bands so text draws over the highlight.

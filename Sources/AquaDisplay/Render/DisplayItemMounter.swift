@@ -29,14 +29,12 @@ final class DisplayItemMounter {
     private static let keptScreensBeyondDrawn: CGFloat = 1
     private static let keptForVoiceOver = 256
     private static let placementStepScreens: CGFloat = 1.0 / 8
-    private static let maxPooledLayers = 48
 
     let container: CALayer
     let imageHost = DisplayImageHost()
     weak var delegate: (any DisplayItemMounterDelegate)?
     private var mounted: [String: DisplayItemLayer] = [:]
     private var hasSelection = false
-    private var pool: [DisplayItemLayer] = []
     private var stamp = 0
     private var isStale = true
     private var placedTop: CGFloat = 0
@@ -101,8 +99,6 @@ final class DisplayItemMounter {
                 layer.syncImageLayers(for: layer.imageLayers.compactMap(\.slot).filter { $0.frame.intersects(local) })
             }
         }
-        pool.removeAll()
-        for layer in mounted.values { layer.drainImageLayerPool() }
         imageHost.releaseOffscreen()
         preparedRect = .null
         isStale = true
@@ -336,7 +332,7 @@ final class DisplayItemMounter {
         if let existing = mounted[item.id] {
             layer = existing
         } else {
-            layer = pool.popLast() ?? DisplayItemLayer()
+            layer = DisplayItemLayer()
             container.addSublayer(layer)
             mounted[item.id] = layer
         }
@@ -423,8 +419,8 @@ final class DisplayItemMounter {
         mounted[id] = nil
         if layer.mounted.hasScrollableRegion { delegate?.removeScrollableRegion(itemID: id) }
         if layer.mounted.hasOverlays { delegate?.removeOverlays(itemID: id) }
+        layer.releaseBands(outside: .null)
+        layer.syncImageLayers(for: [])
         layer.removeFromSuperlayer()
-        layer.resetForReuse()
-        if pool.count < Self.maxPooledLayers { pool.append(layer) }
     }
 }

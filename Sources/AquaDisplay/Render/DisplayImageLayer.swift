@@ -135,7 +135,7 @@ extension DisplayImageLayer {
         if case .failed = state { show(image, as: .placeholder) }
     }
 
-    func resetForReuse() {
+    func release() {
         load = nil
         slot = nil
         show(nil, as: .placeholder)
