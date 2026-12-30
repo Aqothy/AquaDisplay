@@ -60,7 +60,6 @@ struct LineFitter {
         alignsRTLToWidth = options.alignsRTLToWidth
         finiteWidth = TextLayoutEngine.hasFiniteWidth(width)
         maxLines = options.maximumNumberOfLines
-        lines.reserveCapacity(prepared.paragraphs.count)
     }
 
     mutating func fit(paragraphAt index: Int) {
