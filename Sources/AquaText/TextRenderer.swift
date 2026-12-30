@@ -4,7 +4,6 @@ import Foundation
 
 /// Core Graphics renderer for ``TextLayout``.
 public enum TextRenderer {
-    private static let slicedLineMinimumLength = 256
     private static let sliceMargin = 8
 
     /// Draws the lines of `layout` that intersect `clip` into a top-down Core Graphics context.
@@ -50,7 +49,7 @@ public enum TextRenderer {
 
             // Only the columns in view of a line that is very wide, such as minified JSON.
             var (range, x) = (line.range, line.x)
-            if line.columnWidth > 0, !line.hasInlineDecorations, range.count > Self.slicedLineMinimumLength {
+            if line.columnWidth > 0, !line.hasInlineDecorations {
                 func column(at x: CGFloat) -> Int { Int(min(max(0, (x - line.x) / line.columnWidth), CGFloat(range.count))) }
                 let first = max(0, column(at: local.minX) - Self.sliceMargin)
                 let end = min(range.count, column(at: local.maxX) + Self.sliceMargin)
