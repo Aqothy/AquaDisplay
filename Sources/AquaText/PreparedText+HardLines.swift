@@ -3,10 +3,6 @@ import CoreText
 import Foundation
 
 extension PreparedText {
-    /// Wrapping code lines up to this long are shaped to measure them; longer ones almost always
-    /// wrap, and fitting reshapes those anyway.
-    private static let measuredWrappingLineLength = 256
-
     static func measureCoreTextHardLines(
         units: [UInt16], pStart: Int, nsString: NSString, runs: [StyledRun],
         runSlice: Range<Int>, tables: [FontWidthTable], hasBiDi: Bool, wraps: Bool, kept: ArraySlice<CoreTextHardLine>
@@ -26,28 +22,24 @@ extension PreparedText {
                     ? hardEnd + 2 : hardEnd + 1
             }
             let (width, metrics, columnWidth): (Float, LineFontMetrics, CGFloat)
-            // Longer lines almost always wrap, and fitting reshapes those, so shaping them here is wasted. Only
-            // fitting knows whether a non-breaking space at the end has room. A line that never wraps needs its width.
-            let trailing = units[visibleEnd(in: units, from: pos, to: hardEnd)..<hardEnd]
-            let isMeasured =
-                hardEnd - pos <= Self.measuredWrappingLineLength && !trailing.contains(where: FontWidthTable.isNonBreakingSpace)
             if !hasBiDi,
                 let ascii = tabbedASCIIWidth(
                     units: units, range: pos..<hardEnd, pStart: pStart, runs: runs,
                     runSlice: runSlice, runCursor: &runCursor, tables: tables)
             {
                 (width, metrics, columnWidth) = ascii
-            } else if !wraps || isMeasured {
+            } else {
                 let dir: CTWritingDirection? =
                     hasBiDi ? (bidiIsRTL ? .rightToLeft : .leftToRight) : nil
                 let slice = StyledText.attributedSlice(
                     of: nsString, range: (pStart + pos)..<(pStart + hardEnd), runs: runs,
                     baseWritingDirection: dir)
                 let line = CTLineCreateWithAttributedString(slice)
-                width = Float(LineFitter.visibleWidth(of: line, isRTL: bidiIsRTL))
+                // Only fitting knows whether a non-breaking space at the end has room.
+                let trailing = units[visibleEnd(in: units, from: pos, to: hardEnd)..<hardEnd]
+                let isFitted = wraps && trailing.contains(where: FontWidthTable.isNonBreakingSpace)
+                width = isFitted ? .infinity : Float(LineFitter.visibleWidth(of: line, isRTL: bidiIsRTL))
                 (metrics, columnWidth) = (LineFitter.metrics(of: line), 0)
-            } else {
-                (width, metrics, columnWidth) = (.infinity, .zero, 0)
             }
             out.append(
                 .init(

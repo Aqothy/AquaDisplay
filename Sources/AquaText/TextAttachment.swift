@@ -43,14 +43,11 @@ public struct TextAttachment: Hashable, Sendable {
         if let content { hasher.combine(content) }
     }
 
-    /// How far it reaches above the baseline.
-    var ascent: CGFloat { size.height - descent }
-
     /// Tells Core Text how much room to leave.
     var runDelegate: CTRunDelegate? {
         typealias Room = (ascent: CGFloat, descent: CGFloat, width: CGFloat)
         let room = UnsafeMutablePointer<Room>.allocate(capacity: 1)
-        room.initialize(to: (ascent, descent, size.width))
+        room.initialize(to: (size.height - descent, descent, size.width))
         var callbacks = CTRunDelegateCallbacks(
             version: kCTRunDelegateVersion1, dealloc: { $0.deallocate() },
             getAscent: { $0.load(as: Room.self).ascent },

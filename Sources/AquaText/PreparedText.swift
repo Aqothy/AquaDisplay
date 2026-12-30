@@ -252,8 +252,6 @@ public final class PreparedText: Sendable {
         var hasTabs = false
         var hasCustomShaping = false
         var hasAttachments = false
-        /// The room that the attachments need.
-        private var attachmentMetrics = LineFontMetrics.zero
         private var backgroundInsets: TextEdgeInsets?
         /// How far the baseline goes up and down.
         private var (raise, drop) = (CGFloat(0), CGFloat(0))
@@ -261,13 +259,7 @@ public final class PreparedText: Sendable {
             tables.reserveCapacity(runSlice.count)
             for run in runs[runSlice] {
                 let s = run.style
-                if let attachment = s.attachment {
-                    hasAttachments = true
-                    attachmentMetrics.formMax(
-                        LineFontMetrics(
-                            ascent: Float(attachment.ascent + s.baselineOffset), descent: Float(attachment.descent - s.baselineOffset),
-                            leading: 0))
-                }
+                if s.attachment != nil { hasAttachments = true }
                 if s.backgroundColor != nil || s.isUnderlined || s.isStruck || s.linkIndex != nil || s.attachment != nil {
                     hasInlineDecorations = true
                 }
@@ -290,7 +282,7 @@ public final class PreparedText: Sendable {
         ) -> GlyphOverhang {
             GlyphOverhang(
                 of: tables, hasTallGlyphs: hasTallGlyphs, fixedLineHeight: fixedLineHeight,
-                lineMetrics: lineMetrics.reduce(into: attachmentMetrics) { $0.formMax($1) }, raise: raise, drop: drop, backgroundInsets: backgroundInsets)
+                lineMetrics: lineMetrics.reduce(into: .zero) { $0.formMax($1) }, raise: raise, drop: drop, backgroundInsets: backgroundInsets)
         }
     }
 
