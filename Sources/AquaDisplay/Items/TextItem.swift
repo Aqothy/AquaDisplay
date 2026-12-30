@@ -12,7 +12,7 @@ import Foundation
 /// When ``backgroundColor`` or a visible border is set, the card fill and border are drawn with a
 /// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
 public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
-    private static let estimatedAdvanceRatio: CGFloat = 0.52
+    private static let estimatedAdvanceRatio: CGFloat = 0.47
 
     public let id: String
     public let groupID: String
