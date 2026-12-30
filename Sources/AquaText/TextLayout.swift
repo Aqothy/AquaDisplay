@@ -96,10 +96,12 @@ public struct TextLayout: Sendable {
     package let minX: CGFloat
     public let lines: [TextLine]
     public let isTruncated: Bool
+    /// The most any line's glyphs can leave their line.
+    package let overhang: GlyphOverhang
 
     init(
         prepared: PreparedText, availableWidth: CGFloat, size: CGSize, minX: CGFloat = 0, lines: [TextLine],
-        isTruncated: Bool = false
+        isTruncated: Bool = false, overhang: GlyphOverhang = GlyphOverhang()
     ) {
         self.prepared = prepared
         self.availableWidth = availableWidth
@@ -107,6 +109,7 @@ public struct TextLayout: Sendable {
         self.minX = minX
         self.lines = lines
         self.isTruncated = isTruncated
+        self.overhang = overhang
     }
 
     public var string: String { prepared.text }
@@ -131,7 +134,7 @@ public struct TextLayout: Sendable {
         {
             return TextLayout(
                 prepared: prepared, availableWidth: width, size: size, minX: minX, lines: lines,
-                isTruncated: isTruncated)
+                isTruncated: isTruncated, overhang: overhang)
         }
         return prepared.fit(width: width)
     }
@@ -391,7 +394,7 @@ extension TextLayout {
         }
         // An invisible character shares the place of the one before it.
         let string = prepared.text as NSString
-        while found > first, case let unit = string.character(at: found), FontWidthTable.isTrailingIgnorable(unit),
+        while found > first, case let unit = string.character(at: found), FontTable.isTrailingIgnorable(unit),
             !TextLayoutEngine.endsLine(unit)
         {
             found -= 1

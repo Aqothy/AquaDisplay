@@ -57,7 +57,7 @@ extension DisplayPreparedItem {
     /// labels and text views. Text that is itself too large for the item is cut at its edge.
     public static func tightTextBounds(_ layout: TextLayout, at origin: CGPoint, in itemSize: CGSize) -> CGRect {
         guard !layout.lines.isEmpty, itemSize.width > 0, itemSize.height > 0 else { return .zero }
-        let overhang = layout.prepared.overhang
+        let overhang = layout.overhang
         // If it isn't known how far letters reach, they do up to the item's sides, and backgrounds past those.
         let room = overhang.sides.isFinite ? overhang.sides : overhang.backgroundSides
         let item = CGRect(origin: .zero, size: itemSize).integral

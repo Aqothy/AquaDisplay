@@ -32,6 +32,7 @@ struct PreparedTextReuseTests {
                 return PreparedText(code: parts.map(\.0).joined(), font: TextTestFonts.code, previous: previous)
             }
             var last = prepared(previous: nil)
+            _ = last.fit(width: 90)
             for _ in 0..<6 {
                 switch rng.int(in: 0..<6) {
                 case 0 where parts.count > 1: parts.removeLast(rng.int(in: 1..<parts.count))
@@ -40,28 +41,18 @@ struct PreparedTextReuseTests {
                 default: parts += (0..<rng.int(in: 1..<4)).map { _ in (rng.pick(pieces), false) }
                 }
                 let (next, new) = (prepared(previous: last), prepared(previous: nil))
-                #expect(next.paragraphs.count == new.paragraphs.count)
-                for (a, b) in zip(next.paragraphs, new.paragraphs) {
-                    #expect(a.range == b.range && a.runSlice == b.runSlice && a.isRTL == b.isRTL)
-                    #expect(Self.isAsMeasured(a, b), "\(new.text.debugDescription) after \(last.text.debugDescription)")
-                }
+                let (kept, fresh) = (next.fit(width: 90), new.fit(width: 90))
+                #expect(Self.isAsSet(kept, fresh), "\(new.text.debugDescription) after \(last.text.debugDescription)")
                 last = next
             }
         }
     }
-    private static func isAsMeasured(_ a: PreparedText.Paragraph, _ b: PreparedText.Paragraph) -> Bool {
-        a.segments.elementsEqual(b.segments) {
-            $0.end == $1.end && $0.totalWidth == $1.totalWidth && $0.visibleWidth == $1.visibleWidth
-                && $0.metricsAndFlags >> 13 == $1.metricsAndFlags >> 13 && isAsHigh(a.metrics(of: $0), b.metrics(of: $1))
-        }
-            && a.hardLines.elementsEqual(b.hardLines) {
-                $0.start == $1.start && $0.end == $1.end && $0.visibleWidth == $1.visibleWidth && $0.columnWidth == $1.columnWidth
-                    && $0.isHardBreak == $1.isHardBreak && $0.bidiIsRTL == $1.bidiIsRTL && isAsHigh($0.metrics, $1.metrics)
-            }
-    }
-
     /// Core Text gives an emoji a height that differs by a hundredth of a point beside another one.
-    private static func isAsHigh(_ a: LineFontMetrics, _ b: LineFontMetrics) -> Bool {
-        abs(a.ascent - b.ascent) < 0.02 && abs(a.descent - b.descent) < 0.02 && abs(a.leading - b.leading) < 0.02
+    private static func isAsSet(_ a: TextLayout, _ b: TextLayout) -> Bool {
+        a.lines.elementsEqual(b.lines) {
+            $0.range == $1.range && abs($0.width - $1.width) < 0.02 && abs($0.x - $1.x) < 0.02 && $0.height == $1.height
+                && abs($0.top - $1.top) < 0.02 && abs($0.baseline - $1.baseline) < 0.02 && $0.endsWithNewline == $1.endsWithNewline
+                && $0.paragraphIndex == $1.paragraphIndex && $0.bidiIsRTL == $1.bidiIsRTL && $0.columnWidth == $1.columnWidth
+        }
     }
 }

@@ -15,7 +15,7 @@ struct EngineFuzzTests {
         let bodyFont = TestFonts.body
         let boldFont = TestFonts.body.with(bold: true, italic: false)
         let codeFont = TestFonts.code
-        // Fonts with ASCII ligatures and kerning, which the width tables must not flatten.
+        // Fonts with ASCII ligatures and kerning.
         let namedFonts = ["ArialRoundedMTBold", "Didot", "Futura-Medium", "Georgia", "Zapfino"].map {
             TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil))
         }
@@ -48,7 +48,7 @@ struct EngineFuzzTests {
             let prepared = PreparedText(styled, options: opts)
             let ns = styled.text as NSString
             let units = Array(styled.text.utf16)
-            func isInvisible(_ unit: UInt16) -> Bool { FontWidthTable.isTrailingIgnorable(unit) && !TextLayoutEngine.endsLine(unit) }
+            func isInvisible(_ unit: UInt16) -> Bool { FontTable.isTrailingIgnorable(unit) && !TextLayoutEngine.endsLine(unit) }
             // Paragraphs as AquaText lays them out, each with its newline. Core Text resolves
             // their direction itself.
             var paragraphs: [Range<Int>] = []
@@ -89,13 +89,13 @@ struct EngineFuzzTests {
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: offset, length: len))
                         let lower = paragraph.lowerBound + offset
                         let shown = units[lower..<(lower + len)].drop(while: isInvisible)
-                        if offset > 0, shown.startIndex > lower, let first = shown.first, FontWidthTable.isTrailingWhitespace(first) {
+                        if offset > 0, shown.startIndex > lower, let first = shown.first, FontTable.isTrailingWhitespace(first) {
                             indentsLine = true
                         }
                         // Core Text moves invisible characters that don't fit to a line of their own, which
                         // would show as a blank line. A non-breaking space is only one if no word follows.
                         let end = units[lower..<(lower + len)].contains(0xA0) ? paragraph.upperBound : lower + len
-                        if offset > 0, PreparedText.visibleEnd(in: units, from: lower, to: end) == lower {
+                        if offset > 0, visibleEnd(in: units, from: lower, to: end) == lower {
                             expected[expected.count - 1].range = expected[expected.count - 1].range.lowerBound..<(lower + len)
                         } else {
                             var widths = line.visibleWidths(isRTL: paraIsRTL)
@@ -119,15 +119,15 @@ struct EngineFuzzTests {
                 /// Core Text may start a line with an invisible character and the spaces after it, which belong
                 /// to the end of the line before.
                 func visible(_ range: Range<Int>) -> Range<Int> {
-                    let end = PreparedText.visibleEnd(in: units, from: range.lowerBound, to: range.upperBound)
+                    let end = visibleEnd(in: units, from: range.lowerBound, to: range.upperBound)
                     guard isInvisible(units[range.lowerBound]) else { return range.lowerBound..<end }
-                    let start = range.first { !FontWidthTable.isInvisibleAtLineEnd(units[$0]) } ?? end
+                    let start = range.first { !FontTable.isInvisibleAtLineEnd(units[$0]) } ?? end
                     return start..<max(start, end)
                 }
                 #expect(layout.lines.map { visible($0.range) } == expected.map { visible($0.range) }, "\(context)")
                 // Core Text counts a space before an invisible character in the width.
                 for (line, core) in zip(layout.lines, expected) where line.range == core.range {
-                    let end = PreparedText.visibleEnd(in: units, from: line.range.lowerBound, to: line.range.upperBound)
+                    let end = visibleEnd(in: units, from: line.range.lowerBound, to: line.range.upperBound)
                     if units[end..<line.range.upperBound].contains(where: isInvisible) { continue }
                     #expect(core.widths.contains { abs(line.width - $0) <= 0.01 }, "line \(line.range) \(context)")
                 }
@@ -235,4 +235,9 @@ struct EngineFuzzTests {
             }
         }
     }
+}
+
+/// Where the characters that show nothing at the end of a line start.
+private func visibleEnd(in units: [UInt16], from start: Int, to end: Int) -> Int {
+    units[start..<end].lastIndex { !FontTable.isInvisibleAtLineEnd($0) }.map { $0 + 1 } ?? start
 }

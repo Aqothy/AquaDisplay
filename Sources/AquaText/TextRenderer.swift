@@ -9,8 +9,7 @@ public enum TextRenderer {
     /// Draws the lines of `layout` that intersect `clip` into a top-down Core Graphics context.
     ///
     /// Pass a flipped (top-down) `CGContext` where `y` increases downward. Only lines that can paint
-    /// inside `clip` are shaped and painted. Pure-ASCII prose lines without ligatures or inline
-    /// decorations bypass Core Text line shaping and draw glyphs directly from cached glyph widths.
+    /// inside `clip` are shaped and painted.
     ///
     /// - Parameters:
     ///   - layout: The laid-out text to paint.
@@ -26,7 +25,7 @@ public enum TextRenderer {
         in context: CGContext, isBlank: Bool = false
     ) {
         let local = clip.offsetBy(dx: -origin.x, dy: -origin.y)
-        let overhang = layout.prepared.overhang
+        let overhang = layout.overhang
         let visibleIndices = layout.lineIndices(
             overlapping: local.minY - overhang.below, local.maxY + overhang.above)
         guard !visibleIndices.isEmpty else { return }
@@ -43,10 +42,6 @@ public enum TextRenderer {
         defer { shaper.finish() }
         for lineIndex in visibleIndices {
             let line = layout.lines[lineIndex]
-            let paraModel =
-                prepared.paragraphs.indices.contains(line.paragraphIndex)
-                ? prepared.paragraphs[line.paragraphIndex] : nil
-
             // Only the columns in view of a line that is very wide, such as minified JSON.
             var (range, x) = (line.range, line.x)
             if line.columnWidth > 0, !line.hasInlineDecorations {
@@ -56,16 +51,6 @@ public enum TextRenderer {
                 guard first < end else { continue }
                 x += CGFloat(first) * line.columnWidth
                 range = (range.lowerBound + first)..<(range.lowerBound + end)
-            }
-
-            if let paraModel, !paraModel.hasBiDiUnits, !line.bidiIsRTL,
-                !line.isTruncated, !line.isJustified,
-                !range.isEmpty,
-                drawFastASCIIProseLine(
-                    ns: ns, range: range, originX: x, tabOriginX: line.x,
-                    baseline: line.baseline, runs: runs, clip: local, colors: colors, isBlank: isBlank, in: context)
-            {
-                continue
             }
 
             let ctLine =
@@ -131,142 +116,6 @@ public enum TextRenderer {
             guard let font, CFGetTypeID(font) == CTFontGetTypeID() else { return true }
             return hasColorGlyphs(unsafeDowncast(font, to: CTFont.self))
         }
-    }
-
-    // Pure-ASCII lines without ligatures draw their glyphs straight from the width table: the same glyphs and
-    // positions as CTLineDraw without shaping the line.
-    private static func drawFastASCIIProseLine(
-        ns: NSString, range: Range<Int>, originX: CGFloat, tabOriginX: CGFloat, baseline: CGFloat,
-        runs: [StyledRun], clip: CGRect, colors: any TextColorResolving, isBlank: Bool, in context: CGContext
-    ) -> Bool {
-        var lineEnd = range.upperBound
-        while lineEnd > range.lowerBound {
-            let u = ns.character(at: lineEnd - 1)
-            if u == 0x0A || u == 0x0D { lineEnd -= 1 } else { break }
-        }
-        let lineStart = range.lowerBound
-        let len = lineEnd - lineStart
-
-        let lo = StyledRun.firstIndex(endingAfter: lineStart, in: runs)
-        guard lo < runs.count else { return false }
-
-        var units = [UInt16](repeating: 0, count: len)
-        ns.getCharacters(&units, range: NSRange(location: lineStart, length: len))
-
-        struct DrawRun {
-            let start: Int
-            let end: Int
-            let kerningEnd: Int
-            let table: FontWidthTable
-            let style: TextRunStyle
-            let hasDecorations: Bool
-        }
-        let lineTabInterval = runs[lo].tabInterval
-        var drawRuns: [DrawRun] = []
-        var rIdx = lo
-        while rIdx < runs.count, runs[rIdx].range.lowerBound < range.upperBound {
-            let run = runs[rIdx]
-            defer { rIdx += 1 }
-            let hasDecorations = run.style.backgroundColor != nil || run.style.isUnderlined || run.style.isStruck
-            // The line break counts too: a background shows beside it.
-            guard run.style.tracking == 0, run.style.baselineOffset == 0,
-                !hasDecorations || min(run.range.upperBound, range.upperBound) <= lineEnd
-            else { return false }
-            let s = max(lineStart, run.range.lowerBound) - lineStart
-            let e = min(lineEnd, run.range.upperBound) - lineStart
-            guard s < e else { continue }
-            let tbl = FontWidthTable.table(for: run.font)
-            guard !tbl.hasASCIILigatures else { return false }
-            for i in s..<e {
-                let u = units[i]
-                if u == 0x09 {
-                    // Core Text sets a tab apart, with a background of its own.
-                    guard lineTabInterval > 0, run.tabInterval == lineTabInterval, !hasDecorations else {
-                        return false
-                    }
-                    continue
-                }
-                if u < 0x20 || u >= 0x7F { return false }
-                if u > 0x20, tbl.asciiGlyphs[Int(u)] == 0 { return false }
-                if u == 0x3A, i > 0, i + 1 < len,
-                    FontWidthTable.raisesColon(Int(units[i - 1])), FontWidthTable.raisesColon(Int(units[i + 1]))
-                {
-                    return false
-                }
-            }
-            let kerningEnd =
-                tbl.hasASCIIKerning
-                ? min(len, StyledRun.kerningRange(ofRunAt: rIdx, in: runs).upperBound - lineStart) : 0
-            drawRuns.append(
-                DrawRun(
-                    start: s, end: e, kerningEnd: kerningEnd, table: tbl, style: run.style, hasDecorations: hasDecorations))
-        }
-        guard !drawRuns.isEmpty else { return true }
-
-        var x = originX
-        let negBaseline = -baseline
-        var glyphs: [CGGlyph] = []
-        var positions: [CGPoint] = []
-        glyphs.reserveCapacity(len)
-        positions.reserveCapacity(len)
-        var glyphEnds: [Int] = []
-        var decorations: [TextDecoration] = []
-        for dr in drawRuns {
-            let tbl = dr.table
-            let startX = x
-            let isVisible = dr.style.color != .clear
-            for i in dr.start..<dr.end {
-                let b = Int(units[i])
-                if b == 0x09 {
-                    x =
-                        tabOriginX
-                        + FontWidthTable.nextTabX(
-                            after: x - tabOriginX, tabInterval: lineTabInterval)
-                    continue
-                }
-                if isVisible, b > 0x20 {
-                    glyphs.append(tbl.asciiGlyphs[b])
-                    positions.append(CGPoint(x: x, y: negBaseline))
-                }
-                var adv = CGFloat(tbl.asciiWidths[b])
-                if i + 1 < dr.kerningEnd {
-                    let next = Int(units[i + 1])
-                    if next >= 0x20 {
-                        adv += CGFloat(tbl.asciiKern[FontWidthTable.kernIndex(b, next)])
-                    }
-                }
-                x += adv
-            }
-            glyphEnds.append(glyphs.count)
-            if dr.hasDecorations {
-                appendDecorations(
-                    of: dr.style, font: tbl.font, ascent: CGFloat(tbl.baseMetrics.ascent),
-                    descent: CGFloat(tbl.baseMetrics.descent), x: startX, width: x - startX, baseline: baseline,
-                    into: &decorations)
-            }
-        }
-        func drawGlyphs() {
-            context.saveGState()
-            context.scaleBy(x: 1, y: -1)
-            context.textMatrix = .identity
-            glyphs.withUnsafeBufferPointer { glyphs in
-                positions.withUnsafeBufferPointer { positions in
-                    var start = 0
-                    for (dr, end) in zip(drawRuns, glyphEnds) {
-                        defer { start = end }
-                        guard start < end, let color = colors.resolve(dr.style.color),
-                            let glyph = glyphs.baseAddress, let position = positions.baseAddress
-                        else { continue }
-                        context.setFillColor(color)
-                        if isBlank { context.setBlendMode(hasColorGlyphs(dr.table.font) ? .normal : .copy) }
-                        CTFontDrawGlyphs(dr.table.font, glyph + start, position + start, end - start, context)
-                    }
-                }
-            }
-            context.restoreGState()
-        }
-        draw(decorations, around: drawGlyphs, clip: clip, colors: colors, in: context)
-        return true
     }
 
     static func appendInlineDecorations(

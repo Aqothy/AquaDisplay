@@ -90,7 +90,7 @@ struct TextDiffAndRenderOracleTests {
         #expect(drawn[0] == drawn[1] && drawn[0].contains { $0 != 0 })
     }
 
-    /// Painted bounds, dirty bands, and the lines drawn into a band all trust `PreparedText.overhang`.
+    /// Painted bounds, dirty bands, and the lines drawn into a band all trust `TextLayout.overhang`.
     @Test(arguments: [
         "", "Helvetica", "Georgia", "Menlo", "Chalkduster", "PT Mono", "Zapfino", "NotoNastaliqUrdu", "Georgia-Italic",
         "TimesNewRomanPS-ItalicMT", "SnellRoundhand", "Papyrus",
@@ -137,12 +137,12 @@ struct TextDiffAndRenderOracleTests {
                     return (CGFloat(try #require(first, "\(text)")) - margin, CGFloat(try #require(last)) + 1 - margin)
                 }
                 let (top, bottom) = try inked(false)
-                #expect(top > -prepared.overhang.above - 1, "\(text) \(prepared.options)")
-                #expect(bottom < layout.size.height + prepared.overhang.below + 1, "\(text) \(prepared.options)")
-                guard prepared.overhang.sides.isFinite else { continue }
+                #expect(top > -layout.overhang.above - 1, "\(text) \(prepared.options)")
+                #expect(bottom < layout.size.height + layout.overhang.below + 1, "\(text) \(prepared.options)")
+                guard layout.overhang.sides.isFinite else { continue }
                 let (left, right) = try inked(true)
-                #expect(left > layout.minX - prepared.overhang.sides - 1, "\(text) \(prepared.options)")
-                #expect(right < layout.size.width + prepared.overhang.sides + 1, "\(text) \(prepared.options)")
+                #expect(left > layout.minX - layout.overhang.sides - 1, "\(text) \(prepared.options)")
+                #expect(right < layout.size.width + layout.overhang.sides + 1, "\(text) \(prepared.options)")
             }
         }
     }
@@ -153,12 +153,13 @@ struct TextDiffAndRenderOracleTests {
         for font in [TextTestFonts.body, TextTestFonts.code] {
             for text in ["Plain wörds, gjpqy", "let x = 1"] {
                 for prepared in [PreparedText(StyledText(text, font: font)), PreparedText(code: text, font: font)] {
-                    #expect(max(prepared.overhang.above, prepared.overhang.below) < 6, "\(prepared.overhang)")
+                    let overhang = prepared.fit(width: 400).overhang
+                    #expect(max(overhang.above, overhang.below) < 6, "\(overhang)")
                 }
             }
             let plain = PreparedText(StyledText("a\nb", font: font)).fit(width: 100)
             let tall = PreparedText(StyledText("a\nกู้", font: font)).fit(width: 100)
-            let kept = plain.lines[1].top - tall.prepared.overhang.above
+            let kept = plain.lines[1].top - tall.overhang.above
             #expect(TextDiff.unchangedHeight(plain, tall) == kept)
             #expect(TextDiff.unchangedHeight(tall, plain) == kept)
             let shorter = PreparedText(StyledText("a\n", font: font)).fit(width: 100)
@@ -202,7 +203,7 @@ struct TextDiffAndRenderOracleTests {
         }
         let (before, after) = (layout(""), layout("שלום)"))
         #expect(before.caretRect(for: above.utf16.count + 11) != after.caretRect(for: above.utf16.count + 11))
-        #expect(TextDiff.unchangedHeight(before, after) == before.lines[1].top - after.prepared.overhang.above)
+        #expect(TextDiff.unchangedHeight(before, after) == before.lines[1].top - after.overhang.above)
     }
 
     @Test(arguments: 0..<3)
@@ -396,7 +397,7 @@ struct TextDiffAndRenderOracleTests {
             for line in lines {
                 let ctLine = CTLineCreateWithAttributedString(
                     StyledText.attributedSlice(of: ns, range: line.range, runs: prepared.runs))
-                let width = LineFitter.visibleWidth(of: ctLine)
+                let width = LineBreaker.visibleWidth(of: ctLine)
                 #expect(abs(Double(line.width) - width) < 0.1, "\(ns.substring(with: NSRange(line.range)).debugDescription)")
             }
         }

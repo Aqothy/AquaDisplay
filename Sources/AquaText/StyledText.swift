@@ -34,26 +34,6 @@ public struct StyledRun: Equatable, Sendable {
         }
         return low
     }
-
-    /// The characters of a text from `start`, `count` long, that can be kerned with one of run `index`.
-    static func kerningRange(ofRunAt index: Int, in runs: [StyledRun], from start: Int, count: Int, table: FontWidthTable) -> Range<Int> {
-        guard table.hasASCIIKerning else { return 0..<0 }
-        let range = kerningRange(ofRunAt: index, in: runs).clamped(to: start..<(start + count))
-        return (range.lowerBound - start)..<(range.upperBound - start)
-    }
-
-    /// The characters that can be kerned with one of run `index`: its own, and the nearest of the runs
-    /// beside it that are shaped alike, as when only the color changes.
-    static func kerningRange(ofRunAt index: Int, in runs: [StyledRun]) -> Range<Int> {
-        let run = runs[index]
-        func reach(_ other: Int) -> Int {
-            guard runs.indices.contains(other) else { return 0 }
-            let (style, font) = (runs[other].style, runs[other].font)
-            return style.tracking == run.style.tracking && style.baselineOffset == run.style.baselineOffset
-                && font == run.font ? 1 : 0
-        }
-        return (run.range.lowerBound - reach(index - 1))..<(run.range.upperBound + reach(index + 1))
-    }
 }
 
 /// An attributed text model built for fast off-main measurement with ``PreparedText``.
@@ -387,7 +367,7 @@ extension StyledText {
     /// Korean, or emoji.
     package func lineLength(width: CGFloat) -> Int {
         guard let font = runs.first?.font else { return 1 }
-        let widths = FontWidthTable.letters(of: font).widths
+        let widths = FontTable.table(for: font).letterWidths
         let (letter, square) = (widths[Int(UInt8(ascii: "o"))], Float(font.pointSize))
         var (left, length) = (Float(width), 0)
         for byte in text.utf8 {

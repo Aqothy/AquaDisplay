@@ -11,7 +11,7 @@ import Foundation
     let boldFont = TextFont(font: NSFont.boldSystemFont(ofSize: 15))
     let codeFont = TextFont.monospaced(size: 13)
 
-    // 1. LineFitter: 500 KB ASCII paragraph with 1 overwide URL, live resize across 20 widths
+    // 1. Lines of a 500 KB ASCII paragraph with 1 overwide URL, live resize across 20 widths
     do {
         let url = "https://example.com/" + String(repeating: "a", count: 200)
         let text = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 11_000) + url
@@ -23,7 +23,7 @@ import Foundation
         }
     }
 
-    // 2. LineFitter: 80 KB multi-line BiDi paragraph with \n, live resize across 20 widths
+    // 2. Lines of an 80 KB multi-line BiDi paragraph with \n, live resize across 20 widths
     do {
         let line = "مرحبا بالعالم Hello world 12345 تجربة نص عربي طويل\n"
         let text = String(repeating: line, count: 1_500)
@@ -80,7 +80,7 @@ import Foundation
         }
     }
 
-    // 5. ParagraphMeasurer + FontWidthTable.sparseWords: cold & post-saturation sparse non-ASCII
+    // 5. Short paragraphs with a few accented words
     do {
         let freshFont = TextFont(font: CTFontCreateWithName("Helvetica" as CFString, 15.5, nil))
         var warmup = StyledText()

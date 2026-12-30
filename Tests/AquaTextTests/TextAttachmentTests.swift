@@ -119,7 +119,7 @@ struct TextAttachmentTests {
             for placed in layout.attachments {
                 // Bitmaps have room for what reaches out of its line by the overhang.
                 let line = try #require(layout.lines.first { $0.range.contains(placed.offset) })
-                let overhang = layout.prepared.overhang
+                let overhang = layout.overhang
                 #expect(placed.frame.minY >= line.top - overhang.above && placed.frame.maxY <= line.bottom + overhang.below)
                 #expect(placed.frame.minX >= line.x - overhang.sides && placed.frame.maxX <= line.x + line.width + overhang.sides)
                 Flag().draw(in: placed.frame, of: expected, color: TextTestFonts.blackColors.primary, colors: TextTestFonts.blackColors)

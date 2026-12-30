@@ -13,7 +13,7 @@ public enum TextDiff {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
             return .infinity
         }
-        let overhang = max(before.prepared.overhang.above, after.prepared.overhang.above)
+        let overhang = max(before.overhang.above, after.overhang.above)
         guard before.prepared.options == after.prepared.options else { return -overhang }
 
         let firstDiffUTF16 =

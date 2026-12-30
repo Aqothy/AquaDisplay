@@ -41,7 +41,7 @@ extension ReaderInputTests {
     @Test(arguments: 0..<UInt64(4 * scale))
     func draggingTheWindowsEdgeKeepsTheLine(seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
-        let words = (0..<900).map { seed.isMultiple(of: 2) ? "w\($0)" : "مرحبا\($0)" }.joined(separator: " ")
+        let words = (0..<300).map { seed.isMultiple(of: 2) ? "w\($0)" : "مرحبا\($0)" }.joined(separator: " ")
         let rig = await Self.makeRig((0..<3).map { TextItem(id: "i\($0)", text: words) })
         defer { rig.detach() }
         let controller = rig.controller

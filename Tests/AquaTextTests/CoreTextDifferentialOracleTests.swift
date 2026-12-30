@@ -473,7 +473,7 @@ struct CoreTextDifferentialOracleTests {
                             let len = CTTypesetterSuggestLineBreak(ts, off, Double(width))
                             guard len > 0 else { break }
                             let ctLine = CTTypesetterCreateLine(ts, CFRange(location: off, length: len))
-                            let m = LineFitter.metrics(of: ctLine)
+                            let m = LineBreaker.metrics(of: ctLine)
                             let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
                             let range = (para.lowerBound + off)..<(para.lowerBound + off + len)
                             expected.append((range, ctLine.visibleWidths(isRTL: paraIsRTL), h))
@@ -489,7 +489,7 @@ struct CoreTextDifferentialOracleTests {
                         let noWrapAttr = StyledText.attributedSlice(
                             of: ns, range: para, runs: styled.runs, baseWritingDirection: baseDir)
                         let ctLine = CTLineCreateWithAttributedString(noWrapAttr)
-                        let m = LineFitter.metrics(of: ctLine)
+                        let m = LineBreaker.metrics(of: ctLine)
                         let h = ceil(CGFloat(m.ascent) + CGFloat(m.descent) + CGFloat(m.leading))
                         expected.append((para, ctLine.visibleWidths(isRTL: lineIsRTL), h))
                     }

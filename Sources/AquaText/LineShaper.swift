@@ -7,8 +7,7 @@ import Synchronization
 ///
 /// Where text runs in both directions, the order of a line's text also depends on the text around it, as numbers and
 /// punctuation take their direction from the letters beside them. So such lines are cut from their paragraph. It stays
-/// shaped for the widths to come, which change where its lines end and not the glyphs between. Text that Core Text shaped
-/// to measure it stays too, so that it isn't shaped again when it is drawn.
+/// shaped for the widths to come, which change where its lines end and not the glyphs between.
 struct LineShaper {
     /// How many characters stay shaped. More than a window shows, and at most 10 MB.
     private static let idleLength = 32_768
@@ -59,15 +58,6 @@ struct LineShaper {
             }
             idle.paragraphs.removeFirst(dropped)
         }
-    }
-
-    /// Keeps the text in `range`, which was shaped to measure it.
-    static func keep(_ typesetter: CTTypesetter, of range: Range<Int>, _ direction: CTWritingDirection?, preparedID: UInt64) {
-        keep([
-            Paragraph(
-                preparedID: preparedID, range: range, direction: direction, includesStyleIndex: false, colors: nil,
-                typesetter: typesetter)
-        ])
     }
 
     /// `line`, whose indices count from `origin` in the text.
@@ -168,6 +158,7 @@ struct LineShaper {
         var (start, end) = (line.lowerBound, line.upperBound)
         while start > 0, !endsParagraph(start) { start -= 1 }
         while end < string.length, end == start || !endsParagraph(end) { end += 1 }
+        if end < string.length, end > 0, string.character(at: end - 1) == 0x0D, string.character(at: end) == 0x0A { end += 1 }
         return start..<end
     }
 }

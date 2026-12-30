@@ -67,7 +67,7 @@ struct ParagraphDirectionTests {
                     let cluster = try #require(Range(TextLayoutEngine.clusterRange(in: text as NSString, at: offset)))
                     offset = cluster.upperBound
                     let unit = (text as NSString).character(at: cluster.lowerBound)
-                    guard !TextLayoutEngine.endsLine(unit), !FontWidthTable.isTrailingIgnorable(unit) else { continue }
+                    guard !TextLayoutEngine.endsLine(unit), !FontTable.isTrailingIgnorable(unit) else { continue }
                     characters += layout.selectionRects(for: cluster).filter { $0.width > 1 }.map { (cluster, $0) }
                 }
                 for (range, rect) in characters {
@@ -98,7 +98,7 @@ struct ParagraphDirectionTests {
         let prepared = PreparedText(StyledText(text, font: .system(size: 16)))
         for width in stride(from: CGFloat(4), to: 200, by: 0.5) {
             let blank = prepared.fit(width: width).lines.filter {
-                PreparedText.visibleEnd(in: units, from: $0.range.lowerBound, to: $0.range.upperBound) == $0.range.lowerBound
+                units[$0.range].allSatisfy(FontTable.isInvisibleAtLineEnd)
             }
             #expect(blank.isEmpty, "\(width) \(blank.map(\.range))")
         }

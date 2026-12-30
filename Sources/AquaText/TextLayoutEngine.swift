@@ -232,7 +232,7 @@ public enum TextLayoutEngine {
         var trimmedEnd = range.upperBound
         while trimmedEnd > range.lowerBound {
             let u = ns.character(at: trimmedEnd - 1)
-            if FontWidthTable.isTrailingWhitespace(u) || FontWidthTable.isTrailingIgnorable(u) {
+            if FontTable.isTrailingWhitespace(u) || FontTable.isTrailingIgnorable(u) {
                 trimmedEnd -= 1
             } else {
                 break
@@ -254,7 +254,7 @@ public enum TextLayoutEngine {
 
         let isRTL = baseWritingDirection == .rightToLeft
         let finiteLimit = hasFiniteWidth(availableWidth)
-        if finiteLimit, LineFitter.visibleWidth(of: baseLine, isRTL: isRTL) > Double(availableWidth) {
+        if finiteLimit, LineBreaker.visibleWidth(of: baseLine, isRTL: isRTL) > Double(availableWidth) {
             let sampleOffset: Int
             if let first = run(at: trimmedRange.lowerBound, in: runs),
                 first.range.upperBound >= trimmedRange.upperBound
@@ -280,7 +280,7 @@ public enum TextLayoutEngine {
         let combined = NSMutableAttributedString(attributedString: baseAttr)
         combined.append(tokenAttr)
         let combinedLine = makeLine(combined)
-        if finiteLimit, LineFitter.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
+        if finiteLimit, LineBreaker.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
             let line = CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
             return (line ?? tokenLine, origin, false)
         }

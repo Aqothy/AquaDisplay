@@ -23,7 +23,7 @@ struct TextEngineAndRendererTests {
                 StyledText.attributedSlice(
                     of: text as NSString, range: line.range.lowerBound..<(line.range.upperBound + unit.utf16.count),
                     runs: styled.runs))
-            #expect(line.width <= width && LineFitter.visibleWidth(of: longer) > width, "\(line.range)")
+            #expect(line.width <= width && LineBreaker.visibleWidth(of: longer) > width, "\(line.range)")
         }
     }
 
@@ -188,36 +188,13 @@ struct TextEngineAndRendererTests {
         #expect(bridged.text == emoji)
         #expect(bridged.runs.allSatisfy { $0.style.tracking.isFinite })
 
-        // 6. Monospace FontWidthTable skips the 64 KB kerning buffer, keeps standard fonts on fast path,
-        // detects ligatures when present, and measures the same after more than 128 fonts emptied the cache.
-        let monoTable = FontWidthTable.table(for: TextTestFonts.code)
-        #expect(!monoTable.hasASCIIKerning)
-        #expect(monoTable.asciiKern.isEmpty)
-        #expect(!monoTable.hasASCIILigatures)
-        #expect(!FontWidthTable.table(for: font).hasASCIILigatures)
-        let ligFont = TextFont(font: CTFontCreateWithName("HoeflerText-Regular" as CFString, 15, nil))
-        #expect(FontWidthTable.table(for: ligFont).hasASCIILigatures)
+        // 6. A font measures the same after more than 128 others emptied the cache.
+        let monoTable = FontTable.table(for: TextTestFonts.code)
         for i in 0..<140 {
             let other = TextFont.monospaced(size: 8 + CGFloat(i) * 0.25)
-            #expect(FontWidthTable.table(for: other).asciiWidths[0x41] > 0)
+            #expect(FontTable.table(for: other).letterWidths[0x41] > 0)
         }
-        #expect(FontWidthTable.table(for: TextTestFonts.code).asciiWidths == monoTable.asciiWidths)
-    }
-
-    @Test func nonSFFontWidthTableKerningMatchesCoreText() {
-        for name in ["Helvetica", "Georgia", "Avenir-Book", "TimesNewRomanPSMT"] {
-            let ct = CTFontCreateWithName(name as CFString, 15, nil)
-            let table = FontWidthTable.table(for: ct)
-            let line = CTLineCreateWithAttributedString(
-                NSAttributedString(
-                    string: "AV",
-                    attributes: [NSAttributedString.Key(kCTFontAttributeName as String): ct]))
-            let expected = CTLineGetTypographicBounds(line, nil, nil, nil)
-            let actual =
-                Double(table.asciiWidths[0x41]) + Double(table.asciiWidths[0x56])
-                + (table.hasASCIIKerning ? Double(table.asciiKern[0x41 * 128 + 0x56]) : 0)
-            #expect(abs(actual - expected) < 0.01, "Kerning mismatch for \(name)")
-        }
+        #expect(FontTable.table(for: TextTestFonts.code).letterWidths == monoTable.letterWidths)
     }
 
     @Test func overwideNonASCIIRunAcrossMultipleWindowsMatchesCoreText() {
@@ -340,7 +317,7 @@ struct TextEngineAndRendererTests {
         for sample in [raw, bridged] {
             let layout = PreparedText(code: sample, font: font, tabInterval: tabInterval).fit(
                 width: .infinity)
-            let adv = FontWidthTable.table(for: font).uniformASCIIAdvance
+            let adv = FontTable.table(for: font).columnWidth
             // Verify every caret X matches tab-stop arithmetic and round-trips through offset(closestTo:).
             var expectedX: CGFloat = 0
             for (i, byte) in raw.utf8.enumerated() {
@@ -349,7 +326,7 @@ struct TextEngineAndRendererTests {
                 #expect(layout.offset(closestTo: CGPoint(x: expectedX, y: caret.midY)) == i)
                 expectedX =
                     byte == 0x09
-                    ? FontWidthTable.nextTabX(after: expectedX, tabInterval: tabInterval)
+                    ? (floor((expectedX + 0.001) / tabInterval) + 1) * tabInterval
                     : expectedX + adv
             }
             let endCaret = try #require(layout.caretRect(for: raw.utf16.count))
@@ -430,11 +407,11 @@ struct TextEngineAndRendererTests {
         let font = TextFont.monospaced(size: 13)
         let code = "\thello\n\t日本語\n\t\tlet x = 1"
         let layout = PreparedText(code: code, font: font).fit(width: .infinity)
-        let adv = FontWidthTable.table(for: font).uniformASCIIAdvance
+        let adv = FontTable.table(for: font).columnWidth
         let asciiLine = layout.lines[0]
         let nonASCIILine = layout.lines[1]
         let ctLine0 = layout.shaped(asciiLine)
-        #expect(abs(asciiLine.width - CGFloat(LineFitter.visibleWidth(of: ctLine0))) < 0.05)
+        #expect(abs(asciiLine.width - CGFloat(LineBreaker.visibleWidth(of: ctLine0))) < 0.05)
         let caret1 = try #require(layout.caretRect(for: 1))
         #expect(abs(caret1.minX - adv) < 0.05)
         #expect(layout.offset(closestTo: CGPoint(x: adv, y: caret1.midY)) == 1)
@@ -465,11 +442,10 @@ struct TextEngineAndRendererTests {
         TextTestRender.assertPixelParity(ours, ref)
     }
 
-    @Test func crlfProseUsesArithmeticPathAndDrawsLikeCoreText() throws {
+    @Test func crlfProseIsDrawnLikeCoreText() throws {
         let crlf = "First line with AVToWaVe kerning.\r\nSecond wrapping line that is long enough to wrap across multiple lines cleanly.\r\n\r\nStandalone CR\rEnd."
         let prepared = PreparedText(StyledText(crlf, font: TextTestFonts.body))
         #expect(prepared.paragraphs.count == 1)
-        #expect(!prepared.paragraphs[0].segments.isEmpty)
 
         // Multi-run where \r and \n straddle a run boundary.
         var splitRuns = StyledText()
@@ -481,11 +457,6 @@ struct TextEngineAndRendererTests {
         #expect(splitLayout.lines[0].range == 0..<7)
         #expect(splitLayout.lines[0].endsWithNewline)
         #expect(splitLayout.lines[1].range == 7..<11)
-
-        // Sparse non-ASCII CRLF stays on the arithmetic segment path too.
-        let mixedCRLF = "Hello café world with enough plain ASCII prose to stay sparse.\r\nSecond résumé line.\r\n"
-        let mixedPrepared = PreparedText(StyledText(mixedCRLF, font: TextTestFonts.body))
-        #expect(!mixedPrepared.paragraphs[0].segments.isEmpty)
 
         // Pixel parity against CTLineDraw for CRLF prose.
         let layout = prepared.fit(width: 260)
