@@ -81,7 +81,7 @@ import Testing
         compareWithRebuilt(ListLayout(maxWidth: 640, horizontalPadding: 16), seed: seed)
     }
 
-    private func compareWithRebuilt(_ empty: some DisplayLayout, seed: UInt64) {
+    private func compareWithRebuilt(_ empty: ListLayout, seed: UInt64) {
         var rng = TestRNG(seed: 0x5A70_0000 ^ seed)
         var (layout, width) = (empty, CGFloat(480))
         layout.setViewportWidth(width)
@@ -117,7 +117,7 @@ import Testing
             rebuilt.setViewportWidth(width)
             rebuilt.replaceSizes(in: 0..<0, with: sizes)
             let frames = sizes.indices.map { rebuilt.frame(forItemAt: $0) }
-            #expect(layout.contentSize == rebuilt.contentSize, "seed \(seed) step \(step)")
+            #expect(layout.totalHeight == rebuilt.totalHeight, "seed \(seed) step \(step)")
             #expect(sizes.indices.map { layout.frame(forItemAt: $0) } == frames, "seed \(seed) step \(step)")
 
             guard width >= 240 else { continue }
@@ -198,7 +198,7 @@ struct StateMachineFuzzTests {
         case viewportNilToggle
         case themeBump
         case appearanceColorOnly
-        case switchLayout(toColumns: Bool)
+        case switchLayout(isNarrow: Bool)
         case detachReattach
         case storeOrphanedEntry
         case dropFar
@@ -232,7 +232,7 @@ struct StateMachineFuzzTests {
                 case 76..<80: .viewportNilToggle
                 case 80..<83: .themeBump
                 case 83..<86: .appearanceColorOnly
-                case 86..<89: .switchLayout(toColumns: rng.chance(50))
+                case 86..<89: .switchLayout(isNarrow: rng.chance(50))
                 case 89..<92: .detachReattach
                 case 92..<94: .storeOrphanedEntry
                 case 94..<96: .dropFar
@@ -394,15 +394,8 @@ struct StateMachineFuzzTests {
             case .resizeWidth(let newWidth):
                 savedViewport.size.width = newWidth
                 guard host.viewport != nil else { break }
-                let wasAtTopInset =
-                    !controller.isAwaitingInitialAlignment && !controller.isFollowing
-                    && controller.layout is ColumnsLayout && host.viewportTop == 0
-                    && controller.itemWidth > 0 && newWidth > 60
                 host.viewport = savedViewport
                 controller.viewportDidChange()
-                if wasAtTopInset, host.viewportTop > 0.5 {
-                    return "step \(step) (\(action)): top-of-inset columns jumped to \(host.viewportTop)"
-                }
 
             case .liveResizeToggle:
                 host.inLiveResize.toggle()
@@ -455,12 +448,8 @@ struct StateMachineFuzzTests {
                         inactiveSelectionColor: cur.inactiveSelectionColor, colors: cur.colors,
                         theme: cur.theme, themeVersion: cur.themeVersion))
 
-            case .switchLayout(let toColumns):
-                let nextLayout: any DisplayLayout =
-                    toColumns
-                    ? ColumnsLayout(columns: 2, rowSpacing: 8)
-                    : ListLayout(horizontalPadding: 20)
-                controller.setLayout(nextLayout)
+            case .switchLayout(let isNarrow):
+                controller.setLayout(ListLayout(maxWidth: isNarrow ? 240 : nil, horizontalPadding: 20))
 
             case .detachReattach:
                 let saved = controller.savedPlace()

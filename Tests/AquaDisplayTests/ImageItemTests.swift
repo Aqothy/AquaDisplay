@@ -59,7 +59,7 @@ struct ImageItemTests {
         #expect(controller.accessibleItems(around: CGRect(x: 0, y: 0, width: 400, height: 800)).map(\.label) == ["First", "Last"])
     }
 
-    @Test func feedInColumnsCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
+    @Test func feedCombinesImageItemsAndTextItemsWithZeroCLS() async throws {
         let img1 = try TestImageHelpers.makeSolidImage(width: 400, height: 600, r: 0.2, g: 0.5, b: 0.9)
         let img2 = try TestImageHelpers.makeSolidImage(width: 600, height: 400, r: 0.2, g: 0.5, b: 0.9)
         let items: [any DisplayItem] = [
@@ -68,9 +68,7 @@ struct ImageItemTests {
             TextItem(id: "t1", text: "Caption card", cornerRadius: 12),
         ]
 
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                layout: ColumnsLayout(columns: 2)))
+        let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 420, height: 800)))
         controller.attach(host)
         controller.setItems(items)

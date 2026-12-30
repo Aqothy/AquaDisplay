@@ -3,7 +3,7 @@ import Foundation
 public import Observation
 import Synchronization
 
-/// Main-actor coordinator that owns the item list, virtualized ``DisplayLayout``, off-main layout
+/// Main-actor coordinator that owns the item list, virtualized ``ListLayout``, off-main layout
 /// queue, scroll anchoring, and cross-item text selection.
 ///
 /// Create one `DisplayController` per scrollable surface, populate it with
@@ -56,7 +56,7 @@ public final class DisplayController {
     @ObservationIgnored var lastContentVersion = 0
     @ObservationIgnored var itemIndex = ItemIndex()
     @ObservationIgnored var selectableSpans = SelectableSpans()
-    @ObservationIgnored public internal(set) var layout: any DisplayLayout
+    @ObservationIgnored public internal(set) var layout: ListLayout
     @ObservationIgnored var follow: FollowState
     @ObservationIgnored var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()
     /// The newest content when ``liveScrollCredit`` was last empty.
@@ -282,9 +282,8 @@ public final class DisplayController {
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
     var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
 
-    /// Swaps the active ``DisplayLayout`` at runtime while preserving cached prepared items whose constraint still
-    /// matches.
-    public func setLayout(_ newLayout: any DisplayLayout) {
+    /// Changes the width and padding of the column, and keeps prepared items that are still as wide.
+    public func setLayout(_ newLayout: ListLayout) {
         updating {
             var next = newLayout
             next.setViewportWidth(viewportWidth)

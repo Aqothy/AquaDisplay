@@ -25,8 +25,6 @@ extension DisplayController {
 
     /// The highlight from `start` to `end`, as wide as the column, with one band for all text between two items that
     /// can't be selected. So UIKit gets few, however much is selected. With `firstOnly`, it stops at the first.
-    ///
-    /// In a layout that can have more than one column, each line has its own.
     func columnSelectionRects(
         from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 },
         firstOnly: Bool = false
@@ -34,9 +32,6 @@ extension DisplayController {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
         else { return [] }
-        guard layout is ListLayout || first == last else {
-            return lineSelectionBands(from: start, to: end, scrollX: scrollX)
-        }
         let column = layout.frame(forItemAt: first)
         let from = selectionEnd(start, in: start.offset..<(first == last ? end.offset : .max), column: column, scrollX: scrollX)
         let to = selectionEnd(
@@ -134,23 +129,6 @@ extension DisplayController {
         let (start, last) = (startX.flatMap(nearest), endX.flatMap(nearest))
         if let start { bands[start].isStart = true }
         if let last { bands[last].isEnd = true }
-        return bands
-    }
-
-    /// Each line's highlight, with handles only on ends that are laid out.
-    private func lineSelectionBands(
-        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat
-    ) -> [SelectionBand] {
-        var bands = selectionRects(from: start, to: end, scrollX: scrollX).map { SelectionBand(rect: $0) }
-        guard !bands.isEmpty else { return [] }
-        if caretRect(for: start, scrollX: scrollX) != nil {
-            bands[0].isStart = true
-            bands[0].isRightToLeft = isRightToLeft(at: start)
-        }
-        if caretRect(for: end, scrollX: scrollX) != nil {
-            bands[bands.count - 1].isEnd = true
-            bands[bands.count - 1].isRightToLeft = isRightToLeft(at: end)
-        }
         return bands
     }
 

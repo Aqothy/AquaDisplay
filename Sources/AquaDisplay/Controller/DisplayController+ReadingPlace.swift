@@ -62,12 +62,12 @@ extension DisplayController {
     }
 }
 
-extension DisplayLayout {
+extension ListLayout {
     /// The item a viewport `height` points tall with its top at `top` anchors on, chosen as
     /// browsers choose a scroll anchor: the first item in order that is at least partly visible
     /// (https://drafts.csswg.org/css-scroll-anchoring/#anchor-node-selection). `nil` when none is.
     func anchorIndex(atViewportTop top: CGFloat, height: CGFloat, isUnseen: (Int) -> Bool = { _ in false }) -> Int? {
-        let viewport = CGRect(x: 0, y: top, width: max(1, contentSize.width), height: max(1, height))
+        let viewport = CGRect(x: 0, y: top, width: max(1, viewportWidth), height: max(1, height))
         let visible = indices(overlapping: viewport)
         return visible.first { !isUnseen($0) } ?? visible.first
     }
@@ -77,7 +77,7 @@ extension DisplayLayout {
 // check per access, and this runs on every streaming size update.
 extension ItemIndex {
     func readingPlace(
-        atViewportTop top: CGFloat, height: CGFloat, in layout: any DisplayLayout, includeFallbacks: Bool,
+        atViewportTop top: CGFloat, height: CGFloat, in layout: ListLayout, includeFallbacks: Bool,
         replacingRange: Range<Int>?, isUnseen: (Int) -> Bool = { _ in false }
     ) -> ReadingPlace? {
         guard let idx = layout.anchorIndex(atViewportTop: top, height: height, isUnseen: isUnseen) else { return nil }
@@ -96,7 +96,7 @@ extension ItemIndex {
             anchorIndex: idx - fallbacks.lowerBound)
     }
 
-    func offset(for place: ReadingPlace, in layout: any DisplayLayout) -> CGFloat? {
+    func offset(for place: ReadingPlace, in layout: ListLayout) -> CGFloat? {
         // The anchor keeps its distance from the viewport top, as in a browser, even when it
         // shrinks: an item split in two keeps the text under the viewport where it was.
         if let idx = index(for: place.anchorID) { return layout.frame(forItemAt: idx).minY + place.offsetIntoItem }
@@ -123,7 +123,7 @@ extension ItemIndex {
 
     /// Strictly inside the item or group, so that it is in view and gets its real height if its estimate was too low.
     /// `lineTop` is where the saved line starts in the item, if that is known.
-    func offset(for saved: DisplaySavedPlace, lineTop: CGFloat?, in layout: any DisplayLayout) -> CGFloat? {
+    func offset(for saved: DisplaySavedPlace, lineTop: CGFloat?, in layout: ListLayout) -> CGFloat? {
         if let idx = index(for: saved.anchorID) {
             let frame = layout.frame(forItemAt: idx)
             let offset = lineTop.map { $0 + saved.offsetIntoLine } ?? saved.offsetIntoItem
@@ -138,7 +138,7 @@ extension ItemIndex {
     }
 
     /// The top and bottom of a saved place's item, or of its group once the item has opened into that.
-    func extent(of saved: DisplaySavedPlace, in layout: any DisplayLayout) -> (top: CGFloat, bottom: CGFloat)? {
+    func extent(of saved: DisplaySavedPlace, in layout: ListLayout) -> (top: CGFloat, bottom: CGFloat)? {
         if let idx = index(for: saved.anchorID) {
             let frame = layout.frame(forItemAt: idx)
             return (frame.minY, frame.maxY)
@@ -148,7 +148,7 @@ extension ItemIndex {
         }
     }
 
-    private func groupBottom(from start: Int, in layout: any DisplayLayout) -> CGFloat {
+    private func groupBottom(from start: Int, in layout: ListLayout) -> CGFloat {
         var bottom = layout.frame(forItemAt: start).maxY
         for i in (start + 1)..<groupEnd(from: start) {
             bottom = max(bottom, layout.frame(forItemAt: i).maxY)

@@ -3,12 +3,12 @@ import Foundation
 
 // A Fenwick tree over item heights gives O(log n) offset and hit queries with O(log n) point
 // updates, so an item resizing every frame while streaming never rebuilds the column.
-/// A single-column vertical ``DisplayLayout``.
+/// Places items below each other in one column.
 ///
 /// Optionally constrains content to ``maxWidth`` and centers the column horizontally with at least
 /// ``horizontalPadding`` on each side. Resizing a window wider than
 /// `maxWidth + 2 * horizontalPadding` shifts ``columnX`` without re-preparing items.
-public struct ListLayout: DisplayLayout, Sendable {
+public struct ListLayout: Sendable {
     /// Optional maximum column width in points (`nil` fills the padded viewport).
     public var maxWidth: CGFloat?
     /// Minimum margin applied on both the left and right sides, in points.
@@ -25,7 +25,8 @@ public struct ListLayout: DisplayLayout, Sendable {
     }
 
     public var count: Int { heights.count }
-    public var contentSize: CGSize { CGSize(width: viewportWidth, height: height) }
+    /// The height of the whole document in points.
+    public var totalHeight: CGFloat { height }
     public var columnWidth: CGFloat { columnWidth(for: viewportWidth) }
     /// Leading x-coordinate of the centered column in points.
     public var columnX: CGFloat {

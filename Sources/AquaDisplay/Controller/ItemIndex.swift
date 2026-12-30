@@ -1,6 +1,6 @@
 import Foundation
 
-// One owner for item identity so every DisplayLayout stays pure geometry. Mid-list splices append
+// One owner for item identity so the layout stays pure geometry. Mid-list splices append
 // to a shift log instead of rehashing every ID after the edit; lookups replay the (bounded) log.
 struct ItemIndex: ~Copyable, Sendable {
     static let maxLoggedEdits = 128

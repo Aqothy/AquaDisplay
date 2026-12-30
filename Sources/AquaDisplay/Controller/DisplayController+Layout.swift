@@ -303,7 +303,7 @@ extension DisplayController {
             scheduleWork()
             return
         }
-        guard layout.invalidatesItemSizes(whenViewportWidthChangesFrom: oldWidth, to: clamped)
+        guard layout.columnWidth(for: oldWidth) != layout.columnWidth(for: clamped)
         else {
             adjusting { host?.setDocumentHeight(layout.totalHeight) }
             requestPlacement()

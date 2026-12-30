@@ -64,7 +64,7 @@ struct DisplayControllerTests {
             let start = rng.int(in: 0..<(count + 1))
             let range = start..<(start + rng.int(in: 0..<(min(6, count - start) + 1)))
             let added = makeItems(rng.int(in: 0..<6), group: "src-\(rng.int(in: 0..<30))")
-            let top = CGFloat(rng.int(in: 0..<max(1, Int(controller.layout.contentSize.height))))
+            let top = CGFloat(rng.int(in: 0..<max(1, Int(controller.layout.totalHeight))))
             let narrowed = controller.readingPlace(atViewportTop: top, replacingRange: range)
             let full = controller.readingPlace(atViewportTop: top)
             controller.replaceItems(range, with: added, sizes: sizes(added))
@@ -301,46 +301,6 @@ struct DisplayControllerTests {
                 anchor: TextPosition(itemID: "m17", offset: 0),
                 focus: TextPosition(itemID: "m17", offset: 3)))
         #expect(!controller.isFollowing)
-    }
-
-    func columns(_ heights: [CGFloat]) -> (
-        DisplayController, FakeDisplayHost, [any DisplayItem], [String: CGSize]
-    ) {
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                layout: ColumnsLayout(columns: 2), laysOutItems: false, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 500, height: 400)))
-        let items: [any DisplayItem] = heights.indices.map { TestTextItem(id: "c\($0)", text: "card \($0)") }
-        let sizes = Dictionary(
-            uniqueKeysWithValues: heights.enumerated().map { ("c\($0)", CGSize(width: 232, height: $1)) })
-        controller.setItems(items, measuredSizes: sizes)
-        controller.attach(host)
-        return (controller, host, items, sizes)
-    }
-
-    /// A browser anchors on the first item at least partly visible and keeps its distance from
-    /// the viewport top, so a change elsewhere never moves what the reader sees.
-    @Test func multiColumnViewportStaysPutThroughChangesElsewhere() {
-        // The top sits in the leading column's gap after c0 (12..<200, c2 from 212), nearer c0.
-        let (gap, gapHost, _, _) = columns((0..<40).map { $0.isMultiple(of: 2) ? 188 : 288 })
-        gapHost.simulateReaderScroll(to: 205, controller: gap)
-        gap.setSizes(["c39": CGSize(width: 232, height: 300)])
-        #expect(gapHost.viewportTop == 205)
-
-        // The leading column ends at 561, above the top; the trailing column's c10 runs on.
-        let (column, host, items, sizes) = columns([101, 100, 100, 100, 100, 100, 100, 100, 100, 100, 2_000])
-        #expect(column.layout.frame(forItemAt: 9).maxY == 561)
-        host.simulateReaderScroll(to: 800, controller: column)
-        let saved = column.savedPlace()
-        column.setSizes(["c3": CGSize(width: 232, height: 101)])
-        #expect(host.viewportTop == 800)
-
-        let (restored, restoredHost, _, _) = columns([])
-        restored.detach(restoredHost)
-        restored.setItems(items, measuredSizes: sizes)
-        if let saved { restored.restoreSavedPlace(saved) }
-        restored.attach(restoredHost)
-        #expect(restoredHost.viewportTop == 800)
     }
 
     @Test func splittingTheItemUnderTheViewportKeepsItsText() {
@@ -687,28 +647,47 @@ struct DisplayControllerTests {
     }
 
     @Test func firstColumnSelectionRectMatchesColumnSelectionRectsFirst() {
-        for layout in [ListLayout() as any DisplayLayout, ColumnsLayout(columns: 2)] {
-            let controller = DisplayController(
-                configuration: DisplayConfiguration(layout: layout, laysOutItems: false),
-                appearance: .testAppearance)
-            controller.setViewportWidth(500)
-            let items: [any DisplayItem] = (0..<20).map {
-                TestTextItem(id: "c\($0)", text: "Card \($0) selectable content here")
-            }
-            controller.setItems(items)
-            for (i, item) in items.enumerated() {
-                let key = controller.currentKey(forItemAt: i)
-                controller.storePreparedItem(
-                    PreparedEntry(
-                        itemID: item.id, key: key,
-                        content: item.prepare(for: key.constraint, context: controller.context, previous: nil)))
-            }
-            let start = TextPosition(itemID: "c2", offset: 3)
-            let end = TextPosition(itemID: "c15", offset: 10)
-            #expect(
-                controller.columnSelectionRects(from: start, to: end, firstOnly: true).first?.rect
-                    == controller.columnSelectionRects(from: start, to: end).first?.rect)
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false), appearance: .testAppearance)
+        controller.setViewportWidth(500)
+        let items: [any DisplayItem] = (0..<20).map {
+            TestTextItem(id: "c\($0)", text: "Card \($0) selectable content here")
         }
+        controller.setItems(items)
+        for (i, item) in items.enumerated() {
+            let key = controller.currentKey(forItemAt: i)
+            controller.storePreparedItem(
+                PreparedEntry(
+                    itemID: item.id, key: key,
+                    content: item.prepare(for: key.constraint, context: controller.context, previous: nil)))
+        }
+        let start = TextPosition(itemID: "c2", offset: 3)
+        let end = TextPosition(itemID: "c15", offset: 10)
+        #expect(
+            controller.columnSelectionRects(from: start, to: end, firstOnly: true).first?.rect
+                == controller.columnSelectionRects(from: start, to: end).first?.rect)
+    }
+
+    @Test func anotherWidthOfTheMarginsKeepsItemsThatStayAsWide() {
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(layout: ListLayout(maxWidth: 400), laysOutItems: false))
+        controller.setViewportWidth(500)
+        controller.setItems((0..<3).map { TestTextItem(id: "r\($0)", text: "row \($0)") })
+        for index in 0..<3 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        controller.setLayout(ListLayout(maxWidth: 400, horizontalPadding: 20))
+        #expect(controller.preparedCount == 3 && controller.hasMeasuredSizes)
+        controller.setLayout(ListLayout(maxWidth: 300))
+        #expect(controller.preparedCount == 0 && !controller.hasMeasuredSizes)
+    }
+
+    @Test func selectionEndsThatAreNotPreparedHaveNoHandles() {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(436)
+        controller.setItems((0..<4).map { TestTextItem(id: "p\($0)", text: "Card \($0)") })
+        for index in 1...2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        let bands = controller.columnSelectionRects(
+            from: TextPosition(itemID: "p0", offset: 0), to: TextPosition(itemID: "p3", offset: 4))
+        #expect(!bands.isEmpty && bands.allSatisfy { !$0.isStart && !$0.isEnd })
     }
 
     @Test func liveScrollCreditPolicy() {

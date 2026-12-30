@@ -52,7 +52,6 @@ struct HostHistoryTests {
         let seed: UInt64
         var steps: [Step]
         var pinsToEnd: Bool { seed.isMultiple(of: 2) }
-        var usesColumns: Bool { seed % 5 == 4 }
         /// Every item is where it is in an interface from left to right, with which it is compared.
         var isRightToLeft: Bool { seed % 3 == 1 }
     }
@@ -210,13 +209,9 @@ struct HostHistoryTests {
     // MARK: Running
 
     private static func makeController(_ program: Program) -> DisplayController {
-        let layout: any DisplayLayout =
-            program.usesColumns
-            ? ColumnsLayout(minimumWidth: 200, rowSpacing: 6, inset: 10)
-            : ListLayout(maxWidth: 600, horizontalPadding: 12)
-        return DisplayController(
+        DisplayController(
             configuration: DisplayConfiguration(
-                layout: layout, scrollBehavior: program.pinsToEnd ? .bottomPinned : .default))
+                layout: ListLayout(maxWidth: 600, horizontalPadding: 12), scrollBehavior: program.pinsToEnd ? .bottomPinned : .default))
     }
 
     /// Runs `program` and returns the first way the host differs from a new one, if any.
@@ -323,10 +318,8 @@ struct HostHistoryTests {
                 case .otherWindow: rig.moveToNewWindow()
                 }
                 let top = place.map { controller.offset(for: $0) ?? -.infinity }
-                // The new row can be a point off its estimate, which in columns moves only the items below it.
-                let slack: CGFloat = program.usesColumns ? 1 : 0.5
                 // Items measured shorter than their estimates can bring the end up to the view.
-                if isDrawn, top.map({ abs($0 - controller.viewportTop) > slack }) ?? (controller.savedPlace() != nil),
+                if isDrawn, top.map({ abs($0 - controller.viewportTop) > 0.5 }) ?? (controller.savedPlace() != nil),
                     !controller.isEndVisible
                 {
                     return "step \(number): lost its place while \(absence), at \(controller.viewportTop) not \(top.map { "\($0)" } ?? "the end")"
@@ -427,7 +420,7 @@ struct HostHistoryTests {
         let (minimal, minimalError) = await Self.shrink(program, error)
         Issue.record(
             """
-            seed \(seed) (pinsToEnd \(program.pinsToEnd), columns \(program.usesColumns)): \(error)
+            seed \(seed) (pinsToEnd \(program.pinsToEnd)): \(error)
             Shrunk to \(minimal.steps.count) steps: \(minimalError)
             \(minimal.steps.map { "\($0)" }.joined(separator: "\n"))
             """)

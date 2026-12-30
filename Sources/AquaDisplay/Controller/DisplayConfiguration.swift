@@ -53,9 +53,8 @@ public struct PreparedEntry: Sendable {
 
 /// Static configuration passed when creating a ``DisplayController``.
 public struct DisplayConfiguration: Sendable {
-    /// Initial layout engine (defaults to ``ListLayout``). Can be swapped later via
-    /// ``DisplayController/setLayout(_:)``.
-    public var layout: any DisplayLayout
+    /// The width and padding of the column, which ``DisplayController/setLayout(_:)`` changes later.
+    public var layout: ListLayout
     /// Whether the controller runs its background layout queue to prepare and expand items.
     ///
     /// Set to `false` only in geometry-only harnesses that push pre-measured sizes directly.
@@ -67,7 +66,7 @@ public struct DisplayConfiguration: Sendable {
     public var scrollBehavior: ScrollBehavior
 
     public init(
-        layout: any DisplayLayout = ListLayout(),
+        layout: ListLayout = ListLayout(),
         laysOutItems: Bool = true,
         concurrency: Int = defaultConcurrency,
         scrollBehavior: ScrollBehavior = .default
