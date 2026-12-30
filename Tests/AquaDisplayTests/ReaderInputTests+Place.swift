@@ -83,6 +83,20 @@ extension ReaderInputTests {
         }
     }
 
+    /// In a row without text, the reader keeps their share of it when its height changes. Between two pixels, the rows
+    /// would be blurred.
+    @Test func aRowThatChangesItsHeightStaysOnWholePixels() async {
+        let rig = await Self.makeRig((0..<4).map { GrowingRow(id: "i\($0)") })
+        defer { rig.detach() }
+        rig.scroll(to: 77)
+        for version in 1..<5 {
+            rig.controller.setTheme(version, version: version)
+            #expect(await rig.settle() == nil)
+            let pixels = rig.controller.viewportTop * rig.view.scale
+            #expect(pixels > 77 && pixels == pixels.rounded())
+        }
+    }
+
     /// A saved place reopens in a new list at the line the reader was on, also at another width, and at the same width at
     /// the same point.
     @Test(arguments: 0..<UInt64(5 * scale))

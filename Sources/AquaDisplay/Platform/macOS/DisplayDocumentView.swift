@@ -401,7 +401,8 @@
             proposed.origin = NSPoint(x: 0, y: top - clip.contentInsets.top)
             // A live scroll's rubber band holds the bounds past the document's edges, where the
             // controller keeps them while content changes; the UIKit host keeps them the same way.
-            let origin = isLiveScrolling ? proposed.origin : clip.constrainBoundsRect(proposed).origin
+            var origin = isLiveScrolling ? proposed.origin : clip.constrainBoundsRect(proposed).origin
+            origin.y = (origin.y * scale).rounded() / scale
             guard origin != clip.bounds.origin else { return }
             clip.scroll(to: origin)
             scrollView.reflectScrolledClipView(clip)
