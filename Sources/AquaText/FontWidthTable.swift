@@ -115,26 +115,58 @@ final class FontWidthTable: @unchecked Sendable {
         let traits: UInt32
     }
 
-    // Per-font lock so concurrent workers requesting the same uncached font build once.
+    /// The width and glyph of each ASCII character, which are quick to get, unlike the rest of a table.
+    struct Letters {
+        var widths = [Float](repeating: 0, count: asciiCount)
+        var glyphs = [CGGlyph](repeating: 0, count: asciiCount)
+        /// The width that all of them have, or 0.
+        let uniformWidth: CGFloat
+
+        init(font: CTFont) {
+            let ascii = Array(printableASCII)
+            var found = [CGGlyph](repeating: 0, count: ascii.count)
+            var advances = [CGSize](repeating: .zero, count: ascii.count)
+            let hasAll = CTFontGetGlyphsForCharacters(font, ascii, &found, ascii.count)
+            CTFontGetAdvancesForGlyphs(font, .horizontal, found, &advances, ascii.count)
+            for (index, unit) in ascii.enumerated() {
+                widths[Int(unit)] = Float(advances[index].width)
+                glyphs[Int(unit)] = found[index]
+            }
+            let first = advances[0].width
+            uniformWidth = hasAll && first > 0 && advances.allSatisfy { abs($0.width - first) <= 0.01 } ? first : 0
+        }
+    }
+
     private final class Slot: @unchecked Sendable {
         let font: CTFont
-        let table = Mutex<FontWidthTable?>(nil)
+        let letters: Letters
+        private let built = Mutex<FontWidthTable?>(nil)
 
         init(font: CTFont) {
             self.font = font
+            letters = Letters(font: font)
+        }
+
+        /// Built once, however many threads ask for it at the same time.
+        var table: FontWidthTable {
+            built.withLock { table in
+                if let table { return table }
+                let new = FontWidthTable(font: font, letters: letters)
+                table = new
+                return new
+            }
         }
     }
 
     private struct CacheState {
-        var byPointer: [ObjectIdentifier: FontWidthTable] = [:]
+        /// These keep their fonts, so no other font gets the same pointer.
+        var byPointer: [ObjectIdentifier: Slot] = [:]
         var slots: [CacheKey: [Slot]] = [:]
-        var slotCount = 0
-        var generation: UInt64 = 0
     }
 
     private static let maxCachedFonts = 128
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-    private static let tableCache = Mutex<CacheState>(CacheState())
+    private static let cache = Mutex(CacheState())
 
     struct SparseWordEntry: Sendable {
         let widths: [Float]
@@ -157,6 +189,7 @@ final class FontWidthTable: @unchecked Sendable {
     }
 
     static let asciiCount = 128
+    private static let printableASCII: Range<UInt16> = 0x20..<0x7F
 
     @inline(__always) static func kernIndex(_ first: Int, _ second: Int) -> Int {
         first &* asciiCount &+ second
@@ -177,78 +210,39 @@ final class FontWidthTable: @unchecked Sendable {
     /// What `raisedColonShift` adds for the character before a colon and for the one after it.
     private let raisedColonShifts: (before: [Float], after: [Float])
 
-    static func table(for font: TextFont) -> FontWidthTable {
-        table(for: font.font)
-    }
+    static func table(for font: TextFont) -> FontWidthTable { slot(for: font.font).table }
 
-    static func table(for font: CTFont) -> FontWidthTable {
-        let ptrID = ObjectIdentifier(font)
-        if let hit = tableCache.withLock({ $0.byPointer[ptrID] }) {
-            return hit
-        }
-        let name = CTFontCopyPostScriptName(font) as String
-        let size = CTFontGetSize(font)
-        let traits = CTFontGetSymbolicTraits(font).rawValue
-        let key = CacheKey(name: name, sizeBits: Double(size).bitPattern, traits: traits)
-        let (slot, generation) = tableCache.withLock { state -> (Slot, UInt64) in
-            if let existing = state.slots[key]?.first(where: { CFEqual($0.font, font) }) {
-                return (existing, state.generation)
-            }
-            if state.slotCount >= Self.maxCachedFonts {
-                state.byPointer.removeAll(keepingCapacity: true)
-                state.slots.removeAll(keepingCapacity: true)
-                state.slotCount = 0
-                state.generation &+= 1
-            }
+    static func table(for font: CTFont) -> FontWidthTable { slot(for: font).table }
+
+    static func letters(of font: TextFont) -> Letters { slot(for: font.font).letters }
+
+    private static func slot(for font: CTFont) -> Slot {
+        let pointer = ObjectIdentifier(font)
+        if let hit = cache.withLock({ $0.byPointer[pointer] }) { return hit }
+        let key = CacheKey(
+            name: CTFontCopyPostScriptName(font) as String, sizeBits: Double(CTFontGetSize(font)).bitPattern,
+            traits: CTFontGetSymbolicTraits(font).rawValue)
+        return cache.withLock { state in
+            if let equal = state.slots[key]?.first(where: { CFEqual($0.font, font) }) { return equal }
+            if state.byPointer.count >= maxCachedFonts { state = CacheState() }
             let slot = Slot(font: font)
             state.slots[key, default: []].append(slot)
-            state.slotCount += 1
-            return (slot, state.generation)
+            state.byPointer[pointer] = slot
+            return slot
         }
-        let table = slot.table.withLock { cached in
-            if let cached { return cached }
-            let built = FontWidthTable(font: font)
-            cached = built
-            return built
-        }
-        // `table` retains `slot.font` while cached in `byPointer`, preventing ObjectIdentifier ABA reuse.
-        if slot.font === font {
-            tableCache.withLock { state in
-                if state.generation == generation {
-                    state.byPointer[ptrID] = table
-                }
-            }
-        }
-        return table
     }
 
-    private init(font: CTFont) {
+    private init(font: CTFont, letters: Letters) {
         self.font = font
         self.baseMetrics = LineFontMetrics(font: font)
         self.overhang = Self.measureOverhang(of: font, baseMetrics)
-        let traits = CTFontGetSymbolicTraits(font)
-        self.isMonospace = traits.contains(.traitMonoSpace)
-
-        let ascii: [UInt16] = Array(0x20..<0x7F)
-        let count = ascii.count
-        var widths = [Float](repeating: 0, count: Self.asciiCount)
-        var glyphTable = [CGGlyph](repeating: 0, count: Self.asciiCount)
-        var glyphs = [CGGlyph](repeating: 0, count: count)
-        var advs = [CGSize](repeating: .zero, count: count)
-        let allMapped = CTFontGetGlyphsForCharacters(font, ascii, &glyphs, count)
-        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advs, count)
-        let firstAdv = advs.first?.width ?? 0
-        var uniform = allMapped && firstAdv > 0
-        for i in 0..<count {
-            let adv = advs[i].width
-            let code = Int(ascii[i])
-            widths[code] = Float(adv)
-            glyphTable[code] = glyphs[i]
-            if abs(adv - firstAdv) > 0.01 { uniform = false }
-        }
+        self.isMonospace = CTFontGetSymbolicTraits(font).contains(.traitMonoSpace)
+        let (widths, glyphTable) = (letters.widths, letters.glyphs)
         self.asciiWidths = widths
         self.asciiGlyphs = glyphTable
-        self.uniformASCIIAdvance = uniform ? firstAdv : 0
+        self.uniformASCIIAdvance = letters.uniformWidth
+        let ascii = Array(Self.printableASCII)
+        let count = ascii.count
 
         let hasPositioningTables =
             CTFontCopyTable(font, CTFontTableTag(kCTFontTableGPOS), []) != nil

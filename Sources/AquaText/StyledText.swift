@@ -380,3 +380,26 @@ public struct StyledText: Equatable, Sendable {
         }
     }
 }
+
+extension StyledText {
+    /// About how many UTF-16 units fill a line, from what fills the first one in the widths of the first font. A letter
+    /// that isn't ASCII counts as an "o", or as a square from three bytes of UTF-8 on, as most are Chinese, Japanese,
+    /// Korean, or emoji.
+    package func lineLength(width: CGFloat) -> Int {
+        guard let font = runs.first?.font else { return 1 }
+        let widths = FontWidthTable.letters(of: font).widths
+        let (letter, square) = (widths[Int(UInt8(ascii: "o"))], Float(font.pointSize))
+        var (left, length) = (Float(width), 0)
+        for byte in text.utf8 {
+            switch byte {
+            case 0..<0x80: left -= widths[Int(byte)]
+            case 0x80..<0xC0: continue  // The rest of a letter that was counted at its first byte.
+            case 0xC0..<0xE0: left -= letter
+            default: left -= square
+            }
+            if left < 0 { break }
+            length += byte < 0xF0 ? 1 : 2
+        }
+        return max(1, length)
+    }
+}

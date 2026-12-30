@@ -12,8 +12,6 @@ import Foundation
 /// When ``backgroundColor`` or a visible border is set, the card fill and border are drawn with a
 /// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
 public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
-    private static let estimatedAdvanceRatio: CGFloat = 0.47
-
     public let id: String
     public let groupID: String
     public let selectionGroupID: String?
@@ -122,15 +120,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             ? max(1, constraint.width - insets.leading - insets.trailing) : .infinity
         let font = content.runs.first?.font ?? .system()
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
-        var estimatedLines: Int
-        if textWidth.isFinite {
-            let rawChars = (textWidth / (font.pointSize * Self.estimatedAdvanceRatio)).rounded(.down)
-            let charsPerLine = rawChars < Double(Int.max) ? max(1, Int(rawChars)) : Int.max
-            estimatedLines =
-                content.length > 0 ? max(1, (content.length - 1) / charsPerLine + 1) : 1
-        } else {
-            estimatedLines = 1
-        }
+        var estimatedLines = max(0, content.length - 1) / content.lineLength(width: textWidth) + 1
         if options.maximumNumberOfLines > 0 {
             estimatedLines = min(estimatedLines, options.maximumNumberOfLines)
         }

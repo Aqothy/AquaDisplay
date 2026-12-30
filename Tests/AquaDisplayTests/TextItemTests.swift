@@ -177,6 +177,27 @@ struct TextItemTests {
     }
 
     /// Accents above the first line and marks below the last fit in what the item says it paints.
+    /// Until rows are laid out, the scroll bar is only as right as the guess, in any language and font.
+    @Test(arguments: [
+        "the reply about layout is streamed in small pieces", "THE REPLY IS IN CAPITALS", "быстрый ответ и длинные слова",
+        "ωραία μέρα για κείμενο", "日本語の文章は長いです。", "한국어 문장은 길어요",
+    ])
+    func theGuessedNumberOfLinesIsClose(words: String) {
+        var rng = TestRNG(seed: UInt64(words.utf8.count))
+        let words = words.split(separator: " ")
+        for make in [TextFont.system(size:), TextFont.monospaced(size:)] {
+            var (guessed, real) = (0.0, 0.0)
+            for id in 0..<60 {
+                let text = (0..<rng.int(in: 1..<150)).map { _ in rng.pick(words) }.joined(separator: " ")
+                let (font, width) = (make(CGFloat(rng.int(in: 11..<20))), CGFloat(rng.int(in: 250..<800)))
+                let item = TextItem(id: "\(id)", text: text, font: font)
+                guessed += item.estimatedSize(for: DisplaySizeConstraint(width: width), context: DisplayContext()).height / font.lineHeight
+                real += Double(PreparedText(item.content).fit(width: width).lines.count)
+            }
+            #expect(abs(guessed / real - 1) < 0.15, "\(guessed) for \(real)")
+        }
+    }
+
     @Test(arguments: [15.0, 34, 60])
     func paintedBoundsHoldAllTheInk(size: Double) throws {
         let font = TextFont(font: CTFontCreateWithName("Helvetica" as CFString, size, nil))
