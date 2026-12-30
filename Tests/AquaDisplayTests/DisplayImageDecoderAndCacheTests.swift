@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @testable import AquaDisplay
 
 struct DisplayImageDecoderAndCacheTests {
-    private static func encode(
+    static func encode(
         _ image: CGImage, type: UTType, orientation: Int? = nil, isProgressive: Bool = false
     ) throws -> Data {
         let data = NSMutableData()

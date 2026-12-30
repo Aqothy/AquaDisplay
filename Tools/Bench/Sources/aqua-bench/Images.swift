@@ -191,9 +191,9 @@ private func footprintMB() -> Double {
     let file = files[0].1
     let urls = (0..<400).map { folder.appendingPathComponent("\($0).jpg") }
     for url in urls { try? file.write(to: url) }
-    let photos = urls.enumerated().map { ImageItem(id: "f\($0)", key: DisplayImageKey($1), aspectRatio: 2) }
+    let photos = urls.indices.map { ImageItem(id: "f\($0)", key: DisplayImageKey("f/\($0)"), aspectRatio: 2) }
     for _ in 0..<3 {
-        let (c, host) = await open(photos, URLDisplayImageProvider(session: .shared))
+        let (c, host) = await open(photos, Photos(urls))
         for frame in 0..<120 {
             host.scroll(to: CGFloat(frame) * 1200, c)
             try? await Task.sleep(for: .milliseconds(8))
@@ -211,15 +211,10 @@ private func footprintMB() -> Double {
         host.mounter.imageHost.tearDown()
         try? await Task.sleep(for: .milliseconds(500))
     }
-    func fromDisk() -> URLDisplayImageProvider {
-        URLDisplayImageProvider(session: .shared, cache: DisplayImageCache(maxBytes: 0)) { request in
-            urls[(Int(request.key.rawValue.split(separator: "/").last ?? "") ?? 0) % urls.count].asRequest
-        }
-    }
     for _ in 0..<5 {
         // Forty photos in view at once, as in a grid, then background work of the kind text needs.
         let start = ContinuousClock.now
-        let (c, host) = await open([Album(id: "grid", count: 40, rowHeight: 22)], fromDisk(), width: 400)
+        let (c, host) = await open([Album(id: "grid", count: 40, rowHeight: 22)], Photos(urls), width: 400)
         try? await Task.sleep(for: .milliseconds(5))
         let textStart = ContinuousClock.now
         await Task.detached(priority: .userInitiated) {
@@ -238,7 +233,7 @@ private func footprintMB() -> Double {
     // 4. One row with many pictures: what it holds, and what placing it costs.
     do {
         let before = footprintMB()
-        let (c, host) = await open([Album(id: "album", count: 100)], fromDisk())
+        let (c, host) = await open([Album(id: "album", count: 100)], Photos(urls))
         let start = ContinuousClock.now
         while imageLayers(host).contains(where: { layer in
             layer.contents == nil && layer.frame.intersects(host.visibleRect)
@@ -282,6 +277,14 @@ private func footprintMB() -> Double {
     }
 }
 
-extension URL {
-    fileprivate var asRequest: URLRequest { URLRequest(url: self) }
+/// Decodes a photo on disk again each time.
+private final class Photos: DisplayImageProvider {
+    private let urls: [URL]
+
+    init(_ urls: [URL]) { self.urls = urls }
+
+    func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
+        let index = Int(request.key.rawValue.split(separator: "/").last ?? "") ?? 0
+        return try? DisplayImageDecoder.decode(url: urls[index % urls.count], for: request)
+    }
 }

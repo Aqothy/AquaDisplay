@@ -295,7 +295,7 @@ public protocol ImagePreparedItem: DisplayPreparedItem {
 ///
 /// Consumers own networking, authentication, CDN sizing, retries, and disk or memory caching
 /// (such as Nuke, Kingfisher, SDWebImage, PINRemoteImage, `URLSession`, or local attachments),
-/// or can adopt the built-in ``URLDisplayImageProvider`` for zero-dependency HTTP and disk caching.
+/// or use ``URLDisplayImageProvider`` for plain URLs.
 /// `AquaDisplay` drives visibility-based scheduling, directional prefetch (as
 /// ``DisplayImagePriority/prefetch`` loads that mounted slots join), request coalescing, priority
 /// updates, cancellation, and offscreen memory reclamation.
