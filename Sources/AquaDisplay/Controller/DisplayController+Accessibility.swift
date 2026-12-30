@@ -41,14 +41,16 @@ extension DisplayController {
         /// Where those words are. In the item's own text, each attachment is one character.
         private var attachments: [Range<Int>] = []
 
-        init(_ segments: [TextSegment]) {
-            let text = NSMutableString()
-            for prepared in segments.map(\.layout.prepared) {
-                let string = prepared.text as NSString
-                for run in prepared.runs {
-                    let start = text.length
-                    text.append(run.style.attachment?.text ?? string.substring(with: NSRange(run.range)))
-                    if run.style.attachment != nil { attachments.append(start..<text.length) }
+        init(_ item: any SelectablePreparedItem) {
+            let text = NSMutableString(string: item.selectableString)
+            var growth = 0
+            for segment in item.textSegments {
+                for run in segment.layout.prepared.runs {
+                    guard let words = run.style.attachment?.text else { continue }
+                    let place = segment.start + run.range.lowerBound + growth
+                    text.replaceCharacters(in: NSRange(location: place, length: 1), with: words)
+                    attachments.append(place..<place + words.utf16.count)
+                    growth += words.utf16.count - 1
                 }
             }
             self.text = text as String
@@ -79,7 +81,7 @@ extension DisplayController {
         guard let item = currentSelectablePrepared(id: items[index].id, at: index) else { return [] }
         let segments = item.textSegments
         guard segments.contains(where: { !$0.layout.links.isEmpty }) else { return [] }
-        let read = ReadText(segments)
+        let read = ReadText(item)
         var found: [(range: Range<Int>, text: String, url: URL)] = []
         for segment in segments {
             var ranges: [(link: Int, range: Range<Int>)] = []

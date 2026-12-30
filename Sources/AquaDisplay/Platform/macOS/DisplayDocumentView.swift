@@ -716,9 +716,9 @@
             element.setLinks(to: links.map(\.url))
             element.linkPlaces = []
             element.frameOfRange = nil
-            let read = DisplayController.ReadText(controller.currentSelectablePrepared(id: item.id, at: item.index)?.textSegments ?? [])
-            let text = (item.label as NSString).range(of: read.text)
-            if text.length > 0 {
+            let read = controller.currentSelectablePrepared(id: item.id, at: item.index).map(DisplayController.ReadText.init)
+            let text = (item.label as NSString).range(of: read?.text ?? "")
+            if let read, text.length > 0 {
                 element.frameOfRange = { [weak self, id = item.id] range in
                     let shown = NSIntersectionRange(range, text)
                     guard shown.length > 0 else { return .zero }

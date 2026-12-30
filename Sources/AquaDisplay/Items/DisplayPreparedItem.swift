@@ -82,7 +82,8 @@ extension DisplayPreparedItem {
 public protocol SelectablePreparedItem: DisplayPreparedItem {
     /// Positioned text layouts composing this item's selectable text in ascending offset order.
     var textSegments: [TextSegment] { get }
-    /// Plain concatenated selectable text across all ``textSegments``.
+    /// Plain concatenated selectable text across all ``textSegments``. An item that leaves room between those for
+    /// separators returns its own, with them.
     var selectableString: String { get }
     /// Total UTF-16 length across all ``textSegments``.
     var selectableLength: Int { get }

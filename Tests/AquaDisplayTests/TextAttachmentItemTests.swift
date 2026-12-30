@@ -17,6 +17,42 @@ struct TextAttachmentItemTests {
         func draw(in rect: CGRect, of context: CGContext, color: CGColor, colors: any TextColorResolving) {}
     }
 
+    /// Texts under each other in one item.
+    private struct Texts: AccessibleDisplayItem, SelectableDisplayItem, Equatable {
+        struct Prepared: SelectablePreparedItem {
+            let textSegments: [TextSegment]
+            let selectableString: String
+            let size: CGSize
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+
+        let id: String
+        let texts: [StyledText]
+        private var text: String { texts.map(\.text).joined(separator: "\n") }
+
+        func selectableUTF16Length(context: DisplayContext) -> Int? { text.utf16.count }
+        func selectableText(context: DisplayContext) -> String? { text }
+        func accessibilityDescriptor(context: DisplayContext) -> DisplayAccessibilityDescriptor? {
+            DisplayAccessibilityDescriptor(label: texts.map { $0.plainText() }.joined(separator: "\n"))
+        }
+        func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+            CGSize(width: constraint.width, height: 100)
+        }
+        func prepare(
+            for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+        ) -> any DisplayPreparedItem {
+            var (segments, height) = ([TextSegment](), CGFloat(0))
+            for text in texts {
+                let layout = TextLayoutEngine.layout(text, width: constraint.width)
+                let start = segments.last.map { $0.end + 1 } ?? 0
+                segments.append(TextSegment(layout: layout, origin: CGPoint(x: 0, y: height), start: start))
+                height += layout.size.height
+            }
+            return Prepared(
+                textSegments: segments, selectableString: text, size: CGSize(width: constraint.width, height: height))
+        }
+    }
+
     /// Texts with attachments, and the same ones with the words of each typed in its place.
     private static func texts(_ rng: inout TestRNG) -> [(attached: StyledText, typed: StyledText)] {
         (0..<5).map { _ in
@@ -64,7 +100,13 @@ struct TextAttachmentItemTests {
         #expect(
             rows.map { $0.links.map(ReaderInputTests.name(ofLink:)) }
                 == expected.map { $0.links.map(ReaderInputTests.name(ofLink:)) })
+        // One item of all the texts has the same links.
+        let joined = await ReaderInputTests.makeRig([Texts(id: "all", texts: texts.map(\.attached))])
+        defer { joined.detach() }
+        let row = try #require(ReaderInputTests.elements(joined).first)
+        #expect(row.links.map(ReaderInputTests.name(ofLink:)) == expected.flatMap { $0.links.map(ReaderInputTests.name(ofLink:)) })
         #if os(macOS)
+            #expect(row.linkPlaces.map { row.accessibilityString(for: $0) } == row.links.map { $0.accessibilityLabel() })
             for ((row, other), text) in zip(zip(rows, expected), texts) {
                 #expect(ReaderInputTests.marks(row) == ReaderInputTests.marks(other))
                 var place = 0
@@ -106,13 +148,14 @@ struct TextAttachmentItemTests {
 
     /// Also around attachments without words, and in items of several texts.
     @Test(arguments: 0..<UInt64(4 * ReaderInputTests.scale))
-    func readTextFindsItsPlaces(seed: UInt64) {
+    func readTextFindsItsPlaces(seed: UInt64) throws {
         var rng = TestRNG(seed: seed)
         for _ in 0..<20 {
-            var (words, segments) = ([String](), [TextSegment]())
+            // What each character of the item stands for.
+            var (words, texts) = ([String](), [StyledText]())
             for _ in 0..<rng.int(in: 1..<4) {
                 var text = StyledText()
-                let start = words.count
+                if !texts.isEmpty { words.append("\n") }
                 for _ in 0..<rng.int(in: 1..<7) {
                     words.append(rng.pick(["", "a", "a cat", "👩🏽‍💻"]))
                     text.append(TextAttachment(size: .zero, text: words.last ?? ""), font: .system())
@@ -121,9 +164,11 @@ struct TextAttachmentItemTests {
                         text.append("b", font: .system())
                     }
                 }
-                segments.append(TextSegment(layout: TextLayoutEngine.layout(text, width: 100), origin: .zero, start: start))
+                texts.append(text)
             }
-            let read = DisplayController.ReadText(segments)
+            let item = Texts(id: "", texts: texts)
+            let prepared = item.prepare(for: DisplaySizeConstraint(width: 100), context: DisplayContext(), previous: nil)
+            let read = DisplayController.ReadText(try #require(prepared as? Texts.Prepared))
             #expect(read.text == words.joined())
             for start in words.indices {
                 for end in start..<words.count {
