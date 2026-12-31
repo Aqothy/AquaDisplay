@@ -53,6 +53,10 @@ package struct GlyphOverhang: Sendable {
         self.below = max(self.below, below + 1)
         self.sides = max(self.sides, sides + 1)
     }
+
+    mutating func formMax(_ other: GlyphOverhang) {
+        (above, below, sides) = (max(above, other.above), max(below, other.below), max(sides, other.sides))
+    }
 }
 
 /// What a font's letters measure, kept for each font.
@@ -73,11 +77,17 @@ final class FontTable: @unchecked Sendable {
     struct Piece {
         let range: Range<Int>
         /// How much wider the line gets by each of them, and by those around them.
-        let advances: [CGFloat]
+        private(set) var advances: [CGFloat]
         let metrics: LineFontMetrics
         /// From where the first of them starts on the baseline.
         let ink: CGRect
         let isInOneFont: Bool
+
+        func copy() -> Piece {
+            var piece = self
+            piece.advances.withUnsafeMutableBufferPointer { _ in }
+            return piece
+        }
 
         /// Of the characters in `range` of `text`.
         init(_ range: Range<Int>, of text: NSAttributedString) {
@@ -112,7 +122,16 @@ final class FontTable: @unchecked Sendable {
     /// What any of them paints, from where it starts on the baseline.
     let letterInk: CGRect
     let pairs: Pairs?
-    private let pieces = Mutex<[Key: Piece]>([:])
+    private let pieces: Mutex<[Key: Piece]>
+
+    /// Shares nothing with this one that is used often.
+    func copy() -> FontTable { FontTable(copying: self) }
+
+    private init(copying other: FontTable) {
+        (font, metrics, letterWidths) = (other.font, other.metrics, other.letterWidths)
+        (columnWidth, letterInk, pairs) = (other.columnWidth, other.letterInk, other.pairs.map { $0.copy() })
+        pieces = Mutex(other.pieces.withLock { $0 }.mapValues { $0.copy() })
+    }
 
     /// What Core Text measures for `key`, kept as most come again.
     func piece(_ key: Key, measure: () -> Piece) -> Piece {
@@ -126,7 +145,7 @@ final class FontTable: @unchecked Sendable {
     }
 
     /// Whether the width of a character only depends on the next one. A line break has none.
-    func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0] != nil || TextLayoutEngine.endsLine(unit) }
+    func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
 
     static func table(for font: TextFont) -> FontTable { table(for: font.font) }
 
@@ -148,6 +167,7 @@ final class FontTable: @unchecked Sendable {
 
     private init(font: CTFont) {
         self.font = font
+        pieces = Mutex([:])
         metrics = LineFontMetrics(font: font)
         let ascii = Array(Self.printableASCII)
         var glyphs = [CGGlyph](repeating: 0, count: ascii.count)
@@ -169,13 +189,18 @@ final class FontTable: @unchecked Sendable {
     struct Pairs {
         private var widths: [CGFloat]
 
+        func copy() -> Pairs {
+            var pairs = self
+            pairs.widths.withUnsafeMutableBufferPointer { _ in }
+            return pairs
+        }
+
         init(_ width: CGFloat = 0) { widths = Array(repeating: width, count: (printableASCII.count + 2) * printableASCII.count) }
 
-        /// `next` is 0 for none. Returns `nil` if the width also depends on other characters.
-        subscript(letter: UInt16, next: UInt16) -> CGFloat? {
-            guard printableASCII.contains(letter), next < printableASCII.upperBound else { return nil }
-            let width = widths[Self.index(letter, next)]
-            return width.isNaN ? nil : width
+        /// `next` is 0 for none. Not a number if the width also depends on other characters.
+        subscript(letter: UInt16, next: UInt16) -> CGFloat {
+            guard printableASCII.contains(letter), next < printableASCII.upperBound else { return .nan }
+            return widths[Self.index(letter, next)]
         }
 
         mutating func set(_ letter: UInt16, _ next: UInt16, _ width: CGFloat) { widths[Self.index(letter, next)] = width }

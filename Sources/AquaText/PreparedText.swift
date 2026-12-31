@@ -80,19 +80,13 @@ public final class PreparedText: Sendable {
         links = styled.links
         self.options = options
 
-        let string = styled.text as NSString
-        var buffer = CFStringInlineBuffer()
-        CFStringInitInlineBuffer(string, &buffer, CFRange(location: 0, length: styled.length))
+        // No text of ASCII alone, which is as long in UTF-8, runs from right to left.
+        let units = styled.text.utf8.count == styled.length ? [] : styled.text.utf16Units
         let starts = styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
         var (paragraphs, run) = ([Paragraph](), 0)
         for (index, paragraph) in starts.enumerated() {
             let range = paragraph.start..<max(paragraph.start, index + 1 < starts.count ? starts[index + 1].start : styled.length)
             guard !range.isEmpty else { continue }
-            var hasBiDiUnits = false
-            for offset in range {
-                let unit = CFStringGetCharacterFromInlineBuffer(&buffer, offset)
-                if unit >= 0x80, TextLayoutEngine.isBiDiCodeUnit(unit) { hasBiDiUnits = true }
-            }
             while run < runs.count, runs[run].range.upperBound <= range.lowerBound { run += 1 }
             let own = runs[run...].prefix { $0.range.lowerBound < range.upperBound }
             let hasInlineDecorations = own.contains { run in
@@ -106,7 +100,7 @@ public final class PreparedText: Sendable {
                     styled: paragraph, range: range, hasInlineDecorations: hasInlineDecorations,
                     backgroundInsets: CGSize(
                         width: insets.map(\.horizontal).max() ?? 0, height: insets.map(\.vertical).max() ?? 0),
-                    hasBiDiUnits: hasBiDiUnits))
+                    hasBiDiUnits: !units.isEmpty && units[range].contains(where: TextLayoutEngine.isBiDiCodeUnit)))
         }
         self.paragraphs = paragraphs
         retainedBytes =

@@ -287,9 +287,9 @@ public struct StyledParagraph: Equatable, Sendable {
 ///
 /// Coordinates are top-down in points (y increases downward), and ``range`` is in UTF-16 code units.
 public struct TextLine: Equatable, Sendable {
-    public let top: CGFloat
+    public private(set) var top: CGFloat
     /// Baseline y-coordinate measured from the layout's top edge, in points.
-    public let baseline: CGFloat
+    public private(set) var baseline: CGFloat
     /// Leading x-coordinate of the line's glyphs, including indent and alignment offset.
     public let x: CGFloat
     /// Visible width in points, excluding trailing whitespace.
@@ -325,6 +325,13 @@ public struct TextLine: Equatable, Sendable {
     var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
     public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
     var isJustified: Bool { flags & Self.justifiedFlag != 0 }
+
+    func moved(by distance: CGFloat) -> TextLine {
+        var line = self
+        line.top += distance
+        line.baseline += distance
+        return line
+    }
 
     init(
         top: CGFloat,

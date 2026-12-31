@@ -1,3 +1,4 @@
+import AquaText
 public import CoreGraphics
 import CoreVideo
 import Dispatch

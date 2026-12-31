@@ -8,7 +8,7 @@ struct LineBreaker {
     /// each line.
     private static let pieceLength = 2_048
 
-    /// How many characters after a place in a word can change whether a line can end there.
+    /// How many characters around a place can change how the text there is set, and whether a line can end there.
     private static let wordContext = 16
 
     /// How much wider than its room Core Text lets a line be, in points, as sums are rounded.
@@ -17,13 +17,23 @@ struct LineBreaker {
     /// Without this, Core Text can end lines too early in text of more than 10,240 characters.
     private static var typesetterOptions: CFDictionary { [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary }
 
-    private let prepared: PreparedText
-    private let options: TextLayoutOptions
-    private let units: [UInt16]
+    /// What the parts of a long text share, which the cores lay out at once.
+    private struct Source: Sendable {
+        let prepared: PreparedText
+        let width: CGFloat
+        let units: [UInt16]
+        /// Kept by Foundation if any character isn't ASCII, as finding one by its offset then takes long in Swift's own strings.
+        let text: String
+        var tables: [FontTable] = []
+        /// Which of the tables each run has.
+        var tableIndices: [Int] = []
+    }
+
+    private let source: Source
     private let string: NSString
-    private let width: CGFloat
     private var tokenizer: CFStringTokenizer?
     private var paragraphIndex = 0
+    private var direction: (range: Range<Int>, isRTL: Bool)?
     private var isFull = false
     private(set) var lines: [TextLine]
     private(set) var isTruncated = false
@@ -31,31 +41,74 @@ struct LineBreaker {
     private(set) var overhang: GlyphOverhang
 
     /// Goes on after `lines`, which have `overhang`.
-    init(_ prepared: PreparedText, width: CGFloat, after lines: [TextLine], overhang: GlyphOverhang) {
-        self.prepared = prepared
-        self.width = width
-        self.lines = lines
-        self.overhang = overhang
-        options = prepared.options
-        // Swift's strings take long to find a character by its offset if any isn't ASCII.
-        units = Array(prepared.text.utf16)
-        string = NSString(characters: units, length: units.count)
+    init(
+        _ prepared: PreparedText, width: CGFloat, after lines: [TextLine] = [], overhang: GlyphOverhang = GlyphOverhang()
+    ) {
+        let units = prepared.text.utf16Units
+        let isASCII = prepared.text.utf8.count == prepared.length
+        let text = isASCII ? prepared.text : NSString(characters: units, length: units.count) as String
+        var source = Source(prepared: prepared, width: width, units: units, text: text)
+        for run in prepared.runs {
+            let table = FontTable.table(for: run.font)
+            let index = source.tables.firstIndex { $0 === table }
+            source.tableIndices.append(index ?? source.tables.count)
+            if index == nil { source.tables.append(table) }
+        }
+        self.init(source, after: lines, overhang: overhang)
     }
 
-    mutating func addLines() {
+    private init(_ source: Source, after lines: [TextLine], overhang: GlyphOverhang) {
+        self.source = source
+        self.lines = lines
+        self.overhang = overhang
+        string = source.text as NSString
+    }
+
+    private var prepared: PreparedText { source.prepared }
+    private var options: TextLayoutOptions { source.prepared.options }
+    private var units: [UInt16] { source.units }
+    private var width: CGFloat { source.width }
+
+    /// Each core lays out about `partLength` characters at once, which takes it a tenth of a millisecond or more.
+    mutating func addLines(partLength: Int = 16_384) {
         let start = lines.last?.range.upperBound ?? 0
-        for (index, paragraph) in prepared.paragraphs.enumerated() where paragraph.range.upperBound > start {
-            paragraphIndex = index
-            var range = max(start, paragraph.range.lowerBound)..<paragraph.range.upperBound
-            // Each by itself, as in Core Text the text before it can change where its lines end.
-            while !range.isEmpty, !isFull {
-                let last = units[range].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator) ?? range.upperBound - 1
-                let part = range.lowerBound..<adjusted(last + 1, from: range.lowerBound, limit: range.upperBound)
-                addLines(
-                    of: part, isRTL: paragraph.hasBiDiUnits ? TextLayoutEngine.paragraphIsRTL(string, startingAt: part.lowerBound) : nil)
-                range = part.upperBound..<range.upperBound
-            }
+        let starts = options.maximumNumberOfLines > 0 ? [start] : partStarts(from: start, length: partLength)
+        guard starts.count > 1 else { return addLines(from: start, to: prepared.length) }
+        // Where a line ends only depends on where it starts. So the cores lay out parts of a long text at once, from places
+        // where a line can start, and each part goes on from the first of its lines that the one before it comes to.
+        let ends = starts.dropFirst() + [prepared.length]
+        let parts = concurrentMap(Array(zip(starts, ends))) { [source, lines, overhang] part in
+            var source = source
+            // Cores that count the references to one object wait for each other.
+            source.tables = source.tables.map { $0.copy() }
+            var breaker = LineBreaker(source, after: part.0 == start ? lines : [], overhang: overhang)
+            breaker.addLines(from: part.0, to: part.1)
+            return breaker
         }
+        self = parts[0]
+        for (part, end) in zip(parts, ends).dropFirst() { join(part, to: end) }
+    }
+
+    private func partStarts(from start: Int, length: Int) -> [Int] {
+        [start] + stride(from: start + length, to: prepared.length, by: length).compactMap { offset in
+            let part = units[offset..<min(offset + length, prepared.length - 1)]
+            return part.firstIndex { $0 == 0x20 || $0 == 0x0A }.map { $0 + 1 }
+        }
+    }
+
+    /// Goes on with the lines of `part`, which is the text up to `end`, from where the lines so far meet one of them.
+    private mutating func join(_ part: LineBreaker, to end: Int) {
+        overhang.formMax(part.overhang)
+        // Not its first line, which was set without the one before it.
+        var index = 1
+        func meets(_ start: Int) -> Bool {
+            while index < part.lines.count, part.lines[index].range.lowerBound < start { index += 1 }
+            return index < part.lines.count && part.lines[index].range.lowerBound == start
+        }
+        addLines(from: lines.last?.range.upperBound ?? 0, to: end, until: meets)
+        guard let last = lines.last, meets(last.range.upperBound) else { return }
+        let distance = last.bottom - part.lines[index - 1].bottom
+        lines += part.lines[index...].lazy.map { $0.moved(by: distance) }
     }
 
     private var paragraph: PreparedText.Paragraph { prepared.paragraphs[paragraphIndex] }
@@ -66,33 +119,43 @@ struct LineBreaker {
 
     private func room(at start: Int) -> CGFloat { max(1, width - indent(at: start)) }
 
-    /// `isRTL` is the direction of all of `range`, or `nil` if no text in it runs from right to left.
-    private mutating func addLines(of range: Range<Int>, isRTL: Bool?) {
-        // Letters depend on those before them, so each piece starts with the last line.
-        var (start, context, length) = (range.lowerBound, range.lowerBound, Self.pieceLength)
-        while start < range.upperBound, !isFull {
-            if isRTL == nil, let line = lineOfLetters(from: start, in: range) {
+    /// Adds the lines from `start` on, until one starts at `end` or after it, or where `isEnd` says.
+    private mutating func addLines(from start: Int, to end: Int, until isEnd: (Int) -> Bool = { _ in false }) {
+        var (start, length) = (start, Self.pieceLength)
+        while start < end, !isFull, !isEnd(start) {
+            while paragraph.range.upperBound <= start { paragraphIndex += 1 }
+            if !paragraph.hasBiDiUnits, let line = lineOfLetters(from: start) {
                 add(start..<line.end, line.size, isRTL: false)
-                (start, context) = (line.end, endsLine(line.end) ? line.end : start)
+                start = line.end
                 continue
             }
-            var end = range.upperBound
-            if start + length < end { end = max(start + 1, TextLayoutEngine.clusterRange(in: string, at: start + length).location) }
+            // Letters depend on those before them. Each text line is set by itself, as in Core Text the text before it can
+            // change where its lines end.
+            var context = start
+            while start - context < Self.wordContext, !startsTextLine(context) { context -= 1 }
+            if context < start { context = TextLayoutEngine.clusterRange(in: string, at: context).location }
+            var pieceEnd = min(start + length, paragraph.range.upperBound)
+            let textLineEnd = units[start..<pieceEnd].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+                .map { adjusted($0 + 1, from: start, limit: paragraph.range.upperBound) }
+            let isCut = textLineEnd == nil && pieceEnd < paragraph.range.upperBound
+            if isCut { pieceEnd = max(start + 1, TextLayoutEngine.clusterRange(in: string, at: pieceEnd).location) }
+            pieceEnd = textLineEnd ?? pieceEnd
+            let isRTL = paragraph.hasBiDiUnits ? isRTL(at: start) : nil
             let text = StyledText.attributedSlice(
-                of: string, range: context..<end, runs: prepared.runs,
+                of: string, range: context..<pieceEnd, runs: prepared.runs,
                 baseWritingDirection: isRTL.map { $0 ? .rightToLeft : .leftToRight })
             let typesetter =
                 CTTypesetterCreateWithAttributedStringAndOptions(text, Self.typesetterOptions)
                 ?? CTTypesetterCreateWithAttributedString(text)
             var ends: [Int] = []
             var next = start
-            while next < end {
+            while next < pieceEnd {
                 let room = options.wraps ? room(at: next) : .greatestFiniteMagnitude
                 next += max(1, CTTypesetterSuggestLineBreak(typesetter, next - context, room))
-                next = adjusted(next, from: ends.last ?? start, limit: end)
+                next = adjusted(next, from: ends.last ?? start, limit: pieceEnd)
                 ends.append(next)
             }
-            if end < range.upperBound {
+            if isCut {
                 // The text after the cut can change where the last line ends, and the one before it.
                 ends.removeLast(min(2, ends.count))
                 guard !ends.isEmpty else {
@@ -100,14 +163,26 @@ struct LineBreaker {
                     continue
                 }
             }
-            let origin = context
-            for end in ends where !isFull {
-                let line = CTTypesetterCreateLine(typesetter, CFRange(location: start - origin, length: end - start))
-                add(start..<end, LineSize(of: line, isRTL: isRTL ?? false), isRTL: isRTL ?? false)
-                (start, context) = (end, endsLine(end) ? end : start)
+            for lineEnd in ends where start < end && !isFull && !isEnd(start) {
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: start - context, length: lineEnd - start))
+                add(start..<lineEnd, LineSize(of: line, isRTL: isRTL ?? false), isRTL: isRTL ?? false)
+                start = lineEnd
             }
             length = Self.pieceLength
         }
+    }
+
+    private func startsTextLine(_ offset: Int) -> Bool { offset == paragraph.range.lowerBound || endsLine(offset) }
+
+    /// The direction of the text line that `offset` is in.
+    private mutating func isRTL(at offset: Int) -> Bool {
+        if let direction, direction.range.contains(offset) { return direction.isRTL }
+        let before = units[paragraph.range.lowerBound..<offset].lastIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+        let start = before.map { $0 + 1 } ?? paragraph.range.lowerBound
+        let end = units[offset..<paragraph.range.upperBound].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+        let isRTL = TextLayoutEngine.paragraphIsRTL(string, startingAt: start)
+        direction = (start..<(end.map { $0 + 1 } ?? paragraph.range.upperBound), isRTL)
+        return isRTL
     }
 
     /// Where the line from `start` ends that Core Text ends at `end`.
@@ -132,39 +207,49 @@ struct LineBreaker {
         return first > start && units[first - 1] == 0x20 ? first : end
     }
 
+    private static func isPlainLetter(_ unit: UInt16) -> Bool {
+        (0x61...0x7A).contains(unit) || (0x41...0x5A).contains(unit) || (0x30...0x39).contains(unit)
+    }
+
     private func endsLine(_ offset: Int) -> Bool { TextLayoutEngine.endsLine(units[offset - 1]) }
 
     /// The line from `start`, if adding up its letters tells where it ends. Core Text adds them up too, but takes long to find
     /// out how wide each is.
-    private mutating func lineOfLetters(from start: Int, in range: Range<Int>) -> (end: Int, size: LineSize)? {
+    private mutating func lineOfLetters(from start: Int) -> (end: Int, size: LineSize)? {
         // In the middle of a word, a letter that depends on the one before it, as after a raised colon, is another one at the
         // start of a line.
-        let table = FontTable.table(for: prepared.runs[StyledRun.firstIndex(endingAfter: start, in: prepared.runs)].font)
-        guard start == range.lowerBound || units[start - 1] == 0x20
+        let table = source.tables[source.tableIndices[StyledRun.firstIndex(endingAfter: start, in: prepared.runs)]]
+        let limit = paragraph.range.upperBound
+        guard startsTextLine(start) || units[start - 1] == 0x20
                 || table.isLetter(units[start]) && (table.isLetter(units[start - 1]) || units[start - 1] >= 0x7F),
-            let (line, word) = addUp(start..<range.upperBound, room: options.wraps ? room(at: start) : .infinity),
+            let (line, word) = addUp(start..<limit, room: options.wraps ? room(at: start) : .infinity),
             line.end > start
         else { return nil }
-        if line.end == range.upperBound || endsLine(line.end) {
-            return (endsLine(line.end) ? adjusted(line.end, from: start, limit: range.upperBound) : line.end, line.size)
+        if line.end == limit || endsLine(line.end) {
+            return (endsLine(line.end) ? adjusted(line.end, from: start, limit: limit) : line.end, line.size)
         }
-        guard var end = lineEnd(from: start, before: line.end, in: range) else { return nil }
+        // Between two words of plain letters, a line always ends at the space. Asking the tokenizer took half of the time.
+        let isInWord =
+            units[word.start...line.end].allSatisfy(Self.isPlainLetter)
+            && (word.start == start || word.start > start + 1 && Self.isPlainLetter(units[word.start - 2]))
+        guard var end = isInWord ? word.start : lineEnd(from: start, before: line.end) else { return nil }
         // A word wider than the line is parted between any two letters.
         if end == start { return units[line.end - 1] < 0x7F && units[line.end] < 0x7F ? line : nil }
-        end = adjusted(end, from: start, limit: range.upperBound)
+        end = adjusted(end, from: start, limit: limit)
         return end == word.start ? word : addUp(start..<end, room: .infinity).map { (end, $0.line.size) }
     }
 
     /// Where the line from `start` ends if the character at `offset` doesn't fit: after it if that is a space, or else at the
     /// last place where Apple's tokenizer ends lines. Returns `nil` if only Core Text can tell.
-    private mutating func lineEnd(from start: Int, before offset: Int, in range: Range<Int>) -> Int? {
+    private mutating func lineEnd(from start: Int, before offset: Int) -> Int? {
+        let limit = paragraph.range.upperBound
         var end = offset
-        while end < range.upperBound, units[end] == 0x20 { end += 1 }
+        while end < limit, units[end] == 0x20 { end += 1 }
         // Others may go with the spaces.
-        if end > offset { return end < range.upperBound && FontTable.isInvisibleAtLineEnd(units[end]) && !endsLine(end + 1) ? nil : end }
+        if end > offset { return end < limit && FontTable.isInvisibleAtLineEnd(units[end]) && !endsLine(end + 1) ? nil : end }
         // With the letter before it, as a hyphen inside a word isn't like one that begins it.
-        let first = max(range.lowerBound, start - 1)
-        let line = CFRange(location: first, length: min(range.upperBound, offset + Self.wordContext) - first)
+        let first = startsTextLine(start) ? start : start - 1
+        let line = CFRange(location: first, length: min(limit, offset + Self.wordContext) - first)
         if let tokenizer { CFStringTokenizerSetString(tokenizer, string, line) } else {
             tokenizer = CFStringTokenizerCreate(nil, string, line, kCFStringTokenizerUnitLineBreak, nil)
         }
@@ -181,30 +266,51 @@ struct LineBreaker {
         var word = (start: offset, size: size)
         var runIndex = StyledRun.firstIndex(endingAfter: offset, in: prepared.runs)
         while offset < range.upperBound {
-            let run = prepared.runs[runIndex]
-            let table = FontTable.table(for: run.font)
-            guard let pairs = table.pairs, run.style.tracking == 0, run.style.baselineOffset == 0 else { return nil }
-            let (end, afterRun) = (min(range.upperBound, run.range.upperBound), unitAfterRun(runIndex))
+            let table = source.tables[source.tableIndices[runIndex]]
+            guard let pairs = table.pairs, prepared.runs[runIndex].style.tracking == 0,
+                prepared.runs[runIndex].style.baselineOffset == 0
+            else { return nil }
+            let (runEnd, afterRun) = (prepared.runs[runIndex].range.upperBound, unitAfterRun(runIndex))
+            let end = min(range.upperBound, runEnd)
             var hasLetters = false
             while offset < end {
-                let unit = units[offset]
-                let next = offset + 1 < run.range.upperBound ? units[offset + 1] : afterRun
-                let isLineBreak = TextLayoutEngine.endsLine(unit)
-                var advance = isLineBreak ? 0 : pairs[unit, next]
-                if advance == nil, table.isLetter(unit) {
-                    advance = piece(at: offset + 1, limit: .max)?.advances[0]
-                    guard advance != nil else { return nil }
+                // Most of any text, so its sums are kept in registers.
+                var (x, visible, advance) = (size.fullWidth, size.width, CGFloat.nan)
+                while offset < end {
+                    let unit = units[offset]
+                    advance = pairs[unit, offset + 1 < runEnd ? units[offset + 1] : afterRun]
+                    guard x + advance <= room + Self.tolerance else { break }
+                    if !hasLetters { size.add(table) }
+                    hasLetters = true
+                    x += advance
+                    offset += 1
+                    if unit == 0x20 {
+                        (size.fullWidth, size.width) = (x, visible)
+                        word = (offset, size)
+                    } else {
+                        visible = x
+                    }
                 }
-                if let advance {
-                    guard size.add(advance, isSpace: isLineBreak || unit == 0x20, room: room) else { return ((offset, size), word) }
+                (size.fullWidth, size.width) = (x, visible)
+                if offset == end { break }
+                if !advance.isNaN { return ((offset, size), word) }
+
+                let unit = units[offset]
+                if TextLayoutEngine.endsLine(unit) {
+                    if !hasLetters { size.add(table) }
+                    return ((offset + 1, size), word)
+                }
+                if table.isLetter(unit) {
+                    // It depends on what follows it.
+                    guard let piece = piece(at: offset + 1, limit: .max) else { return nil }
+                    guard size.add(piece.advances[0], isSpace: unit == 0x20, room: room) else { return ((offset, size), word) }
                     if !hasLetters { size.add(table) }
                     hasLetters = true
                     offset += 1
                     if unit == 0x20 { word = (offset, size) }
-                    if isLineBreak { return ((offset, size), word) }
                     continue
                 }
-                if let attachment = run.style.attachment {
+                if let attachment = prepared.runs[runIndex].style.attachment {
                     guard size.add(attachment, room: room) else { return ((offset, size), word) }
                     offset += 1
                     continue
@@ -231,16 +337,14 @@ struct LineBreaker {
     }
 
     private func isOneFont(_ index: Int, _ other: Int) -> Bool {
-        let (run, other) = (prepared.runs[index], prepared.runs[other])
-        return run.style.attachment == nil && other.style.attachment == nil
-            && FontTable.table(for: run.font) === FontTable.table(for: other.font)
+        source.tableIndices[index] == source.tableIndices[other] && prepared.runs[index].style.attachment == nil && prepared.runs[other].style.attachment == nil
     }
 
     /// The character at `offset` and those after it whose widths depend on more than the next one, as Core Text sets them. What
     /// they measure is up to `limit`. Returns `nil` if there are many, or if one is a space that isn't plain.
     private func piece(at offset: Int, limit: Int) -> FontTable.Piece? {
         let runIndex = StyledRun.firstIndex(endingAfter: offset, in: prepared.runs)
-        let table = FontTable.table(for: prepared.runs[runIndex].font)
+        let table = source.tables[source.tableIndices[runIndex]]
         func isInFont(_ other: Int) -> Bool {
             guard units.indices.contains(other) else { return false }
             return prepared.runs[runIndex].range.contains(other)
@@ -365,6 +469,18 @@ struct LineBreaker {
             metrics.formMax(LineFontMetrics(ascent: Float(a), descent: Float(d), leading: Float(l)))
         }
         return metrics
+    }
+}
+
+extension String {
+    /// Copied at once, as going through `utf16` takes several times as long.
+    var utf16Units: [UInt16] {
+        let string = self as CFString
+        let length = CFStringGetLength(string)
+        return [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
+            CFStringGetCharacters(string, CFRange(location: 0, length: length), buffer.baseAddress)
+            count = length
+        }
     }
 }
 
