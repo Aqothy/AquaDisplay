@@ -224,18 +224,11 @@
                 if hasSelection { menu.addItem(.separator()) }
             }
             if hasSelection {
-                let lookUpItem = NSMenuItem(
-                    title: "Look Up", action: #selector(lookUp(_:)), keyEquivalent: "")
-                lookUpItem.target = self
-                menu.addItem(lookUpItem)
-
-                let copyItem = NSMenuItem(
-                    title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-                copyItem.target = self
-                menu.addItem(copyItem)
-
-                if let provider = menuActions, let context = controller.selectionContext() {
-                    for custom in provider(context) {
+                for (title, action) in [("Look Up", #selector(lookUp(_:))), ("Copy", #selector(copy(_:)))] {
+                    menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+                }
+                if let context = controller.selectionContext() {
+                    for custom in menuActions?(context) ?? [] {
                         let item = Self.menuItem(title: custom.title, action: custom.action)
                         if let symbol = custom.systemImage {
                             item.image = NSImage(
@@ -245,10 +238,7 @@
                     }
                 }
                 menu.addItem(.separator())
-                let shareItem = LazySelectionShareItem { [weak self] in
-                    self?.controller.selectedText() ?? ""
-                }
-                let sharePicker = NSSharingServicePicker(items: [shareItem])
+                let sharePicker = NSSharingServicePicker(items: [controller.selectedText()])
                 menu.addItem(sharePicker.standardShareMenuItem)
             }
             return menu
@@ -282,12 +272,8 @@
         }
 
         public override func keyDown(with event: NSEvent) {
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if !modifiers.contains(.command), !modifiers.contains(.control),
-                !modifiers.contains(.option),
-                event.charactersIgnoringModifiers == " "
-            {
-                scrollBy(deltaY: pageScrollDistance * (modifiers.contains(.shift) ? -1 : 1))
+            if event.modifierFlags.isDisjoint(with: [.command, .control, .option]), event.charactersIgnoringModifiers == " " {
+                scrollBy(event.modifierFlags.contains(.shift) ? -pageScrollDistance : pageScrollDistance)
                 return
             }
             didHandleKeyCommand = false
@@ -297,56 +283,29 @@
             }
         }
 
+        /// A scroll view does few of these itself.
         public override func doCommand(by selector: Selector) {
+            didHandleKeyCommand = true
             switch selector {
-            case #selector(moveUp(_:)), #selector(moveDown(_:)),
-                #selector(pageUp(_:)), #selector(pageDown(_:)),
-                #selector(scrollPageUp(_:)), #selector(scrollPageDown(_:)),
-                #selector(scrollToBeginningOfDocument(_:)), #selector(scrollToEndOfDocument(_:)),
-                #selector(moveToBeginningOfDocument(_:)), #selector(moveToEndOfDocument(_:)):
-                didHandleKeyCommand = true
-                perform(selector, with: nil)
-            case #selector(cancelOperation(_:)):
-                if controller.hasNonEmptySelection {
-                    didHandleKeyCommand = true
-                    controller.setSelection(nil)
-                }
-            default:
-                break
+            case #selector(moveUp(_:)): scrollBy(-Self.lineScrollDistance)
+            case #selector(moveDown(_:)): scrollBy(Self.lineScrollDistance)
+            case #selector(pageUp(_:)), #selector(scrollPageUp(_:)): scrollBy(-pageScrollDistance)
+            case #selector(pageDown(_:)), #selector(scrollPageDown(_:)): scrollBy(pageScrollDistance)
+            case #selector(scrollToBeginningOfDocument(_:)), #selector(moveToBeginningOfDocument(_:)): setViewportTop(0)
+            case #selector(scrollToEndOfDocument(_:)), #selector(moveToEndOfDocument(_:)): controller.jumpToEnd()
+            case #selector(cancelOperation(_:)) where controller.hasNonEmptySelection: controller.setSelection(nil)
+            default: didHandleKeyCommand = false
             }
         }
 
         public override func insertText(_ insertString: Any) {}
-
-        public override func moveUp(_ sender: Any?) { scrollBy(deltaY: -Self.lineScrollDistance) }
-        public override func moveDown(_ sender: Any?) { scrollBy(deltaY: Self.lineScrollDistance) }
-        public override func pageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
-        public override func pageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
-        public override func scrollPageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
-        public override func scrollPageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
-        public override func scrollToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func scrollToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd()
-        }
-        public override func moveToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func moveToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd()
-        }
-
-        public override func cancelOperation(_ sender: Any?) {
-            if controller.hasNonEmptySelection {
-                controller.setSelection(nil)
-            } else {
-                nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender)
-            }
-        }
 
         private var pageScrollDistance: CGFloat {
             guard let viewport, let scrollView = enclosingScrollView else { return 0 }
             return max(scrollView.verticalLineScroll, viewport.visibleHeight - scrollView.verticalPageScroll)
         }
 
-        private func scrollBy(deltaY: CGFloat) {
+        private func scrollBy(_ deltaY: CGFloat) {
             guard let viewport else { return }
             setViewportTop(min(max(0, viewportTop + deltaY), controller.endTop(viewport)))
         }
@@ -382,23 +341,10 @@
                 linkToolTip = toolTip == nil ? address : nil
                 toolTip = linkToolTip
             }
-
-            guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
-                let entry = controller.preparedEntry(forItemAt: index),
-                let selectable = entry.content as? any SelectablePreparedItem,
-                let local = controller.localPoint(
-                    for: point, inItemAt: index, entry: entry, scrollX: regionScrollX, strict: true)
-            else {
-                NSCursor.arrow.set()
-                return
+            let isOnText = controller.textItem(at: point, scrollX: regionScrollX).map {
+                controller.isSelectable(at: $0.index) && $0.content.containsSelectablePoint($0.point)
             }
-            if selectable.link(at: local) != nil {
-                NSCursor.pointingHand.set()
-            } else if controller.isSelectable(at: index), selectable.containsSelectablePoint(local) {
-                NSCursor.iBeam.set()
-            } else {
-                NSCursor.arrow.set()
-            }
+            (address != nil ? NSCursor.pointingHand : isOnText == true ? .iBeam : .arrow).set()
         }
 
         /// Copies the currently selected plain text to the general pasteboard.
@@ -470,23 +416,6 @@
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {
             controller.hasSelectionRect(near: point, scrollX: regionScrollX)
-        }
-    }
-
-    @MainActor
-    private final class LazySelectionShareItem: NSObject, @MainActor NSPasteboardWriting {
-        private let resolve: @MainActor () -> String
-
-        init(_ resolve: @escaping @MainActor () -> String) {
-            self.resolve = resolve
-        }
-
-        func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
-            [.string]
-        }
-
-        func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-            type == .string ? resolve() : nil
         }
     }
 

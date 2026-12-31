@@ -37,29 +37,9 @@ public struct DisplaySelection: Hashable, Sendable {
     public var isEmpty: Bool { anchor == focus }
 }
 
-/// Snapshot of the current selection passed to custom `menuActions` providers.
+/// The selection that a custom `menuActions` item is for.
 public struct DisplaySelectionContext: Sendable {
-    /// The selected text as Copy puts it on the pasteboard (see
-    /// ``DisplayController/selectedText()``).
+    /// The selected text as Copy puts it on the pasteboard, by ``DisplayController/selectedText()``.
     public let selectedText: String
     public let selection: DisplaySelection
-    public let itemIDs: [String]
-    /// Deduplicated ``DisplayItem/groupID`` values in document order across selected items.
-    public let groupIDs: [String]
-    /// Deduplicated non-`nil` ``DisplayItem/selectionGroupID`` values in document order.
-    public let selectionGroupIDs: [String]
-
-    public init(
-        selectedText: String,
-        selection: DisplaySelection,
-        itemIDs: [String],
-        groupIDs: [String],
-        selectionGroupIDs: [String]
-    ) {
-        self.selectedText = selectedText
-        self.selection = selection
-        self.itemIDs = itemIDs
-        self.groupIDs = groupIDs
-        self.selectionGroupIDs = selectionGroupIDs
-    }
 }

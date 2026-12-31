@@ -220,10 +220,6 @@ struct DisplayControllerTests {
                 focus: TextPosition(itemID: "a", offset: 5)))
         controller.selectCurrentGroup()
         #expect(controller.selectedText() == "First message line one\nFirst message line two")
-
-        let ctx = try #require(controller.selectionContext())
-        #expect(ctx.selectionGroupIDs == ["g1"])
-        #expect(ctx.itemIDs == ["a", "b"])
     }
 
     @Test func selectingTextStopsBottomFollowingUntilReaderReturnsToEnd() {
@@ -577,24 +573,6 @@ struct DisplayControllerTests {
         topHost.viewport = DisplayViewport(size: CGSize(width: 360, height: 400))
         topCtrl.viewportDidChange()
         #expect(topHost.viewportTop == 0)
-    }
-
-    @Test func selectionContextListsOnlyItemsWithSelectedText() throws {
-        let selCtrl = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
-        selCtrl.setItems([
-            TestTextItem(id: "s0", text: "alpha", groupID: "g0"),
-            TestTextItem(id: "s1", text: "", groupID: "g1"),
-            TestTextItem(id: "s2", text: "skip", groupID: "g2", isSelectable: false),
-            TestTextItem(id: "s3", text: "beta", groupID: "g3"),
-            TestTextItem(id: "s4", text: "gamma", groupID: "g4"),
-        ])
-        selCtrl.setSelection(
-            DisplaySelection(
-                anchor: TextPosition(itemID: "s0", offset: 5),
-                focus: TextPosition(itemID: "s4", offset: 0)))
-        let ctx = try #require(selCtrl.selectionContext())
-        #expect(ctx.itemIDs == ["s3"])
-        #expect(ctx.groupIDs == ["g3"])
     }
 
     @Test func updateItemsFarApartWithSelectAllNotifiesOnceAndUpdatesSelection() {

@@ -563,15 +563,15 @@ struct ColumnsTestItem: SelectableDisplayItem, Equatable {
     ) -> any DisplayPreparedItem {
         let width = constraint.width / CGFloat(columns.count)
         var segments: [TextSegment] = []
-        for (index, column) in columns.enumerated() {
-            let layout = TextLayoutEngine.layout(StyledText(column, font: .system()), width: width - 12)
+        let layouts = columns.map { TextLayoutEngine.layout(StyledText($0, font: .system()), width: width - 12) }
+        let height = layouts.map(\.size.height).max() ?? 1
+        for (index, layout) in layouts.enumerated() {
             let x = CGFloat(index) * width
             segments.append(
                 TextSegment(
                     layout: layout, origin: CGPoint(x: x, y: 0), start: segments.last.map { $0.end + 1 } ?? 0,
-                    hitRect: hasHitRects ? CGRect(x: x, y: 0, width: width, height: layout.size.height) : nil))
+                    hitRect: hasHitRects ? CGRect(x: x, y: 0, width: width, height: height) : nil))
         }
-        let height = segments.map(\.layout.size.height).max() ?? 1
         return Prepared(
             textSegments: segments, selectableString: text, size: CGSize(width: constraint.width, height: height))
     }
