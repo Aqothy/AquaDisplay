@@ -22,14 +22,6 @@ final class RasterQueue {
 
     private final class Inbox: Sendable {
         let items = Mutex<[Finished]>([])
-
-        func add(_ finished: Finished) async {
-            let isFirst = items.withLock { items in
-                items.append(finished)
-                return items.count == 1
-            }
-            if isFirst { await RasterQueue.shared.drain() }
-        }
     }
 
     private var waiting: [Int: Job] = [:]
@@ -46,28 +38,17 @@ final class RasterQueue {
         pump()
     }
 
-    /// Draws `bands` before it returns. Those that take longer than `budget` are shown later.
-    func draw(_ bands: [(band: DisplayBandLayer, raster: BandRaster)], within budget: FrameBudget) {
-        let first = nextToken + 1
-        nextToken += bands.count
-        for (token, job) in zip(first..., bands) {
-            running[token] = Job(band: job.band, generation: job.band.generation, raster: job.raster, priority: 0)
-        }
-        let finished = budget.map(Array(zip(first..., bands.map(\.raster)))) { token, raster in
-            Finished(token: token, bitmap: BandRasterizer.bitmap(raster))
-        } late: { [inbox] finished in
-            Task { await inbox.add(finished) }
-        }
-        for (job, result) in zip(bands, finished) where result == nil { job.band.lateGeneration = job.band.generation }
-        show(finished.compactMap(\.self))
-    }
-
     private func pump() {
         while running.count < concurrency, let (token, job) = takeNearest() {
             running[token] = job
             let raster = job.raster
             Task.detached(priority: .userInitiated) { [inbox] in
-                await inbox.add(Finished(token: token, bitmap: BandRasterizer.bitmap(raster)))
+                let finished = Finished(token: token, bitmap: BandRasterizer.bitmap(raster))
+                let isFirst = inbox.items.withLock { items in
+                    items.append(finished)
+                    return items.count == 1
+                }
+                if isFirst { await RasterQueue.shared.drain() }
             }
         }
     }
@@ -102,11 +83,6 @@ final class RasterQueue {
             defer { items.removeAll(keepingCapacity: true) }
             return items
         }
-        show(finished)
-        pump()
-    }
-
-    private func show(_ finished: [Finished]) {
         var dropped: [BandBitmap] = []
         for item in finished {
             guard let job = running.removeValue(forKey: item.token), let band = job.band,
@@ -118,5 +94,6 @@ final class RasterQueue {
             band.show(item.bitmap, generation: job.generation)
         }
         BandRasterizer.recycleOffMain(consume dropped)
+        pump()
     }
 }

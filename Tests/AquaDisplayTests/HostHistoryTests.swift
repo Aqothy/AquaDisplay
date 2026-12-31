@@ -52,8 +52,6 @@ struct HostHistoryTests {
         let seed: UInt64
         var steps: [Step]
         var pinsToEnd: Bool { seed.isMultiple(of: 2) }
-        /// No frame waits for anything while the reader scrolls.
-        var isAlwaysLate: Bool { seed % 4 == 3 }
         /// Every item is where it is in an interface from left to right, with which it is compared.
         var isRightToLeft: Bool { seed % 3 == 1 }
     }
@@ -219,7 +217,6 @@ struct HostHistoryTests {
     /// Runs `program` and returns the first way the host differs from a new one, if any.
     private static func failure(in program: Program) async -> String? {
         let controller = makeController(program)
-        if program.isAlwaysLate { controller.frameShare = 0 }
         var size = CGSize(width: 420, height: 420)
         var insets: (top: CGFloat, bottom: CGFloat) = (0, 0)
         let rig = HostRig(controller: controller, size: size, isRightToLeft: program.isRightToLeft)

@@ -8,7 +8,7 @@ extension PreparedEntry {
 }
 
 struct PreparedCache: Sendable {
-    // A chat of 10 MB. A huge message can take longer to lay out again than a frame waits, which leaves it empty.
+    // Rows far from the view are laid out again before they come back into it.
     static let byteBudget = 64 * 1024 * 1024
 
     private(set) var entries: [String: PreparedEntry] = [:]

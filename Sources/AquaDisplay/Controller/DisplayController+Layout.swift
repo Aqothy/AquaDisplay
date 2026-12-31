@@ -140,60 +140,32 @@ extension DisplayController {
         preparedCache[items[index].id]
     }
 
-    /// What a frame waits for its layout.
-    var layoutBudget: FrameBudget { budget(\.layout) }
-    /// What a frame waits for its drawing.
-    var drawingBudget: FrameBudget { budget(\.drawing) }
-
-    /// Shared by all placements of a frame, as one can cause others.
-    private func budget(_ part: WritableKeyPath<FrameBudgets, FrameBudget?>) -> FrameBudget {
-        guard isLiveScrolling else { return .unlimited }
-        if let budget = frameBudgets[keyPath: part] { return budget }
-        let budget = FrameBudget.seconds(frameShare / Double(host?.maximumFramesPerSecond ?? 60))
-        frameBudgets[keyPath: part] = budget
-        // Runs once the frame is done.
-        Task { frameBudgets[keyPath: part] = nil }
-        return budget
-    }
-
-    /// Lays out what is in view before it is shown. What takes longer than `budget` is shown later. Without one, waits for
-    /// all, even for what an earlier frame didn't wait for.
-    func ensureVisibleItemsReady(in visible: CGRect, within budget: FrameBudget? = nil) {
+    /// Lays out what is in view before it is shown, however long that takes: the reader never sees an empty item.
+    func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         defer { shownFor = (layout.constraint(forViewportWidth: viewportWidth), appearance.themeVersion) }
         let indices = layout.indices(overlapping: visible)
         guard !indices.isEmpty, !isPrepared(indices) else { return }
 
-        let expandables = indices.compactMap { i -> (source: any ExpandableDisplayItem, version: Int)? in
-            guard budget == nil || !lateItems.contains(items[i].id) else { return nil }
-            return (items[i] as? any ExpandableDisplayItem).map { ($0, itemVersions[i]) }
+        let expandables = indices.compactMap {
+            i -> (index: Int, source: any ExpandableDisplayItem, version: Int)? in
+            (items[i] as? any ExpandableDisplayItem).map { (i, $0, itemVersions[i]) }
         }
         if !expandables.isEmpty {
-            let expanded = (budget ?? .unlimited).map(expandables) { [context] in
-                ExpandedBatchItem(
-                    source: $0.source, sourceVersion: $0.version, items: $0.source.expand(context: context), prepared: nil)
-            } late: { [weak self] late in
-                Task { @MainActor in
-                    self?.showLate(late.source.id) { $0.applyExpandedItems([late], shouldSchedule: false) }
-                }
+            let ctx = context
+            let expandedItems = concurrentMap(expandables.map(\.source)) { $0.expand(context: ctx) }
+            let batch = zip(expandables, expandedItems).map {
+                ExpandedBatchItem(source: $0.source, sourceVersion: $0.version, items: $1, prepared: nil)
             }
-            for (expandable, result) in zip(expandables, expanded) where result == nil { lateItems.insert(expandable.source.id) }
-            applyExpandedItems(expanded.compactMap(\.self), shouldSchedule: false)
+            applyExpandedItems(batch, shouldSchedule: false)
         }
         let currentMinY = host.map { $0.viewportTop - ($0.viewport?.topInset ?? 0) } ?? visible.minY
         let updatedRect = CGRect(
             x: visible.minX, y: currentMinY, width: visible.width, height: visible.height)
         let visibleIndices = layout.indices(overlapping: updatedRect)
         if !visibleIndices.isEmpty {
-            prepareNow(visibleIndices, within: budget)
+            prepareNow(visibleIndices)
         }
-    }
-
-    /// `show` is for what a frame didn't wait for, which can be out of date by now.
-    private func showLate(_ itemID: String, _ show: (DisplayController) -> Void) {
-        lateItems.remove(itemID)
-        show(self)
-        requestPlacement()
     }
 
     /// Lays out the items in view without waiting for the queue.
@@ -208,30 +180,22 @@ extension DisplayController {
             height: viewport.visibleHeight + viewport.topInset)
     }
 
-    private func prepareNow(_ indices: [Int], within budget: FrameBudget? = nil) {
+    private func prepareNow(_ indices: [Int]) {
         var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
         for i in indices {
             let item = items[i]
             guard !(item is any ExpandableDisplayItem),
-                preparedCache[item.id]?.key != currentKey(forItemAt: i), budget == nil || !lateItems.contains(item.id)
+                preparedCache[item.id]?.key != currentKey(forItemAt: i)
             else { continue }
             targets.append((i, prepareRequest(forItemAt: i)))
         }
         guard !targets.isEmpty else { return }
-        let prepared = (budget ?? .unlimited).map(targets) {
-            $0.request.prepare()
-        } late: { [weak self] late in
-            Task { @MainActor in self?.showLate(late.itemID) { $0.storePreparedItem(late) } }
-        }
+        let prepared = concurrentMap(targets) { $0.request.prepare() }
         var updates: [(index: Int, size: CGSize)] = []
         var unseen: Set<Int> = []
         updates.reserveCapacity(prepared.count)
         var discarded: [PreparedEntry] = []
         for (target, entry) in zip(targets, prepared) {
-            guard let entry else {
-                lateItems.insert(target.request.item.id)
-                continue
-            }
             let old = preparedCache.insert(entry)
             if isUnseen(old, before: entry) { unseen.insert(target.index) }
             if let old { discarded.append(old) }
@@ -554,7 +518,6 @@ extension DisplayController {
 
     private func job(for index: Int, priority: Int) -> LayoutQueue.Job? {
         let item = items[index]
-        guard !lateItems.contains(item.id) else { return nil }
         if let exp = item as? any ExpandableDisplayItem {
             let constraint = layout.constraint(forViewportWidth: viewportWidth)
             return .init(
@@ -596,7 +559,7 @@ extension DisplayController {
         }
     }
 
-    private struct ExpandedBatchItem: Sendable {
+    private struct ExpandedBatchItem {
         let source: any ExpandableDisplayItem
         let sourceVersion: Int
         let items: [any DisplayItem]

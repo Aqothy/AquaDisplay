@@ -31,8 +31,6 @@ public protocol DisplayViewportHost: AnyObject {
     var viewportTop: CGFloat { get }
     /// Backing pixel scale factor of the display (for example `2` or `3`).
     var scale: CGFloat { get }
-    /// How many frames per second the display shows at most.
-    var maximumFramesPerSecond: Int { get }
     /// Target display color space used to tag rasterized `IOSurface` bands.
     var colorSpace: CGColorSpace { get }
     /// Updates the scrollable document height to `height` points without triggering user-scroll handling.
@@ -72,7 +70,6 @@ public protocol DisplayViewportHost: AnyObject {
 }
 
 extension DisplayViewportHost {
-    public var maximumFramesPerSecond: Int { 60 }
     public var colorSpace: CGColorSpace { DisplayRasterizer.defaultColorSpace }
     public func setNeedsSelectionDisplay() {}
     public func selectedTextWillChange() {}

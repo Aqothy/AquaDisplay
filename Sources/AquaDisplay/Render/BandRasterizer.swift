@@ -266,14 +266,29 @@ final class BandSurfacePool: @unchecked Sendable {
     }
 }
 
-/// The bands in view that a placement needs.
 @MainActor
 final class FrameBandDraws {
-    private var bands: [(band: DisplayBandLayer, raster: BandRaster)] = []
+    private var bands: [(band: DisplayBandLayer, generation: Int)] = []
+    private var rasters: [BandRaster] = []
 
-    func add(_ band: DisplayBandLayer, _ raster: BandRaster) { bands.append((band, raster)) }
+    func add(_ band: DisplayBandLayer, _ raster: BandRaster) {
+        bands.append((band, band.generation))
+        rasters.append(raster)
+    }
 
-    func draw(within budget: FrameBudget = .unlimited) {
-        if !bands.isEmpty { RasterQueue.shared.draw(exchange(&bands, with: []), within: budget) }
+    func draw() {
+        guard !rasters.isEmpty else { return }
+        let bitmaps = concurrentMap(rasters) { BandRasterizer.bitmap($0) }
+        var skipped: [BandBitmap] = []
+        for (index, entry) in bands.enumerated() {
+            if entry.band.generation == entry.generation {
+                entry.band.show(bitmaps[index], generation: entry.generation)
+            } else if let bitmap = bitmaps[index] {
+                skipped.append(bitmap)
+            }
+        }
+        BandRasterizer.recycleOffMain(consume skipped)
+        bands.removeAll(keepingCapacity: true)
+        rasters.removeAll(keepingCapacity: true)
     }
 }

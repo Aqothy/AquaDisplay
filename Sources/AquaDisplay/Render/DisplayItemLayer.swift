@@ -6,14 +6,11 @@ final class DisplayBandLayer: CALayer {
     private(set) var generation = 0
     private(set) var shownGeneration: Int?
     var pendingGeneration: Int?
-    /// What a frame that showed the band didn't wait for.
-    var lateGeneration: Int?
     private var oldestWanted = 0
     private var shownColorSpaceKey: ColorSpaceKey?
 
     var isCurrent: Bool { shownGeneration == generation }
     var isPending: Bool { pendingGeneration == generation }
-    var isLate: Bool { lateGeneration == generation }
 
     override init() {
         super.init()
@@ -293,7 +290,7 @@ final class DisplayItemLayer: CALayer {
         _ band: DisplayBandLayer, appearance: DisplayAppearance, visible: CGRect,
         draws: FrameBandDraws
     ) {
-        guard !band.isCurrent, !band.isLate else { return }
+        guard !band.isCurrent else { return }
         let syncForVisible = !visible.isNull && band.frame.intersects(visible)
         guard syncForVisible || !band.isPending else { return }
         let raster = BandRaster(
