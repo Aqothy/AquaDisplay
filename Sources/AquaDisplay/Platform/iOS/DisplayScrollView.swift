@@ -562,12 +562,11 @@
             return !isStop && !(touch.view is UIControl)
         }
 
-        /// UIKit's own taps, which show the menu, would keep this one from its app. And this one would keep the next touch
-        /// from scrolling.
+        /// UIKit's own taps, which show the menu, would keep this one from its app.
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
-            other is UITapGestureRecognizer || other is UIPanGestureRecognizer
+            other is UITapGestureRecognizer
         }
     }
 

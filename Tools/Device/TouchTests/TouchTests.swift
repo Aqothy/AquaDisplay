@@ -138,11 +138,18 @@ import XCTest
         XCTAssertEqual(state("taps"), "4")
     }
 
-    /// A link opens at the first tap, without waiting for a second one, which opens nothing.
+    /// A link opens at the first tap, without waiting for a second one, which opens nothing. Nor does a short scroll.
     func testOpensALinkAtOnce() {
         show("links")
-        let link = state("link").split(separator: ",").compactMap { Double($0) }
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link[0], dy: link[1])).doubleTap()
+        let place = state("link").split(separator: ",").compactMap { Double($0) }
+        let link = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place[0], dy: place[1]))
+        let below = link.withOffset(CGVector(dx: 0, dy: 30))
+        for (start, end) in [(below, link), (link, below)] {
+            start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            wait(for: "moving=false")
+        }
+        XCTAssertEqual(state("opened"), "0")
+        link.doubleTap()
         // UIKit selects the word that was tapped twice.
         XCTAssert(waits(5) { !$0.contains("selected=;") })
         XCTAssertEqual(state("opened"), "1")
