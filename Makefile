@@ -17,7 +17,7 @@ hooks: ## Run `make verify` before every git push
 	@git config core.hooksPath scripts/hooks
 
 device: ## Run the tests, real touches, and VoiceOver on the connected iPhone
-	@AQUADISPLAY_OPTIMIZED=1 ./Tools/Device/run.sh $(ARGS)
+	@./Tools/Device/run.sh $(ARGS)
 
 voiceover: ## Walk the iPhone's VoiceOver through a chat and its links, on the simulator that is running
 	@VOICEOVER=1 TEAM=none DEVICE=$$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1) \

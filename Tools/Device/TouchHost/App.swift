@@ -153,8 +153,11 @@ final class ListController: UIViewController {
     }
 
     static func row(_ index: Int, _ text: String) -> TextItem {
-        TextItem(id: "r\(index)", text: "Row \(index) \(text)", insets: DisplayEdgeInsets(horizontal: 16, vertical: 6))
+        TextItem(id: "r\(index)", text: "Row \(index) \(text)", insets: DisplayEdgeInsets(horizontal: 16, vertical: rowMargin))
     }
+
+    /// Above and below the text of a row, where nothing is drawn.
+    static let rowMargin: CGFloat = 6
 
     @objc private func focusMoved(_ note: Notification) {
         let element = note.userInfo?[UIAccessibility.focusedElementUserInfoKey] as? NSObject
@@ -315,7 +318,10 @@ private final class Buttons: DisplayOverlayProvider {
         let document = list.map { $0.convert($0.bounds, to: screen) } ?? .null
         missesRows =
             covered < screen.bounds.intersection(document).height - 1 || rows.isEmpty
-            || rows.contains { ($0.layer.sublayers ?? []).isEmpty }
+            || rows.contains {
+                ($0.layer.sublayers ?? []).isEmpty
+                    && $0.frame.insetBy(dx: 0, dy: ListController.rowMargin).intersects(screen.bounds)
+            }
             || inView("DisplayBandLayer", screen).contains { $0.layer.contents == nil }
     }
 }
