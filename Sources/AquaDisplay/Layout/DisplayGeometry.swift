@@ -38,12 +38,9 @@ public struct DisplayEdgeInsets: Equatable, Hashable, Sendable {
 /// ``DisplayItem/prepare(for:context:previous:)``.
 public struct DisplaySizeConstraint: Hashable, Sendable {
     public var width: CGFloat
-    /// Optional maximum height in points, or `nil` when height is unconstrained.
-    public var maxHeight: CGFloat?
 
     /// Creates a size constraint, clamping negative `width` values to `0`.
-    public init(width: CGFloat, maxHeight: CGFloat? = nil) {
+    public init(width: CGFloat) {
         self.width = max(0, width)
-        self.maxHeight = maxHeight
     }
 }

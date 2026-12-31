@@ -56,7 +56,6 @@ final class DisplayItemMounter {
     // join the same concurrentPerform pass as regular item bands.
     var activeFrameDraws: FrameBandDraws?
     private var newOverlays: [String] = []
-    private var failedImageReloads = 0
 
     init(container: CALayer) {
         self.container = container
@@ -143,10 +142,6 @@ final class DisplayItemMounter {
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
         imageHost.controller = controller
-        if failedImageReloads != controller.failedImageReloads {
-            failedImageReloads = controller.failedImageReloads
-            for image in mounted.values.flatMap(\.imageLayers) { image.forgetFailure() }
-        }
         let isDownward =
             abs(visible.minY - lastTop) > DisplayController.scrollDirectionThreshold
             ? visible.minY > lastTop : controller.isScrollingDown

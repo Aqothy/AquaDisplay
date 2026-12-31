@@ -310,10 +310,9 @@ extension ReaderInputTests {
 
         /// An app's label can say more than the text, and a client can ask for any range: only what is shown has a frame of its own.
         @Test func onlyShownCharactersHaveAFrame() async throws {
-            let rig = await Self.makeRig([
-                TextItem(id: "0", text: "hello world"),
-                TextItem(id: "1", text: "hello world", accessibilityLabel: "Assistant: hello world"),
-            ])
+            var reply = TextItem(id: "1", text: "hello world")
+            reply.accessibilityLabel = "Assistant: hello world"
+            let rig = await Self.makeRig([TextItem(id: "0", text: "hello world"), reply])
             defer { rig.detach() }
             let rows = Self.elements(rig)
             let (plain, labeled) = (try #require(rows.first), try #require(rows.last))

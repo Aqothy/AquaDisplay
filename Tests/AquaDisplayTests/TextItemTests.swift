@@ -33,14 +33,11 @@ struct TextItemTests {
 
     @Test func textItemReusesPreparedTextOnResizeAndPreservesUnchangedHeightOnStream() throws {
         let body = String(repeating: "Turnkey text item for 120 fps AquaDisplay feeds. ", count: 16)
-        let item = TextItem(
-            id: "t1",
-            text: body,
-            insets: DisplayEdgeInsets(all: 12),
-            backgroundColor: .secondary,
-            cornerRadius: 10,
-            borderWidth: 1,
-            borderColor: .tertiary)
+        var item = TextItem(id: "t1", text: body, insets: DisplayEdgeInsets(all: 12))
+        item.backgroundColor = .secondary
+        item.cornerRadius = 10
+        item.borderWidth = 1
+        item.borderColor = .tertiary
         let ctx = DisplayContext(appearance: .testAppearance)
 
         let wide = try #require(
@@ -58,14 +55,8 @@ struct TextItemTests {
         #expect(narrow.backgroundShape?.borderWidth == 1)
         #expect(narrow.unchangedHeight(from: narrow) == .infinity)
 
-        let grownItem = TextItem(
-            id: "t1",
-            text: body + "Appended streaming sentence.",
-            insets: DisplayEdgeInsets(all: 12),
-            backgroundColor: .secondary,
-            cornerRadius: 10,
-            borderWidth: 1,
-            borderColor: .tertiary)
+        var grownItem = item
+        grownItem.content = StyledText(body + "Appended streaming sentence.", font: .system())
         let grown = try #require(
             grownItem.prepare(
                 for: DisplaySizeConstraint(width: 480), context: ctx, previous: .updated(wide))
@@ -129,17 +120,15 @@ struct TextItemTests {
         #expect(hangingPrepared.layout.lines[1].x == 24)
     }
 
-    @Test func textItemSupportsSelectionAccessibilityAndClipping() throws {
+    @Test func textItemSupportsSelectionAndAccessibility() throws {
         let ctx = DisplayContext(appearance: .testAppearance)
-        let cardItem = TextItem(
+        var cardItem = TextItem(
             id: "card-1",
             text: String(repeating: "Card caption that is long ", count: 6),
             alignment: .center,
             options: TextLayoutOptions(lineSpacing: 2),
-            insets: DisplayEdgeInsets(all: 10),
-            backgroundColor: .tertiary,
-            cornerRadius: 8,
-            accessibilityLabel: "Custom card label")
+            insets: DisplayEdgeInsets(all: 10))
+        cardItem.accessibilityLabel = "Custom card label"
 
         #expect(cardItem.selectableUTF16Length(context: ctx) == cardItem.content.length)
         #expect(cardItem.selectableText(context: ctx) == cardItem.content.text)
@@ -147,8 +136,8 @@ struct TextItemTests {
             cardItem.accessibilityDescriptor(context: ctx)
                 == DisplayAccessibilityDescriptor(label: "Custom card label"))
 
-        let nonSelectable = TextItem(
-            id: "plain", text: "Unselectable", isSelectable: false)
+        var nonSelectable = TextItem(id: "plain", text: "Unselectable")
+        nonSelectable.isSelectable = false
         #expect(nonSelectable.selectableUTF16Length(context: ctx) == nil)
         #expect(nonSelectable.selectableText(context: ctx) == nil)
 
@@ -159,19 +148,6 @@ struct TextItemTests {
                 as? TextItem.Prepared)
         #expect(emptyPrepared.textSegments.isEmpty)
         #expect(emptyPrepared.paintedBounds(in: emptyPrepared.size) == .zero)
-
-        let cardPrepared = try #require(
-            cardItem.prepare(
-                for: DisplaySizeConstraint(width: 180, maxHeight: 40), context: ctx, previous: nil)
-                as? TextItem.Prepared)
-        #expect(cardPrepared.layout.size.height > 40)
-        #expect(cardPrepared.size.height <= 40)
-        // Review regression (Finding 4): selection rects never bleed below maxHeight.
-        let clippedRects = cardPrepared.selectionRects(for: 0..<cardPrepared.selectableLength)
-        #expect(!clippedRects.isEmpty)
-        for rect in clippedRects {
-            #expect(rect.maxY <= cardPrepared.size.height + 0.01)
-        }
     }
 
     /// Accents above the first line and marks below the last fit in what the item says it paints.

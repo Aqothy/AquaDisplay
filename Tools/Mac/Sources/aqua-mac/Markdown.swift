@@ -162,10 +162,13 @@ struct MarkdownBlock: SelectableDisplayItem, AccessibleDisplayItem {
         // A new width needs no text, as it is taken from the last layout.
         let text = if case .resized = previous { StyledText() } else { markdown.text(index) }
         let isBoxed = [.code, .quote].contains(markdown.blocks[index].kind)
-        return TextItem(
-            id: id, styledText: text, insets: DisplayEdgeInsets(top: 6, leading: 34, bottom: 8, trailing: 34),
-            backgroundColor: isBoxed ? .rgba(red: 0.1, green: 0.1, blue: 0.12, alpha: 1) : nil, cornerRadius: isBoxed ? 10 : 0
-        ).prepare(for: constraint, context: context, previous: previous)
+        var item = TextItem(
+            id: id, styledText: text, insets: DisplayEdgeInsets(top: 6, leading: 34, bottom: 8, trailing: 34))
+        if isBoxed {
+            item.backgroundColor = .rgba(red: 0.1, green: 0.1, blue: 0.12, alpha: 1)
+            item.cornerRadius = 10
+        }
+        return item.prepare(for: constraint, context: context, previous: previous)
     }
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { markdown.text(index).length }

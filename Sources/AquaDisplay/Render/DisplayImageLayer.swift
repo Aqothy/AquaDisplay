@@ -2,53 +2,21 @@ import AquaText
 import CoreGraphics
 import QuartzCore
 
-/// A decoded image and what it was decoded for. A reference, so that slots can share it without keeping it.
-final class SharedCGImage: @unchecked Sendable {
-    // A bitmap this close to the size asked for looks the same, so small resizes don't decode again.
-    private static let sufficientSize: CGFloat = 0.85
-
+/// An image and the size it was decoded for, which its source may have had too few pixels for.
+final class SharedCGImage: Sendable {
     let cgImage: CGImage
-    /// What it was decoded for, as its source may have had fewer pixels to give than were asked for.
-    private let requests: [DisplayImageRequest]
-    private let isFullResolution: Bool
+    private let targetPixelSize: CGSize
 
-    convenience init(_ cgImage: CGImage, for request: DisplayImageRequest? = nil, isFullResolution: Bool = false) {
-        self.init(
-            cgImage, for: request.map { [$0] } ?? [],
-            isFullResolution: isFullResolution || request?.contentMode == .center)
-    }
-
-    private init(_ cgImage: CGImage, for requests: [DisplayImageRequest], isFullResolution: Bool) {
+    init(_ cgImage: CGImage, for request: DisplayImageRequest? = nil) {
         self.cgImage = cgImage
-        self.requests = requests
-        self.isFullResolution = isFullResolution
+        targetPixelSize = request?.targetPixelSize ?? .zero
     }
 
-    /// Whether decoding the same source for `other` wouldn't look better.
+    /// Whether decoding the same source for `other` wouldn't look better. A bitmap this close to the size asked for looks
+    /// the same, so small resizes don't decode again.
     func covers(_ other: DisplayImageRequest) -> Bool {
-        let width = other.targetPixelSize.width * Self.sufficientSize
-        let height = other.targetPixelSize.height * Self.sufficientSize
-        if isFullResolution { return true }
-        if requests.contains(where: {
-            $0.contentMode == other.contentMode && $0.targetPixelSize.width >= width && $0.targetPixelSize.height >= height
-        }) {
-            return true
-        }
-        let (isWide, isTall) = (CGFloat(cgImage.width) >= width, CGFloat(cgImage.height) >= height)
-        return switch other.contentMode {
-        case .aspectFill, .fill: isWide && isTall
-        case .aspectFit: isWide || isTall
-        case .center: false
-        }
-    }
-
-    /// Of two images decoded from one source the one with more pixels, which is good for what either was decoded for.
-    func merged(with newer: SharedCGImage) -> SharedCGImage {
-        let hasMorePixels = cgImage.width * cgImage.height > newer.cgImage.width * newer.cgImage.height
-        let (best, other) = !newer.isFullResolution && (isFullResolution || hasMorePixels) ? (self, newer) : (newer, self)
-        return SharedCGImage(
-            best.cgImage, for: best.requests + other.requests.filter { !best.covers($0) },
-            isFullResolution: best.isFullResolution)
+        targetPixelSize.width >= other.targetPixelSize.width * 0.85
+            && targetPixelSize.height >= other.targetPixelSize.height * 0.85
     }
 }
 
@@ -60,8 +28,6 @@ final class DisplayImageLayer: CALayer {
         case loaded(DisplayImageAsset)
         case failed(DisplayImageAsset)
     }
-
-    private static let fadeAnimationKey = "aquaImageFade"
 
     private(set) var state = State.placeholder
     private(set) var image: SharedCGImage?
@@ -97,11 +63,9 @@ extension DisplayImageLayer {
         zPosition = slot.isInText ? 1 : 0
         contentsScale = scale
         contentsGravity = slot.contentMode.contentsGravity
-        contentsRect = slot.contentsRect
         cornerRadius = slot.cornerRadius
-        cornerCurve = slot.cornerCurve.caCornerCurve
-        maskedCorners = slot.maskedCorners.caCornerMask
-        masksToBounds = slot.cornerRadius > 0 || slot.contentMode == .aspectFill || slot.contentMode == .center
+        cornerCurve = .continuous
+        masksToBounds = slot.cornerRadius > 0 || slot.contentMode == .aspectFill
         borderWidth = slot.borderWidth
         borderColor = slot.borderColor.flatMap(appearance.colors.resolve)
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -113,14 +77,8 @@ extension DisplayImageLayer {
     }
 
     func show(_ image: SharedCGImage?, as state: State, fades: Bool = false) {
-        if fades, let slot, slot.fadeDuration > 0 {
-            let transition = CATransition()
-            transition.type = .fade
-            transition.duration = slot.fadeDuration
-            add(transition, forKey: Self.fadeAnimationKey)
-        } else {
-            removeAnimation(forKey: Self.fadeAnimationKey)
-        }
+        removeAnimation(forKey: kCATransition)
+        if fades { add(CATransition(), forKey: kCATransition) }
         self.state = state
         if self.image !== image {
             self.image = image
@@ -144,11 +102,9 @@ extension DisplayImageLayer {
         guard let slot, let appearance else { return }
         // A color behind an image that hides it would cost a rounded one a second pass on the GPU.
         let isHidden =
-            isShowingImage && (slot.contentMode == .aspectFill || slot.contentMode == .fill)
-            && (slot.isOpaque || image.map { DisplayImageDecoder.isOpaqueImage($0.cgImage) } ?? false)
-        var color = slot.placeholderColor
-        if case .failed = state { color = slot.failureColor ?? color }
-        backgroundColor = isHidden ? nil : color.flatMap(appearance.colors.resolve)
+            isShowingImage && slot.contentMode == .aspectFill
+            && image.map { DisplayImageDecoder.isOpaqueImage($0.cgImage) } ?? false
+        backgroundColor = isHidden ? nil : slot.placeholderColor.flatMap(appearance.colors.resolve)
         isOpaque = isHidden && slot.cornerRadius == 0
     }
 }

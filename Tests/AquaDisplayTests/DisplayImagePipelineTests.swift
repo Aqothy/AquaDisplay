@@ -37,10 +37,8 @@ struct DisplayImagePipelineTests {
             var loadCount = 0
             var ranOnMainThread = false
             var requestedPriorities: [DisplayImageKey: [DisplayImagePriority]] = [:]
-            var updatedPriorities: [(DisplayImageKey, DisplayImagePriority)] = []
             var cancelledKeys: [DisplayImageKey] = []
             var gatedContinuations: [DisplayImageKey: [CheckedContinuation<CGImage?, Never>]] = [:]
-            var progressCallbacks: [DisplayImageKey: [@Sendable (CGImage) -> Void]] = [:]
             var gateLoads = false
             /// Loads that were counted but don't wait yet, and what they were answered meanwhile.
             var arriving: [DisplayImageKey: Int] = [:]
@@ -53,16 +51,11 @@ struct DisplayImagePipelineTests {
             state.withLock { $0.cached[request.key] }
         }
 
-        func loadImage(
-            for request: DisplayImageRequest,
-            priority: DisplayImagePriority,
-            onProgress: @escaping @Sendable (CGImage) -> Void
-        ) async -> CGImage? {
+        func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
             let shouldGate = state.withLock { st -> Bool in
                 if Thread.isMainThread { st.ranOnMainThread = true }
                 st.loadCount += 1
                 st.requestedPriorities[request.key, default: []].append(priority)
-                st.progressCallbacks[request.key, default: []].append(onProgress)
                 if st.gateLoads { st.arriving[request.key, default: 0] += 1 }
                 return st.gateLoads
             }
@@ -86,20 +79,6 @@ struct DisplayImagePipelineTests {
                     return st.gatedContinuations.removeValue(forKey: request.key) ?? []
                 }
                 for continuation in pending { continuation.resume(returning: nil) }
-            }
-        }
-
-        @MainActor func updatePriority(_ priority: DisplayImagePriority, for request: DisplayImageRequest) {
-            state.withLock { $0.updatedPriorities.append((request.key, priority)) }
-        }
-
-        func emitProgress(_ image: CGImage, for key: DisplayImageKey, callbackIndex: Int? = nil) {
-            let callbacks = state.withLock { $0.progressCallbacks[key] ?? [] }
-            if let callbackIndex {
-                guard callbacks.indices.contains(callbackIndex) else { return }
-                callbacks[callbackIndex](image)
-            } else {
-                for cb in callbacks { cb(image) }
             }
         }
 
@@ -137,7 +116,7 @@ struct DisplayImagePipelineTests {
         for _ in 0..<4 { await Task.yield() }
     }
 
-    @Test func flippedLayerOrientationAndContentsRectRenderRightSideUp() throws {
+    @Test func imagesAreUprightInAFlippedLayer() throws {
         let img = try TestImageHelpers.makeQuadrantImage(width: 40, height: 40)
         let parent = CALayer()
         #if os(macOS)
@@ -153,7 +132,7 @@ struct DisplayImagePipelineTests {
         let imageHost = DisplayImageHost()
         let fullSlot = DisplayImageSlot(
             id: "photo", frame: CGRect(x: 0, y: 0, width: 40, height: 40),
-            source: .image(img), contentMode: .fill)
+            source: .image(img))
         imageHost.place([fullSlot], in: itemLayer, scale: 1)
 
         func renderAndSample(_ x: Int, _ yFromTop: Int) throws -> (UInt8, UInt8, UInt8) {
@@ -178,15 +157,6 @@ struct DisplayImagePipelineTests {
         #expect(tr.0 < 50 && tr.1 > 200 && tr.2 < 50)  // Green
         #expect(bl.0 < 50 && bl.1 < 50 && bl.2 > 200)  // Blue
         #expect(br.0 > 200 && br.1 > 200 && br.2 < 50)  // Yellow
-
-        // Top-left crop (0, 0, 0.5, 0.5) must show Red across the layer.
-        let cropSlot = DisplayImageSlot(
-            id: "photo", frame: CGRect(x: 0, y: 0, width: 40, height: 40),
-            source: .image(img), contentMode: .fill,
-            contentsRect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))
-        imageHost.place([cropSlot], in: itemLayer, scale: 1)
-        let cropped = try renderAndSample(20, 20)
-        #expect(cropped.0 > 200 && cropped.1 < 50 && cropped.2 < 50)
     }
 
     @Test func syncCacheHitShowsImmediatelyWithZeroAsyncTasksAndZeroFade() async throws {
@@ -197,7 +167,7 @@ struct DisplayImagePipelineTests {
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 200, height: 400)))
         controller.attach(host)
-        controller.setItems([ImageItem(id: "i1", key: "hero", aspectRatio: 4.0 / 3.0)])
+        controller.setItems([ImageItem(id: "i1", source: .key("hero"), sizing: .aspectRatio(4.0 / 3.0))])
         try await TestImageHelpers.waitUntil { host.isContentVisible }
 
         let mounterHost = TestMounterHost()
@@ -226,17 +196,16 @@ struct DisplayImagePipelineTests {
 
         let items: [any DisplayItem] = [
             ImageItem(
-                id: "a1", key: "shared-avatar", aspectRatio: 1, placeholder: placeholderImg,
+                id: "a1", source: .key("shared-avatar", placeholder: placeholderImg), sizing: .aspectRatio(1),
                 placeholderColor: .secondary),
             ImageItem(
-                id: "a2", key: "shared-avatar", aspectRatio: 1, placeholder: placeholderImg,
+                id: "a2", source: .key("shared-avatar", placeholder: placeholderImg), sizing: .aspectRatio(1),
                 placeholderColor: .secondary),
             ImageItem(
                 id: "fail",
                 source: .key("broken"),
-                sizing: .fixed(CGSize(width: 100, height: 100)),
-                placeholderColor: .secondary,
-                failureColor: .rgba(red: 1, green: 0, blue: 0, alpha: 1)),
+                sizing: .aspectRatio(1),
+                placeholderColor: .secondary),
         ]
 
         let controller = DisplayController()
@@ -282,18 +251,7 @@ struct DisplayImagePipelineTests {
         #expect(provider.state.withLock { $0.loadCount } == loadsBeforeRePlace)
         #expect(mounterHost.imageLayers(in: "fail").first?.didFailLoad == true)
 
-        // Mounting a 3rd item with the same key hits live weak dedup with zero additional loads.
-        controller.replaceItems(
-            3..<3,
-            with: [ImageItem(id: "a3", key: "shared-avatar", aspectRatio: 1)])
-        controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 0, width: 100, height: 600))
-        mounterHost.mounter.place(
-            controller, visible: CGRect(x: 0, y: 0, width: 100, height: 600),
-            documentWidth: 100, appearance: .testAppearance, scale: 2, showsContent: true)
-        #expect(mounterHost.imageLayers(in: "a3").first?.currentCGImage === finalImg)
-        #expect(provider.state.withLock { $0.requestedPriorities["shared-avatar"]?.count } == 1)
-
-        // Swapping providers clears weak cache and reloads mounted slots from the new provider.
+        // Swapping providers reloads mounted slots from the new provider.
         let providerB = MockImageProvider()
         providerB.state.withLock { $0.responses["shared-avatar"] = providerBImg }
         #expect(mounterHost.mounter.setImageProvider(providerB))
@@ -305,20 +263,18 @@ struct DisplayImagePipelineTests {
         }
     }
 
-    @Test func priorityElevationKeptDemotionProgressGatingStaleProgressCancellationAndPrefetch()
+    @Test func imagesAreLoadedAheadOnceAndCancelledFarFromTheView()
         async throws
     {
-        let progressImg = try TestImageHelpers.makeSolidImage(width: 40, height: 40, r: 0.2, g: 0.2, b: 0.8)
-        let staleImg = try TestImageHelpers.makeSolidImage(width: 40, height: 40, r: 0.9, g: 0.1, b: 0.1)
         let provider = MockImageProvider()
         provider.state.withLock { $0.gateLoads = true }
 
         // 20 items x 200 pt each = 4,000 pt total. Viewport = 300 pt tall.
         // Visible: y 0..300 (items 0..1)
-        // Drawn ahead (1.5 screens = 450 pt): y 0..750 (items 0..3; item 3 is nearby)
+        // Drawn ahead (1.5 screens = 450 pt): y 0..750 (items 0..3; item 3 too)
         // Preload ahead (3.0 screens = 900 pt): y 0..1200 (items 4..5 prefetched)
         let items: [any DisplayItem] = (0..<20).map { i in
-            ImageItem(id: "img-\(i)", key: DisplayImageKey("k-\(i)"), aspectRatio: 1)
+            ImageItem(id: "img-\(i)", source: .key(DisplayImageKey("k-\(i)")), sizing: .aspectRatio(1))
         }
         let controller = DisplayController()
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 200, height: 300)))
@@ -339,43 +295,17 @@ struct DisplayImagePipelineTests {
             }
         }
         #expect(provider.state.withLock { $0.requestedPriorities["k-0"] } == [.visible])
-        #expect(provider.state.withLock { $0.requestedPriorities["k-3"]?.first } == .nearby)
+        #expect(provider.state.withLock { $0.requestedPriorities["k-3"] } == [.prefetch])
         #expect(provider.state.withLock { $0.requestedPriorities["k-4"] } == [.prefetch])
         #expect(provider.state.withLock { $0.requestedPriorities["k-5"] } == [.prefetch])
 
-        // Progressive scan for offscreen `.nearby` slot k-3 must be ignored until visible.
-        provider.emitProgress(progressImg, for: "k-3")
-        await Self.drainMainActorTasks()
-        #expect(mounterHost.imageLayers(in: "img-3").first?.currentCGImage == nil)
-
-        // Scroll item 3 into visible (y = 550):
-        // - k-3 elevates to `.visible` and allows progressive frame
-        // - k-0 moves into `kept` behind `drawn` (y=0..200 vs drawn.minY=400, kept.minY=100):
-        //   must demote from `.visible` -> `.nearby` AND NOT be double-scheduled into prefetch!
-        // - prefetched k-4 mounts as visible and joins its in-flight prefetch load.
+        // What comes into view, and what leaves it for just above, goes on loading and isn't asked for again.
         mounterHost.mounter.place(
             controller, visible: CGRect(x: 0, y: 550, width: 200, height: 300),
             documentWidth: 200, appearance: .testAppearance, scale: 2, showsContent: true)
-        #expect(
-            provider.state.withLock {
-                $0.updatedPriorities.contains { $0.0 == "k-3" && $0.1 == .visible }
-            })
-        #expect(
-            provider.state.withLock {
-                $0.updatedPriorities.contains { $0.0 == "k-0" && $0.1 == .nearby }
-            })
         #expect(provider.state.withLock { $0.requestedPriorities["k-0"] } == [.visible])
-        #expect(
-            provider.state.withLock {
-                $0.updatedPriorities.contains { $0.0 == "k-4" && $0.1 == .visible }
-            })
         #expect(provider.state.withLock { $0.requestedPriorities["k-4"] } == [.prefetch])
         #expect(provider.state.withLock { !$0.cancelledKeys.contains("k-4") })
-
-        provider.emitProgress(progressImg, for: "k-3")
-        try await TestImageHelpers.waitUntil {
-            mounterHost.imageLayers(in: "img-3").first?.currentCGImage === progressImg
-        }
 
         // Scroll far away so item 0 leaves `kept`: in-flight load for k-0 must cancel.
         host.viewportTop = 2500
@@ -386,19 +316,6 @@ struct DisplayImagePipelineTests {
         try await TestImageHelpers.waitUntil {
             provider.state.withLock { st in ["k-0", "k-4"].allSatisfy(st.cancelledKeys.contains) }
         }
-
-        // Re-mount item 0 (starting Load #2 for k-0), then emit stale progress from Load #1:
-        // must be ignored because that load was cancelled.
-        host.viewportTop = 0
-        mounterHost.mounter.place(
-            controller, visible: CGRect(x: 0, y: 0, width: 200, height: 300),
-            documentWidth: 200, appearance: .testAppearance, scale: 2, showsContent: true)
-        try await TestImageHelpers.waitUntil {
-            provider.state.withLock { ($0.progressCallbacks["k-0"]?.count ?? 0) >= 2 }
-        }
-        provider.emitProgress(staleImg, for: "k-0", callbackIndex: 0)
-        await Self.drainMainActorTasks()
-        #expect(mounterHost.imageLayers(in: "img-0").first?.currentCGImage == nil)
 
         mounterHost.mounter.releaseOffscreen(keeping: .null)
         mounterHost.mounter.imageHost.tearDown()

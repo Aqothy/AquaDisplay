@@ -63,8 +63,6 @@ public final class DisplayController {
     /// One made without a viewport, to be made again in the next, where the rows it goes to get their real heights.
     @ObservationIgnored var unseenJump: UnseenJump?
     @ObservationIgnored private(set) var needsFrameUpdates = false
-    /// How often ``reloadFailedImages()`` was called.
-    @ObservationIgnored private(set) var failedImageReloads = 0
     @ObservationIgnored let olderPages = PageLoader()
     @ObservationIgnored let newerPages = PageLoader()
 
@@ -276,13 +274,6 @@ public final class DisplayController {
 
     func requestWork() {
         if updateDepth > 0 { needsWork = true } else { prepareAhead() }
-    }
-
-    /// Loads the images on and near the screen again that couldn't be loaded, for example when the reader taps one
-    /// or pulls to refresh.
-    public func reloadFailedImages() {
-        failedImageReloads += 1
-        requestPlacement()
     }
 
     /// Requests or cancels continuous per-frame ``onFrameTick`` callbacks from the attached host.

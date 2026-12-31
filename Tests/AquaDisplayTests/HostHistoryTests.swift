@@ -107,10 +107,10 @@ struct HostHistoryTests {
                 // Taller than one selection layer can be.
                 return TextItem(id: name, text: text(1_500 + revision), insets: DisplayEdgeInsets(all: 4))
             case .card:
-                return TextItem(
-                    id: name, text: text(4 + id % 12 + revision),
-                    insets: DisplayEdgeInsets(all: 10),
-                    backgroundColor: .secondary, cornerRadius: CGFloat(4 + revision % 3))
+                var card = TextItem(id: name, text: text(4 + id % 12 + revision), insets: DisplayEdgeInsets(all: 10))
+                card.backgroundColor = .secondary
+                card.cornerRadius = CGFloat(4 + revision % 3)
+                return card
             case .code:
                 let line = "let value\(revision) = compute(\(id)); " + String(repeating: "x", count: 40 + id % 90)
                 return WideCodeTestItem(id: name, code: Array(repeating: line, count: 1 + (id + revision) % 6).joined(separator: "\n"))
@@ -132,14 +132,14 @@ struct HostHistoryTests {
             case .picture:
                 return ImageItem(
                     id: name, source: .key(PictureProvider.key(id + revision)),
-                    sizing: .fixed(CGSize(width: 120, height: 40 + id % 5 * 30)), insets: DisplayEdgeInsets(all: 6),
-                    placeholderColor: .secondary, failureColor: .primary, backgroundColor: .tertiary)
+                    sizing: .aspectFit(naturalSize: CGSize(width: 120, height: 40 + id % 5 * 30)),
+                    insets: DisplayEdgeInsets(all: 6), placeholderColor: .secondary)
             case .album:
                 // Mostly taller than the view, and an edit can add, drop, or change some of its pictures.
                 return ImageLoadingTests.Album(
                     id: name,
                     keys: (0..<((id * 7 + revision) % 30)).map { PictureProvider.key(id + $0 + revision / 2) },
-                    rowHeight: CGFloat(30 + id % 4 * 40), failureColor: .primary)
+                    rowHeight: CGFloat(30 + id % 4 * 40), placeholderColor: .primary)
             case .inline:
                 var styled = StyledText()
                 for place in 0..<(2 + id % 9 + revision) {

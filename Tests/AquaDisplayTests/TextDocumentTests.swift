@@ -40,7 +40,9 @@ struct TextDocumentTests {
                 default:
                     text = rng.pick(TextDocumentTests.texts)
                     let isSelectable = rng.chance(70)
-                    items.append(TextItem(id: id, text: text, isSelectable: isSelectable))
+                    var item = TextItem(id: id, text: text)
+                    item.isSelectable = isSelectable
+                    items.append(item)
                     guard isSelectable else { continue }
                 }
                 if !starts.isEmpty { flat += "\n" }

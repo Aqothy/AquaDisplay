@@ -125,7 +125,7 @@ final class ListController: UIViewController {
             let file = folder.appending(path: "\(index).jpg")
             if index > 0 { try? FileManager.default.copyItem(at: first, to: file) }
             return ImageItem(
-                id: "p\(index)", key: DisplayImageKey(file), aspectRatio: 4 / 3,
+                id: "p\(index)", source: .key(DisplayImageKey(file)), sizing: .aspectRatio(4 / 3),
                 insets: DisplayEdgeInsets(horizontal: 0, vertical: 4), placeholderColor: .secondary)
         }
     }

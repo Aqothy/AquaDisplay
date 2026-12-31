@@ -8,19 +8,15 @@ final class DisplayImageLoad {
     var layers: [DisplayImageLayer] = []
     /// How far its item is from the view, while that is in the preload window.
     var prefetchDistance: CGFloat?
-    /// The priority the provider was last told.
-    var priority = DisplayImagePriority.prefetch
     var task: Task<Void, Never>?
 
     init(_ request: DisplayImageRequest) {
         self.request = request
     }
 
-    /// How much the image is wanted now, or `nil` if it isn't.
-    var demand: (priority: DisplayImagePriority, distance: CGFloat)? {
-        if let nearest = layers.lazy.map(\.distance).min() { return (nearest < 0 ? .visible : .nearby, nearest) }
-        return prefetchDistance.map { (.prefetch, $0) }
-    }
+    /// How far from the view the nearest slot that wants it is, negative in view, or `nil` if none does.
+    var distance: CGFloat? { layers.lazy.map(\.distance).min() ?? prefetchDistance }
+    var priority: DisplayImagePriority { (distance ?? 0) < 0 ? .visible : .prefetch }
 }
 
 /// Runs the app's image loads. Decoding keeps a thread busy, and text is laid out and drawn on the few threads that
@@ -46,10 +42,6 @@ private final class DisplayImageExecutor: TaskExecutor {
 /// Finds the images for the slots near the view: shown ones, those in the provider's cache, or loaded ones.
 @MainActor
 final class DisplayImageHost {
-    struct WeakImage {
-        weak var image: SharedCGImage?
-    }
-
     // A fling past hundreds of uncached images would else decode them all at once. `.visible` loads have no limit.
     static let maxConcurrentOffscreenLoads = 4
 
@@ -57,12 +49,8 @@ final class DisplayImageHost {
     weak var controller: DisplayController?
     private var arrivals: [DisplayImageKey: CGSize] = [:]
     private(set) var loads: [DisplayImageRequest: DisplayImageLoad] = [:]
-    private var preloadWindow: [DisplayImageRequest: CGFloat] = [:]
-    /// The images that arrived for the preload window, as a provider may not cache them.
-    private var prefetched: [DisplayImageRequest: SharedCGImage] = [:]
-    /// The images in use, for other slots that want the same.
-    private(set) var liveImages: [DisplayImageAsset: WeakImage] = [:]
-    private var liveImagesPruneAt = 256
+    /// What was wanted for rows near the view before. It arrived, failed, or is on its way.
+    private var preloadWindow: Set<DisplayImageRequest> = []
 
     // Returns true when the provider actually changed so the caller resets mounted layers and re-places.
     func setProvider(_ newProvider: (any DisplayImageProvider)?) -> Bool {
@@ -123,38 +111,31 @@ final class DisplayImageHost {
     /// Makes `desired` the requests of the preload window, each with its distance from the view.
     func prefetch(_ desired: [DisplayImageRequest: CGFloat]) {
         for load in loads.values { load.prefetchDistance = desired[load.request] }
-        guard desired.keys != preloadWindow.keys else { return }
-        for (request, distance) in desired where preloadWindow[request] == nil && availableImage(for: request) == nil {
+        for (request, distance) in desired where !preloadWindow.contains(request) && availableImage(for: request) == nil {
             listedLoad(for: request).prefetchDistance = distance
         }
-        preloadWindow = desired
-        prefetched = prefetched.filter { desired[$0.key] != nil }
+        preloadWindow = Set(desired.keys)
     }
 
     /// Cancels the loads nothing wants any more, and starts those in view and the nearest few others.
     func updateLoads() {
         guard let provider else { return }
-        var offscreenCount = 0
-        var waiting: [(load: DisplayImageLoad, priority: DisplayImagePriority, distance: CGFloat)] = []
+        var offscreenCount = loads.values.count { $0.task != nil && $0.priority != .visible }
+        var waiting: [(load: DisplayImageLoad, distance: CGFloat)] = []
         for load in loads.values {
-            guard let (priority, distance) = load.demand else {
+            if let distance = load.distance {
+                // Mostly none out of view can start, and then this is quicker than sorting them.
+                if load.task == nil, distance < 0 || offscreenCount < Self.maxConcurrentOffscreenLoads {
+                    waiting.append((load, distance))
+                }
+            } else {
                 load.task?.cancel()
                 loads[load.request] = nil
-                continue
             }
-            if load.task == nil {
-                waiting.append((load, priority, distance))
-            } else {
-                if priority != load.priority { provider.updatePriority(priority, for: load.request) }
-                if priority != .visible { offscreenCount += 1 }
-            }
-            load.priority = priority
         }
-        // Mostly none can start, and then this is quicker than sorting them.
-        if offscreenCount >= Self.maxConcurrentOffscreenLoads { waiting.removeAll { $0.priority != .visible } }
-        waiting.sort { ($1.priority, $0.distance) < ($0.priority, $1.distance) }
-        for (load, priority, _) in waiting {
-            if priority != .visible {
+        waiting.sort { $0.distance < $1.distance }
+        for (load, distance) in waiting {
+            if distance >= 0 {
                 guard offscreenCount < Self.maxConcurrentOffscreenLoads else { break }
                 offscreenCount += 1
             }
@@ -165,7 +146,6 @@ final class DisplayImageHost {
     func releaseOffscreen() {
         prefetch([:])
         updateLoads()
-        pruneLiveImages()
     }
 
     func tearDown() {
@@ -173,7 +153,6 @@ final class DisplayImageHost {
             for layer in load.layers { layer.load = nil }
         }
         releaseOffscreen()
-        liveImages.removeAll()
     }
 
     private func listedLoad(for request: DisplayImageRequest) -> DisplayImageLoad {
@@ -186,23 +165,13 @@ final class DisplayImageHost {
     private func start(_ load: DisplayImageLoad, provider: any DisplayImageProvider) {
         let (request, priority) = (load.request, load.priority)
         load.task = Task.detached(
-            executorPreference: DisplayImageExecutor.shared, priority: priority.taskPriority
+            executorPreference: DisplayImageExecutor.shared, priority: priority == .visible ? .userInitiated : .utility
         ) { [weak self, weak load] in
             // A fling can pass an image before a thread is free for it.
             guard !Task.isCancelled else { return }
-            let image = await provider.loadImage(for: request, priority: priority) { [weak self, weak load] partial in
-                let image = SharedCGImage(partial, for: request)
-                Task { @MainActor in self?.showProgress(image, of: load) }
-            }
+            let image = await provider.loadImage(for: request, priority: priority)
             guard !Task.isCancelled else { return }
             await self?.finish(load, with: image.map { SharedCGImage($0, for: request) })
-        }
-    }
-
-    private func showProgress(_ image: SharedCGImage, of load: DisplayImageLoad?) {
-        guard let load, loads[load.request] === load else { return }
-        for layer in load.layers where layer.distance < 0 && !layer.isShowingImage {
-            layer.show(image, as: .placeholder)
         }
     }
 
@@ -211,10 +180,7 @@ final class DisplayImageHost {
         guard let load, loads[load.request] === load else { return }
         let (request, asset) = (load.request, load.request.asset)
         loads[request] = nil
-        if let image {
-            noteArrival(of: image, for: request)
-            if load.prefetchDistance != nil { prefetched[request] = image }
-        }
+        if let image { noteArrival(of: image, for: request) }
         for layer in load.layers {
             layer.load = nil
             if let image {
@@ -237,24 +203,13 @@ final class DisplayImageHost {
 
     /// An image that is good enough for `request` and needs no loading.
     private func availableImage(for request: DisplayImageRequest) -> SharedCGImage? {
-        let live = liveImages[request.asset]?.image.flatMap { $0.covers(request) ? $0 : nil }
-        guard let image = live ?? provider?.cachedImage(for: request).map({ SharedCGImage($0, for: request) }) else { return nil }
+        guard let image = provider?.cachedImage(for: request).map({ SharedCGImage($0, for: request) }) else { return nil }
         noteArrival(of: image, for: request)
         return image
     }
 
-    /// Lets other slots use `image`, and the app know of it.
     private func noteArrival(of image: SharedCGImage, for request: DisplayImageRequest) {
         arrivals[request.key] = CGSize(width: image.cgImage.width, height: image.cgImage.height)
-        if liveImages.count >= liveImagesPruneAt { pruneLiveImages() }
-        if liveImages[request.asset]?.image?.covers(request) != true {
-            liveImages[request.asset] = WeakImage(image: image)
-        }
-    }
-
-    private func pruneLiveImages() {
-        liveImages = liveImages.filter { $0.value.image != nil }
-        liveImagesPruneAt = max(256, liveImages.count * 2)
     }
 }
 

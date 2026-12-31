@@ -48,7 +48,7 @@ import UniformTypeIdentifiers
         nextID += 1
         if pick(4) == 0 {
             return ImageItem(
-                id: "p\(nextID)", key: photos[pick(photos.count)], aspectRatio: 4 / 3, insets: DisplayEdgeInsets(all: 8))
+                id: "p\(nextID)", source: .key(photos[pick(photos.count)]), sizing: .aspectRatio(4 / 3), insets: DisplayEdgeInsets(all: 8))
         }
         return TextItem(id: "m\(nextID)", text: text(count), insets: DisplayEdgeInsets(all: 8))
     }

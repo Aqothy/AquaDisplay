@@ -499,7 +499,7 @@ struct HostSnapshot {
             func drawImages(inText: Bool) {
                 for slot in (content as? any ImagePreparedItem)?.imageSlots() ?? [] where (content is TextItem.Prepared) == inText {
                     guard case .key(let key, _) = slot.source else { continue }
-                    guard let color = PictureProvider.color(of: key) ?? slot.failureColor.flatMap(context.colors.resolve)
+                    guard let color = PictureProvider.color(of: key) ?? slot.placeholderColor.flatMap(context.colors.resolve)
                     else { continue }
                     canvas.setFillColor(color)
                     canvas.fill(slot.frame)
@@ -556,8 +556,10 @@ struct HostSnapshot {
     }
 }
 
-/// Pictures of one color each, some of which can't be loaded, and none of which it keeps.
+/// Pictures of one color each, some of which can't be loaded.
 final class PictureProvider: DisplayImageProvider {
+    private let cache = DisplayImageCache()
+
     static func key(_ number: Int) -> DisplayImageKey { DisplayImageKey("\(number)") }
 
     static func color(of key: DisplayImageKey) -> CGColor? {
@@ -571,10 +573,14 @@ final class PictureProvider: DisplayImageProvider {
         // Some take long enough for the next events to come first.
         if (Int(request.key.rawValue) ?? 0).isMultiple(of: 4) { try? await Task.sleep(for: .milliseconds(3)) }
         guard let color = Self.color(of: request.key)?.components else { return nil }
-        return try? TestImageHelpers.makeSolidImage(
+        let image = try? TestImageHelpers.makeSolidImage(
             width: Int(request.targetPixelSize.width), height: Int(request.targetPixelSize.height), r: color[0],
             g: color[1], b: color[2])
+        if let image { cache.insert(image, for: request) }
+        return image
     }
+
+    func cachedImage(for request: DisplayImageRequest) -> CGImage? { cache.image(for: request) }
 }
 
 /// Overlay views that carry their slot's payload, so a snapshot can tell a stale one.

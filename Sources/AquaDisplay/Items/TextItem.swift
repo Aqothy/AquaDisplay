@@ -2,97 +2,45 @@ public import AquaText
 public import CoreGraphics
 import Foundation
 
-/// A ready-to-use text item for ``DisplayController`` supporting plain or styled text, padding,
-/// rounded card backgrounds, selection, and VoiceOver.
+/// Text in a row of its own, with selection, copying, and VoiceOver.
 ///
-/// `TextItem` reuses its underlying `PreparedText` across width changes without re-measuring,
-/// skips redrawing unchanged top bands during streaming appends, and adapts automatically to Light
-/// and Dark Mode when configured with semantic or dynamic `TextColor` values.
-///
-/// When ``backgroundColor`` or a visible border is set, the card fill and border are drawn with a
-/// zero-bitmap ``DisplayBackgroundShape`` layer behind the rasterized text bands.
-public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable, Sendable {
+/// It lays out only what changed when its text grows or the column gets another width.
+public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable {
     public let id: String
-    public let groupID: String
-    public let selectionGroupID: String?
-    public let content: StyledText
-    public let options: TextLayoutOptions
-    public let insets: DisplayEdgeInsets
-    public let backgroundColor: TextColor?
-    public let cornerRadius: CGFloat
-    public let borderWidth: CGFloat
-    public let borderColor: TextColor?
-    public let isSelectable: Bool
-    public let copyBreak: CopyBreak
-    /// Explicit VoiceOver label, or `nil` to speak ``content``'s plain text.
-    public let accessibilityLabel: String?
+    public var groupID: String
+    public var selectionGroupID: String?
+    public var content: StyledText
+    public var options: TextLayoutOptions
+    public var insets: DisplayEdgeInsets
+    /// The background and border of a card or bubble around the text.
+    public var backgroundColor: TextColor?
+    public var cornerRadius: CGFloat = 0
+    public var borderWidth: CGFloat = 0
+    public var borderColor: TextColor?
+    public var isSelectable = true
+    public var copyBreak = CopyBreak.line
+    /// What VoiceOver says instead of the text.
+    public var accessibilityLabel: String?
 
     public init(
-        id: String,
-        text: String,
-        font: TextFont = .system(),
-        color: TextColor = .primary,
-        alignment: TextAlignment = .natural,
-        options: TextLayoutOptions = TextLayoutOptions(),
-        insets: DisplayEdgeInsets = .zero,
-        backgroundColor: TextColor? = nil,
-        cornerRadius: CGFloat = 0,
-        borderWidth: CGFloat = 0,
-        borderColor: TextColor? = nil,
-        isSelectable: Bool = true,
-        copyBreak: CopyBreak = .line,
-        groupID: String? = nil,
-        selectionGroupID: String? = nil,
-        accessibilityLabel: String? = nil
-    ) {
-        self.init(
-            id: id,
-            styledText: StyledText(
-                text, font: font, style: TextRunStyle(color: color), alignment: alignment),
-            options: options,
-            insets: insets,
-            backgroundColor: backgroundColor,
-            cornerRadius: cornerRadius,
-            borderWidth: borderWidth,
-            borderColor: borderColor,
-            isSelectable: isSelectable,
-            copyBreak: copyBreak,
-            groupID: groupID,
-            selectionGroupID: selectionGroupID,
-            accessibilityLabel: accessibilityLabel
-        )
-    }
-
-    /// Creates a text item from a pre-built `StyledText` (including one bridged from
-    /// `NSAttributedString` or `AttributedString`).
-    public init(
-        id: String,
-        styledText: StyledText,
-        options: TextLayoutOptions = TextLayoutOptions(),
-        insets: DisplayEdgeInsets = .zero,
-        backgroundColor: TextColor? = nil,
-        cornerRadius: CGFloat = 0,
-        borderWidth: CGFloat = 0,
-        borderColor: TextColor? = nil,
-        isSelectable: Bool = true,
-        copyBreak: CopyBreak = .line,
-        groupID: String? = nil,
-        selectionGroupID: String? = nil,
-        accessibilityLabel: String? = nil
+        id: String, styledText: StyledText, options: TextLayoutOptions = TextLayoutOptions(),
+        insets: DisplayEdgeInsets = .zero
     ) {
         self.id = id
-        self.groupID = groupID ?? id
-        self.selectionGroupID = selectionGroupID
+        groupID = id
         content = styledText
         self.options = options
         self.insets = insets
-        self.backgroundColor = backgroundColor
-        self.cornerRadius = max(0, cornerRadius)
-        self.borderWidth = max(0, borderWidth)
-        self.borderColor = borderColor
-        self.isSelectable = isSelectable
-        self.copyBreak = copyBreak
-        self.accessibilityLabel = accessibilityLabel
+    }
+
+    public init(
+        id: String, text: String, font: TextFont = .system(), color: TextColor = .primary,
+        alignment: TextAlignment = .natural, options: TextLayoutOptions = TextLayoutOptions(),
+        insets: DisplayEdgeInsets = .zero
+    ) {
+        self.init(
+            id: id, styledText: StyledText(text, font: font, style: TextRunStyle(color: color), alignment: alignment),
+            options: options, insets: insets)
     }
 
     public func selectableUTF16Length(context: DisplayContext) -> Int? {
@@ -112,25 +60,17 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
         return label.isEmpty ? nil : DisplayAccessibilityDescriptor(label: label)
     }
 
-    public func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext)
-        -> CGSize
-    {
-        let textWidth =
-            constraint.width.isFinite
-            ? max(1, constraint.width - insets.leading - insets.trailing) : .infinity
+    public func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+        let textWidth = max(1, constraint.width - insets.leading - insets.trailing)
         let font = content.runs.first?.font ?? .system()
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
-        let estimatedLines = max(0, content.length - 1) / content.lineLength(width: textWidth) + 1
-        let rawHeight = max(
-            1, ceil(insets.top + CGFloat(estimatedLines) * lineHeight + insets.bottom))
-        let height = constraint.maxHeight.map { min(rawHeight, max(1, $0)) } ?? rawHeight
-        return CGSize(width: constraint.width.isFinite ? constraint.width : 0, height: height)
+        let lines = max(0, content.length - 1) / content.lineLength(width: textWidth) + 1
+        return CGSize(
+            width: constraint.width, height: max(1, ceil(insets.top + CGFloat(lines) * lineHeight + insets.bottom)))
     }
 
     public func prepare(
-        for constraint: DisplaySizeConstraint,
-        context: DisplayContext,
-        previous: DisplayPreviousPrepared?
+        for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
     ) -> any DisplayPreparedItem {
         let textWidth = max(1, constraint.width - insets.leading - insets.trailing)
         let layout: TextLayout =
@@ -141,28 +81,16 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
                     content, width: textWidth, options: options,
                     previous: (previous?.item as? Prepared)?.layout.prepared)
             }
-
         let origin = CGPoint(x: insets.leading, y: insets.top)
-        let rawHeight = max(1, ceil(insets.top + layout.size.height + insets.bottom))
-        let height = constraint.maxHeight.map { min(rawHeight, max(1, $0)) } ?? rawHeight
-        let size = CGSize(width: constraint.width, height: height)
-        let shape: DisplayBackgroundShape? =
-            if backgroundColor != nil || (borderWidth > 0 && borderColor != nil) {
-                DisplayBackgroundShape(
-                    frame: CGRect(origin: .zero, size: size),
-                    fill: backgroundColor ?? .clear,
-                    cornerRadius: cornerRadius,
-                    borderWidth: borderWidth,
-                    borderColor: borderColor)
-            } else {
-                nil
-            }
-
+        let size = CGSize(width: constraint.width, height: max(1, ceil(insets.top + layout.size.height + insets.bottom)))
+        let hasShape = backgroundColor != nil || borderWidth > 0 && borderColor != nil
         return Prepared(
-            layout: layout,
-            origin: origin,
-            size: size,
-            backgroundShape: shape,
+            layout: layout, origin: origin, size: size,
+            backgroundShape: !hasShape
+                ? nil
+                : DisplayBackgroundShape(
+                    frame: CGRect(origin: .zero, size: size), fill: backgroundColor ?? .clear, cornerRadius: cornerRadius,
+                    borderWidth: borderWidth, borderColor: borderColor),
             isSelectable: isSelectable,
             attachments: TextAttachmentSlots([TextSegment(layout: layout, origin: origin, start: 0)]))
     }

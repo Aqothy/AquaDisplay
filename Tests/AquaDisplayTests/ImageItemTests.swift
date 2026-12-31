@@ -15,8 +15,8 @@ struct ImageItemTests {
 
         let aspect = ImageItem(
             id: "a",
-            key: "k1",
-            aspectRatio: 1.5,
+            source: .key("k1"),
+            sizing: .aspectRatio(1.5),
             insets: DisplayEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10),
             cornerRadius: 12)
         let aspectPrepared = try #require(
@@ -42,7 +42,7 @@ struct ImageItemTests {
         let fixed = ImageItem(
             id: "c",
             source: .key("k3"),
-            sizing: .fixed(CGSize(width: 80, height: 80)))
+            sizing: .aspectFit(naturalSize: CGSize(width: 80, height: 80)))
         let fixedPrepared = try #require(
             fixed.prepare(for: DisplaySizeConstraint(width: 300), context: ctx, previous: nil)
                 as? ImageItem.Prepared)
@@ -52,7 +52,7 @@ struct ImageItemTests {
 
     /// However many images without a description are between them.
     @Test func voiceOverFindsTheNextRowPastImagesWithoutALabel() {
-        let images = (0..<300).map { ImageItem(id: "image \($0)", source: .key("k"), sizing: .fixed(CGSize(width: 80, height: 80))) }
+        let images = (0..<300).map { ImageItem(id: "image \($0)", source: .key("k"), sizing: .aspectFit(naturalSize: CGSize(width: 80, height: 80))) }
         let controller = DisplayController()
         controller.attach(FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 800))))
         controller.setItems([TextItem(id: "first", text: "First")] + images + [TextItem(id: "last", text: "Last")])
@@ -63,9 +63,9 @@ struct ImageItemTests {
         let img1 = try TestImageHelpers.makeSolidImage(width: 400, height: 600, r: 0.2, g: 0.5, b: 0.9)
         let img2 = try TestImageHelpers.makeSolidImage(width: 600, height: 400, r: 0.2, g: 0.5, b: 0.9)
         let items: [any DisplayItem] = [
-            ImageItem(id: "p1", image: img1, cornerRadius: 12, accessibilityLabel: "Tall photo"),
-            ImageItem(id: "p2", image: img2, cornerRadius: 12, accessibilityLabel: "Wide photo"),
-            TextItem(id: "t1", text: "Caption card", cornerRadius: 12),
+            ImageItem(id: "p1", source: .image(img1), sizing: .aspectRatio(CGFloat(img1.width) / CGFloat(img1.height)), cornerRadius: 12, accessibilityLabel: "Tall photo"),
+            ImageItem(id: "p2", source: .image(img2), sizing: .aspectRatio(CGFloat(img2.width) / CGFloat(img2.height)), cornerRadius: 12, accessibilityLabel: "Wide photo"),
+            TextItem(id: "t1", text: "Caption card"),
         ]
 
         let controller = DisplayController()
@@ -90,7 +90,7 @@ struct ImageItemTests {
             let img = try TestImageHelpers.makeSolidImage(width: 120, height: 90, r: 0.2, g: 0.5, b: 0.9)
             let controller = DisplayController()
             controller.setItems([
-                ImageItem(id: "photo", image: img, cornerRadius: 8, accessibilityLabel: "Sunset")
+                ImageItem(id: "photo", source: .image(img), sizing: .aspectRatio(CGFloat(img.width) / CGFloat(img.height)), cornerRadius: 8, accessibilityLabel: "Sunset")
             ])
 
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))

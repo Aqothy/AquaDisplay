@@ -39,41 +39,43 @@ struct DisplayImageDecoderAndCacheTests {
         return (buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3])
     }
 
+    /// Decodes at up to `long` pixels.
+    private static func decoded(_ data: Data, long: Int = 10_000) throws -> CGImage {
+        let request = DisplayImageRequest(
+            key: "", targetPixelSize: CGSize(width: long, height: long), scale: 1, contentMode: .aspectFit)
+        return try DisplayImageDecoder.decode(data: data, for: request)
+    }
+
+    private static func size(_ data: Data) -> CGSize? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap(DisplayImageDecoder.uprightSize)
+    }
+
     @Test func headerInspectionAndExifTransformRespectOrientation() throws {
         let raw = try TestImageHelpers.makeQuadrantImage(width: 240, height: 120)
         // EXIF 6 = 90 degrees clockwise: 240x120 becomes 120x240, original Top-Left (Red) moves to Top-Right.
         let rotatedJPEG = try Self.encode(raw, type: .jpeg, orientation: 6)
 
-        #expect(DisplayImageDecoder.imagePixelSize(from: rotatedJPEG) == CGSize(width: 120, height: 240))
+        #expect(Self.size(rotatedJPEG) == CGSize(width: 120, height: 240))
 
-        let decoded = try DisplayImageDecoder.decode(data: rotatedJPEG, maxPixelSize: 120)
+        let decoded = try Self.decoded(rotatedJPEG, long: 120)
         #expect(decoded.width == 60)
         #expect(decoded.height == 120)
         let topRight = try Self.samplePixel(decoded, x: 50, yFromTop: 10)
         #expect(topRight.r > 200 && topRight.g < 60 && topRight.b < 60)
     }
 
-    @Test func decoderNeverUpscalesAndPreservesAlphaAndURLDecode() throws {
+    @Test func decoderNeverUpscalesAndPreservesAlpha() throws {
         let small = try TestImageHelpers.makeQuadrantImage(width: 64, height: 48, hasAlpha: true)
         let png = try Self.encode(small, type: .png)
 
-        let decoded = try DisplayImageDecoder.decode(data: png, maxPixelSize: 512)
+        let decoded = try Self.decoded(png, long: 512)
         #expect(decoded.width == 64)
         #expect(decoded.height == 48)
         let bottomRight = try Self.samplePixel(decoded, x: 54, yFromTop: 38)
         #expect(bottomRight.a < 180)
-
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "aquadisplay-img-\(UUID().uuidString).png")
-        try png.write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        #expect(DisplayImageDecoder.imagePixelSize(from: tmp) == CGSize(width: 64, height: 48))
-        let fromURL = try DisplayImageDecoder.decode(url: tmp, maxPixelSize: 32)
-        #expect(fromURL.width == 32)
-        #expect(fromURL.height == 24)
     }
 
-    /// Every way through the decoder gives what ImageIO's own thumbnail shows, also of damaged files.
+    /// The decoder gives what ImageIO's own thumbnail shows, also of damaged files.
     @Test(
         arguments:
             0..<UInt64(40 * fuzzScale))
@@ -105,8 +107,8 @@ struct DisplayImageDecoderAndCacheTests {
         // As an interrupted download or a bad disk leaves it, behind the header.
         if type == .jpeg, rng.chance(15) { data = data.prefix(rng.int(in: data.count / 2..<data.count)) }
         if type == .jpeg, rng.chance(15) { data[rng.int(in: data.count / 2..<data.count)] ^= 0x55 }
-        guard let size = DisplayImageDecoder.imagePixelSize(from: data) else {
-            #expect(throws: DisplayImageDecodingError.invalidImage) { try DisplayImageDecoder.decode(data: data) }
+        guard let size = Self.size(data) else {
+            #expect(throws: DisplayImageDecodingError.invalidImage) { try Self.decoded(data) }
             return
         }
         let long = rng.int(in: 1..<Int(max(size.width, size.height)) + 1)
@@ -118,7 +120,7 @@ struct DisplayImageDecoderAndCacheTests {
         ]
         // ImageIO doesn't scale HEIC down to a few pixels.
         guard let expected = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return }
-        let decoded = try DisplayImageDecoder.decode(data: data, maxPixelSize: long)
+        let decoded = try Self.decoded(data, long: long)
         #expect(abs(decoded.width - expected.width) <= 1 && abs(decoded.height - expected.height) <= 1)
         // ImageIO itself is sometimes a pixel short.
         #expect((long - 1...long).contains(max(decoded.width, decoded.height)))
@@ -155,63 +157,32 @@ struct DisplayImageDecoderAndCacheTests {
         let fitImg = try DisplayImageDecoder.decode(data: jpeg, for: fitReq)
         #expect(fitImg.width == 200)
         #expect(fitImg.height == 50)
-
-        let capped = DisplayImageDecoder.targetMaxPixelSize(
-            sourceSize: CGSize(width: 10_000, height: 100),
-            targetSize: CGSize(width: 200, height: 200),
-            contentMode: .aspectFill,
-            maxAspectFillMultiplier: 4)
-        #expect(capped == 800)
     }
 
-    @Test func decoderEnforcesSafetyLimitsIncludingSymlinksDataURLsAndHDR() throws {
+    @Test func decoderRefusesWhatItCannotOrShouldNotDecode() throws {
         let cs = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let img = try TestImageHelpers.makeQuadrantImage(width: 300, height: 200)
         let jpeg = try Self.encode(img, type: .jpeg)
 
         #expect(throws: DisplayImageDecodingError.invalidImage) {
-            _ = try DisplayImageDecoder.decode(data: Data())
+            _ = try Self.decoded(Data())
         }
         #expect(throws: DisplayImageDecodingError.invalidImage) {
-            _ = try DisplayImageDecoder.decode(data: Data("not an image".utf8))
+            _ = try Self.decoded(Data("not an image".utf8))
         }
+        let request = DisplayImageRequest(
+            key: "", targetPixelSize: CGSize(width: 150, height: 150), scale: 1, contentMode: .aspectFit,
+            dynamicRange: .constrainedHigh)
         #expect(throws: DisplayImageDecodingError.dataTooLarge) {
-            _ = try DisplayImageDecoder.decode(
-                data: jpeg, options: DisplayImageDecoder.Options(maxDataBytes: 16))
+            _ = try DisplayImageDecoder.decode(data: jpeg, for: request, options: .init(maxDataBytes: 16))
         }
-        #expect(throws: DisplayImageDecodingError.dimensionsTooLarge) {
-            _ = try DisplayImageDecoder.decode(
-                data: jpeg, options: DisplayImageDecoder.Options(maxSourceDimension: 100))
-        }
-        #expect(throws: DisplayImageDecodingError.dimensionsTooLarge) {
-            _ = try DisplayImageDecoder.decode(
-                data: jpeg, options: DisplayImageDecoder.Options(maxSourcePixelCount: 10_000))
-        }
-
-        // Symlinks and `data:` URLs must not bypass `maxDataBytes`.
-        let dir = FileManager.default.temporaryDirectory
-        let targetURL = dir.appendingPathComponent("aquadisplay-target-\(UUID().uuidString).jpg")
-        let linkURL = dir.appendingPathComponent("aquadisplay-link-\(UUID().uuidString).jpg")
-        try jpeg.write(to: targetURL)
-        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: targetURL)
-        defer {
-            try? FileManager.default.removeItem(at: linkURL)
-            try? FileManager.default.removeItem(at: targetURL)
-        }
-        #expect(throws: DisplayImageDecodingError.dataTooLarge) {
-            _ = try DisplayImageDecoder.decode(
-                url: linkURL, options: DisplayImageDecoder.Options(maxDataBytes: 16))
-        }
-        let dataURL = try #require(URL(string: "data:image/jpeg;base64,\(jpeg.base64EncodedString())"))
-        #expect(throws: DisplayImageDecodingError.invalidImage) {
-            _ = try DisplayImageDecoder.decode(
-                url: dataURL, options: DisplayImageDecoder.Options(maxDataBytes: 16))
-        }
+        // A bitmap whose header says that it has 32,000 by 32,000 pixels.
+        var bomb = try Self.encode(img, type: .bmp)
+        for offset in [18, 22] { bomb.replaceSubrange(offset..<offset + 4, with: [0, 125, 0, 0]) }
+        #expect(throws: DisplayImageDecodingError.dimensionsTooLarge) { _ = try Self.decoded(bomb) }
 
         // 8-bit SDR JPEG decoded with `.constrainedHigh` stays opaque & display-ready.
-        let hdrDecoded = try DisplayImageDecoder.decode(
-            data: jpeg, maxPixelSize: 150,
-            options: DisplayImageDecoder.Options(dynamicRange: .constrainedHigh))
+        let hdrDecoded = try DisplayImageDecoder.decode(data: jpeg, for: request)
         #expect(hdrDecoded.width == 150)
         #expect(hdrDecoded.height == 100)
         #expect(DisplayImageDecoder.isOpaqueImage(hdrDecoded))
@@ -223,7 +194,7 @@ struct DisplayImageDecoderAndCacheTests {
                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue))
         deep.setFillColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
         deep.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
-        let deepDecoded = try DisplayImageDecoder.decode(data: Self.encode(try #require(deep.makeImage()), type: .png))
+        let deepDecoded = try Self.decoded(Self.encode(try #require(deep.makeImage()), type: .png))
         #expect(deepDecoded.bitsPerComponent == 8)
     }
 

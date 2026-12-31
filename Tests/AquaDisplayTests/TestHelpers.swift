@@ -508,9 +508,7 @@ enum TestImageHelpers {
 
     /// An image of the size the decoder gives a source of `size` for `request`.
     static func decoded(from size: CGSize, for request: DisplayImageRequest) throws -> CGImage {
-        let long = DisplayImageDecoder.targetMaxPixelSize(
-            sourceSize: size, targetSize: request.targetPixelSize, contentMode: request.contentMode,
-            maxAspectFillMultiplier: DisplayImageDecoder.Options.defaultMaxAspectFillMultiplier)
+        let long = DisplayImageDecoder.longSide(of: size, for: request)
         let scale = CGFloat(long) / max(size.width, size.height)
         return try makeSolidImage(
             width: max(1, Int((size.width * scale).rounded())), height: max(1, Int((size.height * scale).rounded())))

@@ -12,25 +12,18 @@ public struct LayoutKey: Hashable, Sendable {
     /// added or ``DisplayItem/isContentEqual(to:)`` returns `false`.
     let contentVersion: Int
     public let width: CGFloat
-    public let maxHeight: CGFloat?
     public let themeVersion: Int
 
-    public var constraint: DisplaySizeConstraint {
-        DisplaySizeConstraint(width: width, maxHeight: maxHeight)
-    }
+    public var constraint: DisplaySizeConstraint { DisplaySizeConstraint(width: width) }
 
-    init(contentVersion: Int, width: CGFloat, maxHeight: CGFloat? = nil, themeVersion: Int) {
+    init(contentVersion: Int, width: CGFloat, themeVersion: Int) {
         self.contentVersion = contentVersion
         self.width = width
-        self.maxHeight = maxHeight
         self.themeVersion = themeVersion
     }
 
     init(contentVersion: Int, constraint: DisplaySizeConstraint, themeVersion: Int) {
-        self.contentVersion = contentVersion
-        self.width = constraint.width
-        self.maxHeight = constraint.maxHeight
-        self.themeVersion = themeVersion
+        self.init(contentVersion: contentVersion, width: constraint.width, themeVersion: themeVersion)
     }
 }
 
