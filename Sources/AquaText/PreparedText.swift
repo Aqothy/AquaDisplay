@@ -78,16 +78,20 @@ public final class PreparedText: Sendable {
         previous: PreparedText? = nil
     ) {
         text = styled.text
-        // Text of ASCII alone is as long in UTF-8.
-        let units = styled.text.utf8.count == styled.length ? [] : (styled.text as NSString).units(in: 0..<styled.length)
-        foundationText = units.isEmpty ? styled.text : NSString(characters: units, length: units.count) as String
         length = styled.length
         runs = styled.runs
         links = styled.links
         self.options = options
 
+        let prefix = previous.map { TextDiff.commonPrefix($0.text, styled.text, knownLength: $0.length) }
+        let isASCII = styled.text.utf8.count == styled.length
+        let sharedUTF16 = prefix.map { $0?.utf16 ?? styled.length } ?? 0
+        let buffer = isASCII
+            ? nil
+            : Self.makeUTF16Buffer(from: styled.text, length: styled.length, previous: previous, prefix: prefix)
+
         let starts = styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
-        var (paragraphs, run) = ([Paragraph](), 0)
+        var (paragraphs, run, prevIndex) = ([Paragraph](), 0, 0)
         for (index, paragraph) in starts.enumerated() {
             let range = paragraph.start..<max(paragraph.start, index + 1 < starts.count ? starts[index + 1].start : styled.length)
             guard !range.isEmpty else { continue }
@@ -99,24 +103,86 @@ public final class PreparedText: Sendable {
                     || style.attachment != nil
             }
             let insets = own.lazy.filter { $0.style.backgroundColor != nil }.map(\.style.backgroundInsets)
+            let hasBiDiUnits = buffer.map {
+                Self.paragraphHasBiDi(in: range, buffer: $0, previous: previous, prevIndex: &prevIndex, sharedUTF16: sharedUTF16)
+            } ?? false
             paragraphs.append(
                 Paragraph(
                     styled: paragraph, range: range, hasInlineDecorations: hasInlineDecorations,
                     backgroundInsets: CGSize(
                         width: insets.map(\.horizontal).max() ?? 0, height: insets.map(\.vertical).max() ?? 0),
-                    hasBiDiUnits: !units.isEmpty && units[range].contains(where: TextLayoutEngine.isBiDiCodeUnit)))
+                    hasBiDiUnits: hasBiDiUnits))
+        }
+        if let buffer, let base = buffer.baseAddress {
+            foundationText = NSString(charactersNoCopy: base, length: buffer.count, freeWhenDone: true) as String
+        } else {
+            foundationText = styled.text
         }
         self.paragraphs = paragraphs
         retainedBytes =
-            256 + styled.text.utf8.count + units.count * MemoryLayout<UInt16>.stride + styled.runs.capacity * MemoryLayout<StyledRun>.stride
+            256 + styled.text.utf8.count + (isASCII ? 0 : styled.length * MemoryLayout<UInt16>.stride)
+            + styled.runs.capacity * MemoryLayout<StyledRun>.stride
             + paragraphs.capacity * MemoryLayout<Paragraph>.stride
-        settled = previous.flatMap { $0.settledLines(in: styled, paragraphs, options) }
+        settled = previous.flatMap {
+            $0.settledLines(in: styled, paragraphs, options, textDiff: prefix.flatMap { $0?.utf16 } ?? .max)
+        }
+    }
+
+    private static func makeUTF16Buffer(
+        from text: String, length: Int, previous: PreparedText?, prefix: (utf8: Int, utf16: Int)??
+    ) -> UnsafeMutableBufferPointer<UInt16>? {
+        guard length > 0, let raw = malloc(length * MemoryLayout<UInt16>.stride) else { return nil }
+        let ptr = raw.bindMemory(to: UInt16.self, capacity: length)
+        let (sharedUTF8, sharedUTF16) = prefix.map { $0 ?? (text.utf8.count, length) } ?? (0, 0)
+        if let previous, sharedUTF16 > 0 {
+            CFStringGetCharacters(previous.string, CFRange(location: 0, length: sharedUTF16), ptr)
+            if sharedUTF16 < length {
+                let tailStart = text.utf8.index(text.startIndex, offsetBy: sharedUTF8)
+                let tailLength = length - sharedUTF16
+                if tailLength > 256 {
+                    (String(text[tailStart...]) as NSString).getCharacters(
+                        ptr + sharedUTF16, range: NSRange(location: 0, length: tailLength))
+                } else {
+                    var i = sharedUTF16
+                    for unit in text[tailStart...].utf16 {
+                        ptr[i] = unit
+                        i += 1
+                    }
+                }
+            }
+        } else {
+            (text as NSString).getCharacters(ptr, range: NSRange(location: 0, length: length))
+        }
+        return UnsafeMutableBufferPointer(start: ptr, count: length)
+    }
+
+    private static func paragraphHasBiDi(
+        in range: Range<Int>, buffer: UnsafeMutableBufferPointer<UInt16>, previous: PreparedText?,
+        prevIndex: inout Int, sharedUTF16: Int
+    ) -> Bool {
+        if let previous, sharedUTF16 > range.lowerBound {
+            let prev = previous.paragraphs
+            while prevIndex < prev.count, prev[prevIndex].range.upperBound <= range.lowerBound { prevIndex += 1 }
+            let sharedEnd = min(range.upperBound, sharedUTF16)
+            if prevIndex < prev.count, prev[prevIndex].range.lowerBound <= range.lowerBound,
+                prev[prevIndex].range.upperBound >= sharedEnd
+            {
+                if !prev[prevIndex].hasBiDiUnits {
+                    return sharedEnd < range.upperBound
+                        && buffer[sharedEnd..<range.upperBound].contains(where: TextLayoutEngine.isBiDiCodeUnit)
+                }
+                if prev[prevIndex].range == range, sharedEnd == range.upperBound { return true }
+            }
+        }
+        return buffer[range].contains(where: TextLayoutEngine.isBiDiCodeUnit)
     }
 
     /// The lines of this text that `styled` begins with.
-    private func settledLines(in styled: StyledText, _ paragraphs: [Paragraph], _ options: TextLayoutOptions) -> FittedLines? {
+    private func settledLines(
+        in styled: StyledText, _ paragraphs: [Paragraph], _ options: TextLayoutOptions, textDiff: Int
+    ) -> FittedLines? {
         guard options == self.options, let last = lastFit.withLock({ $0 }) else { return nil }
-        let changed = TextDiff.firstDifferingUTF16((text, runs), (styled.text, styled.runs))
+        let changed = min(textDiff, TextDiff.firstDifferingRun(runs, styled.runs))
         let same = zip(self.paragraphs, paragraphs).prefix { $0.styled == $1.styled }.count
         let end = min(changed, [self.paragraphs, paragraphs].compactMap { $0.dropFirst(same).first?.range.lowerBound }.min() ?? .max)
         // A line's direction can depend on all text up to the next paragraph separator, and a line feed that arrives

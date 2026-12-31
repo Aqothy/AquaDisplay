@@ -17,11 +17,32 @@ struct LineBreaker {
     /// Without this, Core Text can end lines too early in text of more than 10,240 characters.
     private static var typesetterOptions: CFDictionary { [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary }
 
+    /// The UTF-16 units from `origin` on, indexed by offset in the full text.
+    private struct Units: Sendable {
+        let origin: Int
+        let storage: [UInt16]
+
+        var indices: Range<Int> { origin..<(origin + storage.count) }
+        subscript(_ offset: Int) -> UInt16 { storage[offset - origin] }
+        subscript(_ range: Range<Int>) -> ArraySlice<UInt16> {
+            storage[(range.lowerBound - origin)..<(range.upperBound - origin)]
+        }
+        subscript(_ range: ClosedRange<Int>) -> ArraySlice<UInt16> {
+            storage[(range.lowerBound - origin)...(range.upperBound - origin)]
+        }
+        func firstIndex(in range: Range<Int>, where predicate: (UInt16) -> Bool) -> Int? {
+            self[range].firstIndex(where: predicate).map { $0 + origin }
+        }
+        func lastIndex(in range: Range<Int>, where predicate: (UInt16) -> Bool) -> Int? {
+            self[range].lastIndex(where: predicate).map { $0 + origin }
+        }
+    }
+
     /// What the parts of a long text share, which the cores lay out at once.
     private struct Source: Sendable {
         let prepared: PreparedText
         let width: CGFloat
-        let units: [UInt16]
+        let units: Units
         var tables: [FontTable] = []
         /// Which of the tables each run has.
         var tableIndices: [Int] = []
@@ -42,7 +63,12 @@ struct LineBreaker {
     init(
         _ prepared: PreparedText, width: CGFloat, after lines: [TextLine] = [], overhang: GlyphOverhang = GlyphOverhang()
     ) {
-        var source = Source(prepared: prepared, width: width, units: prepared.string.units(in: 0..<prepared.length))
+        let after = lines.last?.range.upperBound ?? 0
+        let origin =
+            after > 0 && TextLayoutEngine.isBiDiParagraphSeparator(prepared.string.character(at: after - 1)) ? after - 1 : 0
+        var source = Source(
+            prepared: prepared, width: width,
+            units: Units(origin: origin, storage: prepared.string.units(in: origin..<prepared.length)))
         for run in prepared.runs {
             let table = FontTable.table(for: run.font)
             let index = source.tables.firstIndex { $0 === table }
@@ -61,7 +87,7 @@ struct LineBreaker {
 
     private var prepared: PreparedText { source.prepared }
     private var options: TextLayoutOptions { source.prepared.options }
-    private var units: [UInt16] { source.units }
+    private var units: Units { source.units }
     private var width: CGFloat { source.width }
 
     /// How many characters each core lays out at once, which takes it a tenth of a millisecond or more. In a debug build,
@@ -93,8 +119,7 @@ struct LineBreaker {
 
     private func partStarts(from start: Int, length: Int) -> [Int] {
         [start] + stride(from: start + length, to: prepared.length, by: length).compactMap { offset in
-            let part = units[offset..<min(offset + length, prepared.length - 1)]
-            return part.firstIndex { $0 == 0x20 || $0 == 0x0A }.map { $0 + 1 }
+            units.firstIndex(in: offset..<min(offset + length, prepared.length - 1)) { $0 == 0x20 || $0 == 0x0A }.map { $0 + 1 }
         }
     }
 
@@ -137,7 +162,7 @@ struct LineBreaker {
             while start - context < Self.wordContext, !startsTextLine(context) { context -= 1 }
             if context < start { context = TextLayoutEngine.clusterRange(in: string, at: context).location }
             var pieceEnd = min(start + length, paragraph.range.upperBound)
-            let textLineEnd = units[start..<pieceEnd].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+            let textLineEnd = units.firstIndex(in: start..<pieceEnd, where: TextLayoutEngine.isBiDiParagraphSeparator)
                 .map { adjusted($0 + 1, from: start, limit: paragraph.range.upperBound) }
             let isCut = textLineEnd == nil && pieceEnd < paragraph.range.upperBound
             if isCut { pieceEnd = max(start + 1, TextLayoutEngine.clusterRange(in: string, at: pieceEnd).location) }
@@ -179,9 +204,10 @@ struct LineBreaker {
     /// The direction of the text line that `offset` is in.
     private mutating func isRTL(at offset: Int) -> Bool {
         if let direction, direction.range.contains(offset) { return direction.isRTL }
-        let before = units[paragraph.range.lowerBound..<offset].lastIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+        let before = units.lastIndex(
+            in: max(paragraph.range.lowerBound, units.origin)..<offset, where: TextLayoutEngine.isBiDiParagraphSeparator)
         let start = before.map { $0 + 1 } ?? paragraph.range.lowerBound
-        let end = units[offset..<paragraph.range.upperBound].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
+        let end = units.firstIndex(in: offset..<paragraph.range.upperBound, where: TextLayoutEngine.isBiDiParagraphSeparator)
         let isRTL = TextLayoutEngine.paragraphIsRTL(string, startingAt: start)
         direction = (start..<(end.map { $0 + 1 } ?? paragraph.range.upperBound), isRTL)
         return isRTL
@@ -291,21 +317,24 @@ struct LineBreaker {
             while offset < end {
                 // Most of any text, so its sums are kept in registers.
                 var (x, visible, advance) = (size.fullWidth, size.width, CGFloat.nan)
-                while offset < end {
-                    let unit = units[offset]
-                    advance = pairs[unit, offset + 1 < runEnd ? units[offset + 1] : afterRun]
+                let (storage, origin) = (units.storage, units.origin)
+                var (i, iEnd, iRunEnd) = (offset - origin, end - origin, runEnd - origin)
+                while i < iEnd {
+                    let unit = storage[i]
+                    advance = pairs[unit, i + 1 < iRunEnd ? storage[i + 1] : afterRun]
                     guard x + advance <= room + Self.tolerance else { break }
                     if !hasLetters { size.add(table) }
                     hasLetters = true
                     x += advance
-                    offset += 1
+                    i += 1
                     if unit == 0x20 {
                         (size.fullWidth, size.width) = (x, visible)
-                        word = (offset, size)
+                        word = (i + origin, size)
                     } else {
                         visible = x
                     }
                 }
+                offset = i + origin
                 (size.fullWidth, size.width) = (x, visible)
                 if offset == end { break }
                 if !advance.isNaN { return ((offset, size), word) }

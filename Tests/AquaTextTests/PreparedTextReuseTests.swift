@@ -55,4 +55,11 @@ struct PreparedTextReuseTests {
                 && $0.paragraphIndex == $1.paragraphIndex && $0.bidiIsRTL == $1.bidiIsRTL && $0.columnWidth == $1.columnWidth
         }
     }
+
+    @Test func replacingBiDiWithSameLengthNonBiDiClearsBiDiFlag() {
+        let before = PreparedText(StyledText("café שלום", font: TextTestFonts.body))
+        #expect(before.paragraphs[0].hasBiDiUnits)
+        let after = PreparedText(StyledText("café word", font: TextTestFonts.body), previous: before)
+        #expect(!after.paragraphs[0].hasBiDiUnits)
+    }
 }
