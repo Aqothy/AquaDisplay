@@ -147,9 +147,9 @@ import SwiftUI
             await tell("tell vo cursor to perform action")
             await pause(500)
         }
-        let links = Array(repeating: ["guide", "docs"], count: 6).joined().map { URL(string: "https://swift.org/\($0)") }
+        let pressed = Array(repeating: ["guide", "docs"], count: 6).joined().map { URL(string: "https://swift.org/\($0)") }
         return (said[0] == said[1] ? [] : ["VoiceOver says \(said[0]) for Apple's views, and \(said[1]) for ours"])
-            + (tapped == links ? [] : ["VoiceOver's presses on two links, by turns, opened \(tapped)"])
+            + (tapped == pressed ? [] : ["VoiceOver's presses on two links, by turns, opened \(tapped)"])
     }
 
     /// Moves in until VoiceOver is on something that begins with `text`.
