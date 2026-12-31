@@ -48,6 +48,10 @@ import Foundation
         host.frame(c)
     }
     await settle(c, host)
+    each("extreme: 100k rows, scroll", 200) { n in host.scroll(to: 500_000 + CGFloat(n) * 40, c) }
+    await settle(c, host)
+    host.scroll(to: 500_000, c)
+    await settle(c, host)
     c.selectAll()
     each("extreme: 100k rows selected, scroll", 200) { n in host.scroll(to: 500_000 + CGFloat(n) * 40, c) }
     each("extreme: 100k rows selected, insert at the top", 50) { n in

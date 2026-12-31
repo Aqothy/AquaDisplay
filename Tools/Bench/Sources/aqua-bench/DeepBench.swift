@@ -181,7 +181,7 @@ import Foundation
         }
     }
 
-    // 9. DisplayController 15k layout ahead main-thread CPU
+    // 9. Opening 15k rows
     do {
         var cpuSamples: [Double] = []
         var wallSamples: [Double] = []
@@ -194,13 +194,13 @@ import Foundation
             }
             c.setItems(items)
             let host = BenchHost(width: 640, height: 480)
+            let start = ContinuousClock.now
+            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             c.attach(host)
             while c.isAwaitingInitialAlignment {
                 host.frame(c)
                 try? await Task.sleep(for: .milliseconds(1))
             }
-            let start = ContinuousClock.now
-            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             var quiet = 0
             while quiet < 3 {
                 let idle = c.layoutAhead == nil && c.rest == nil
@@ -220,12 +220,12 @@ import Foundation
         print(
             String(
                 format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 15k ListLayout main-thread CPU" as NSString,
+                "open 15k rows, main-thread CPU" as NSString,
                 cpuSamples[cpuSamples.count / 2], cpuSamples[0]))
         print(
             String(
                 format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 15k ListLayout settle wall" as NSString,
+                "open 15k rows, until all near ones are laid out" as NSString,
                 wallSamples[wallSamples.count / 2], wallSamples[0]))
     }
 
