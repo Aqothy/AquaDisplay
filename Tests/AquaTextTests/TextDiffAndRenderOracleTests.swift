@@ -481,4 +481,48 @@ struct TextDiffAndRenderOracleTests {
             }
         }
     }
+
+    /// Lines that are drawn without shaping them again have the glyphs that Core Text draws, in the same places. The longer
+    /// runs try every font of the system, but measuring one takes a while in a debug build.
+    @Test(arguments: 0..<UInt64(8))
+    func lettersAreSetAsCoreTextSetsThem(seed: UInt64) throws {
+        var rng = TextTestRNG(seed: 0x1E77_E250 ^ seed)
+        let installed = try #require(CTFontManagerCopyAvailablePostScriptNames() as? [String])
+        let names = fuzzScale > 1 ? installed : ["EuphemiaUCAS", "HelveticaNeue", "Georgia"]
+        let ascii = (0x20..<0x7F).map { String(UnicodeScalar(UInt8($0))) }
+        let words = ["office ", "AVToWaVe ", "Tr. ", "12:30 ", "a->b ", "!== ", "www. ", "1/2 ", "10x10 ", "the quick brown fox ", "\n"]
+        var drawn = 0
+        for _ in 0..<3 * fuzzScale {
+            let size = fuzzScale > 1 ? CGFloat(rng.int(in: 9..<30)) : 15
+            var fonts = [TextFont.system(size: size), TextTestFonts.code]
+            fonts += (0..<2).map { _ in TextFont(font: CTFontCreateWithName(rng.pick(names) as CFString, size, nil)) }
+            var styled = StyledText()
+            for _ in 0..<12 {
+                let text = (0..<rng.int(in: 1..<12)).map { _ in rng.pick(rng.int(in: 0..<2) == 0 ? ascii : words) }.joined()
+                let color: TextColor = rng.pick([.primary, .secondary])
+                styled.append(text, font: rng.pick(fonts), style: TextRunStyle(color: color, isUnderlined: rng.int(in: 0..<4) == 0))
+            }
+            let layout = PreparedText(styled).fit(width: 300)
+            for line in layout.lines {
+                guard let letters = Letters(line.range, of: line, x: line.x, in: layout.prepared) else { continue }
+                let runs = (CTLineGetGlyphRuns(layout.shaped(line, colors: Self.colors)) as? [CTRun] ?? [])
+                let expected = runs.flatMap { run -> [(font: CTFont, glyph: CGGlyph, x: CGFloat)] in
+                    let count = CTRunGetGlyphCount(run)
+                    var (glyphs, positions) = ([CGGlyph](repeating: 0, count: count), [CGPoint](repeating: .zero, count: count))
+                    CTRunGetGlyphs(run, CFRange(), &glyphs)
+                    CTRunGetPositions(run, CFRange(), &positions)
+                    guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return [] }
+                    return zip(glyphs, positions).map { (unsafeDowncast(font as AnyObject, to: CTFont.self), $0, line.x + $1.x) }
+                }
+                let ours = letters.runs.flatMap { run in zip(run.glyphs, run.positions).map { (run.font, $0, $1.x) } }
+                let end = expected.count - (TextLayoutEngine.endsLine(layout.prepared.string.character(at: line.range.upperBound - 1)) ? 1 : 0)
+                let text = "\(layout.prepared.string.substring(with: NSRange(line.range)).debugDescription) \(letters.runs.map(\.font))"
+                try #require(ours.count == end, "\(text)")
+                let other = zip(ours, expected).first { !CFEqual($0.0, $1.font) || $0.1 != $1.glyph || abs($0.2 - $1.x) > 1e-6 }
+                #expect(other == nil, "\(text)")
+                drawn += 1
+            }
+        }
+        #expect(drawn > 5)
+    }
 }

@@ -122,6 +122,8 @@ final class FontTable: @unchecked Sendable {
     /// What any of them paints, from where it starts on the baseline.
     let letterInk: CGRect
     let pairs: Pairs?
+    /// The glyphs of the ASCII characters, or `nil` if the font draws some of them together, as "fi".
+    let letterGlyphs: [CGGlyph]?
     private let pieces: Mutex<[Key: Piece]>
 
     /// What it is a copy of.
@@ -133,6 +135,7 @@ final class FontTable: @unchecked Sendable {
     private init(copying other: FontTable) {
         (font, metrics, letterWidths) = (other.font, other.metrics, other.letterWidths)
         (columnWidth, letterInk, pairs) = (other.columnWidth, other.letterInk, other.pairs.map { $0.copy() })
+        letterGlyphs = other.letterGlyphs
         original = other
         pieces = Mutex([:])
     }
@@ -187,7 +190,9 @@ final class FontTable: @unchecked Sendable {
         letterWidths = [CGFloat](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + widths + [0]
         let first = widths[0]
         columnWidth = hasAll && first > 0 && widths.allSatisfy { abs($0 - first) <= 0.01 } ? first : 0
-        pairs = !hasAll ? nil : columnWidth > 0 ? Pairs(columnWidth) : Self.measurePairs(of: font, glyphs, widths)
+        let measured = hasAll ? Self.measurePairs(of: font, glyphs, widths) : nil
+        pairs = hasAll && columnWidth > 0 ? Pairs(columnWidth) : measured
+        letterGlyphs = measured.map { _ in [CGGlyph](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + glyphs }
     }
 
     /// How wide Core Text sets each ASCII character before each other one. Every pair is measured once, as Core Text looks

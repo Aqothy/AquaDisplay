@@ -53,12 +53,23 @@ public enum TextRenderer {
                 range = (range.lowerBound + first)..<(range.lowerBound + end)
             }
 
+            var (decorations, attachments): ([TextDecoration], [PlacedTextAttachment]) = ([], [])
+            if let letters = Letters(range, of: line, x: x, in: prepared) {
+                for run in letters.runs {
+                    appendDecorations(
+                        of: run.style, font: run.font, ascent: CTFontGetAscent(run.font), descent: CTFontGetDescent(run.font),
+                        x: run.x, width: run.width, baseline: line.baseline, into: &decorations)
+                }
+                draw(
+                    decorations, around: { letters.draw(colors: colors, isBlank: isBlank, in: context) }, clip: local,
+                    colors: colors, in: context)
+                continue
+            }
             let ctLine =
                 range == line.range
                 ? shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
                 : CTLineCreateWithAttributedString(StyledText.attributedSlice(of: ns, range: range, runs: runs, colors: colors))
 
-            var (decorations, attachments): ([TextDecoration], [PlacedTextAttachment]) = ([], [])
             if line.hasInlineDecorations {
                 appendInlineDecorations(
                     of: ctLine, runs: runs, lineX: line.x, baseline: line.baseline,
@@ -106,7 +117,7 @@ public enum TextRenderer {
 
     // Replacing what is beneath translucent glyphs takes half as long as mixing them with it. Color glyphs are pictures,
     // whose empty corners would replace it too.
-    private static func hasColorGlyphs(_ font: CTFont) -> Bool {
+    static func hasColorGlyphs(_ font: CTFont) -> Bool {
         CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
     }
 
