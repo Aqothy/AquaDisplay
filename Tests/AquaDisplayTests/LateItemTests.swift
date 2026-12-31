@@ -1,4 +1,6 @@
 import CoreGraphics
+import IOSurface
+import QuartzCore
 import Testing
 
 @testable import AquaDisplay
@@ -94,6 +96,57 @@ struct LateItemTests {
         }
         #expect(controller.preparedEntry(forItemID: "0")?.key == controller.currentKey(forItemAt: 0))
         #expect(gate.runs == runs + 2)
+    }
+
+    /// The bitmaps of the old lines stay in their place, neither drawn again nor stretched to the new width.
+    @Test func theOldLinesLookTheSameWhileTheNewOnesAreLate() async throws {
+        struct Lines: DisplayItem {
+            let id = "0", gate: Gate
+            var text: TextItem { TextItem(id: id, text: String(repeating: "Some words to wrap. ", count: 60)) }
+            func isContentEqual(to other: any DisplayItem) -> Bool { true }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                text.estimatedSize(for: constraint, context: context)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem {
+                gate.pass()
+                return text.prepare(for: constraint, context: context, previous: previous)
+            }
+        }
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400)))
+        let (controller, gate, container) = (DisplayController(), Gate(isOpen: true), CALayer())
+        let (mounter, appearance) = (DisplayItemMounter(container: container), DisplayAppearance.testAppearance)
+        controller.longestWait = 0
+        controller.setItems([Lines(gate: gate)])
+        controller.attach(host)
+        try await TestImageHelpers.waitUntil { controller.isIdle }
+        func shown(_ width: CGFloat) -> [String] {
+            func tiles(_ layer: CALayer) -> [String] {
+                let own = (layer.contents as? IOSurface).map {
+                    "\(IOSurfaceGetID($0)) drawn \($0.seed) at \(layer.convert(layer.bounds, to: container))"
+                }
+                return (own.map { [$0] } ?? []) + (layer.sublayers ?? []).flatMap(tiles)
+            }
+            placeItems(controller, host)
+            mounter.place(
+                controller, visible: CGRect(x: 0, y: 0, width: width, height: 400), documentWidth: width,
+                appearance: appearance, scale: 2, showsContent: true)
+            return tiles(container)
+        }
+        var old: [String] = []
+        try await TestImageHelpers.waitUntil {
+            old = shown(300)
+            return !old.isEmpty
+        }
+        gate.close()
+        for width: CGFloat in [260, 340] {
+            host.viewport = DisplayViewport(size: CGSize(width: width, height: 400))
+            controller.viewportDidChange()
+            #expect(shown(width) == old)
+        }
+        gate.open()
+        try await TestImageHelpers.waitUntil { shown(340) != old && controller.isIdle }
     }
 
     /// A long message that grows faster than it can be laid out shows what is ready so far.
