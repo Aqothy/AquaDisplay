@@ -41,6 +41,7 @@ final class HostRig {
         scale: CGFloat = 2, isRightToLeft: Bool = false
     ) {
         self.controller = controller
+        if controller.longestWait > 0 { controller.waitsForLayouts() }
         // Fixed colors, so a run doesn't depend on the machine's appearance settings.
         controller.appearanceProvider = { [weak controller] base in
             HostRig.appearance(

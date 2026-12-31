@@ -3,7 +3,7 @@ import Testing
 
 @testable import AquaDisplay
 
-/// A scroll goes on without an item that takes long, which is shown once it is laid out.
+/// No frame waits for an item that takes long, which shows what it did before until it is laid out.
 @MainActor
 struct LateItemTests {
     /// 100 rows, scrolled to one that waits at `gate`.
@@ -54,4 +54,68 @@ struct LateItemTests {
         }
         #expect(controller.preparedEntry(forItemID: "50")?.key == controller.currentKey(forItemAt: 50))
     }
+
+    /// A row that is shown, and then takes long to lay out again.
+    private func shown(_ gate: Gate) async throws -> (DisplayController, FakeDisplayHost) {
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400)))
+        let controller = DisplayController()
+        controller.longestWait = 0
+        controller.setItems([GatedItem(id: "0", gate: gate), GatedItem(id: "1")])
+        controller.attach(host)
+        try await TestImageHelpers.waitUntil { host.isContentVisible }
+        gate.close()
+        return (controller, host)
+    }
+
+    @Test func anItemWithNothingToShowIsWaitedFor() async throws {
+        let (controller, host) = try await shown(Gate(isOpen: true))
+        controller.setItems((0..<5).map { GatedItem(id: "new\($0)") })
+        placeItems(controller, host)
+        #expect((0..<5).allSatisfy { controller.preparedEntry(forItemID: "new\($0)") != nil })
+    }
+
+    /// Dragging the window's edge doesn't wait, or lay out a long message for each width that has already passed.
+    @Test func aResizeShowsTheOldLinesUntilTheNewOnesAreReady() async throws {
+        let gate = Gate(isOpen: true)
+        let (controller, host) = try await shown(gate)
+        let (old, runs) = (try #require(controller.preparedEntry(forItemID: "0")), gate.runs)
+        for width in stride(from: CGFloat(310), through: 400, by: 10) {
+            host.viewport = DisplayViewport(size: CGSize(width: width, height: 400))
+            controller.viewportDidChange()
+            placeItems(controller, host)
+            #expect(controller.preparedEntry(forItemID: "0")?.key == old.key)
+            #expect(controller.layout.size(at: 0).height == 40)
+        }
+        try await TestImageHelpers.waitUntil { gate.runs == runs + 1 }
+        gate.open()
+        try await TestImageHelpers.waitUntil {
+            placeItems(controller, host)
+            return controller.isIdle
+        }
+        #expect(controller.preparedEntry(forItemID: "0")?.key == controller.currentKey(forItemAt: 0))
+        #expect(gate.runs == runs + 2)
+    }
+
+    /// A long message that grows faster than it can be laid out shows what is ready so far.
+    @Test func aStreamShowsWhatIsReady() async throws {
+        let gate = Gate(isOpen: true)
+        let (controller, host) = try await shown(gate)
+        for height in [50, 60, 70] {
+            controller.updateItems([(0, GatedItem(id: "0", height: CGFloat(height), gate: gate))])
+            placeItems(controller, host)
+            #expect(controller.layout.size(at: 0).height == 40)
+        }
+        gate.open()
+        var heights: [CGFloat] = [40]
+        host.onDocumentHeightChange = { _ in heights.append(controller.layout.size(at: 0).height) }
+        try await TestImageHelpers.waitUntil {
+            placeItems(controller, host)
+            return controller.isIdle
+        }
+        #expect(heights.removingRepeats() == [40, 50, 70])
+    }
+}
+
+extension [CGFloat] {
+    fileprivate func removingRepeats() -> [CGFloat] { reduce(into: []) { if $0.last != $1 { $0.append($1) } } }
 }

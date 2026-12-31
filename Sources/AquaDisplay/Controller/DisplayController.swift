@@ -87,10 +87,11 @@ public final class DisplayController {
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
     /// How many seconds a scroll waits for the layout of what comes into view. Only a huge message takes longer, and is
-    /// empty until it is ready.
+    /// empty until it is ready. What already shows something, such as its old lines while the window is resized, is waited
+    /// for half as long, a frame at 120 Hz, and shows that until then.
     @ObservationIgnored var longestWait = 1.0 / 60
-    /// What a scroll went on without, and is still being laid out.
-    @ObservationIgnored var lateLayouts: Set<LayoutKey> = []
+    /// The items that took longer, and are still being laid out.
+    @ObservationIgnored var lateLayouts: Set<String> = []
     static let fallbackViewportWidth: CGFloat = 600
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4

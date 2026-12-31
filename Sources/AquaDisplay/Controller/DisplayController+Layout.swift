@@ -43,13 +43,16 @@ extension DisplayController {
     /// stored, the entry is dropped, and a controller that lays out items prepares the item again.
     public func storePreparedItem(_ entry: PreparedEntry) { take([entry]) }
 
-    /// Takes what was laid out of items that are still the same, in the same width and theme.
-    private func take(_ entries: [PreparedEntry]) {
+    /// Takes what was laid out of items that are still the same, in the same width and theme. With `showsOld`, others too,
+    /// until those are laid out as they are now: a huge message that streams in would else stand still.
+    private func take(_ entries: [PreparedEntry], showsOld: Bool = false) {
         var (updates, unseen): ([(index: Int, size: CGSize)], Set<Int>) = ([], [])
         for entry in entries {
-            guard let index = itemIndex.index(for: entry.itemID), entry.key == currentKey(forItemAt: index) else { continue }
+            guard let index = itemIndex.index(for: entry.itemID) else { continue }
+            let isCurrent = entry.key == currentKey(forItemAt: index)
+            guard isCurrent || showsOld && !isPrepared(at: index) else { continue }
             if isUnseen(preparedCache.insert(entry), before: entry) { unseen.insert(index) }
-            measuredItemSizes[entry.itemID] = entry.size
+            if isCurrent { measuredItemSizes[entry.itemID] = entry.size }
             updates.append((index, entry.size))
         }
         setSizes(updates, unseen: unseen)
@@ -128,25 +131,40 @@ extension DisplayController {
             height: viewport.visibleHeight + viewport.topInset)
     }
 
+    /// See ``longestWait``.
     private func prepareNow(_ indices: [Int]) {
         let requests = indices.filter(needsLayout).map(layoutRequest)
+        let isShown = requests.map { preparedCache[$0.item.id] != nil }
+        prepare(zip(requests, isShown).filter { !$1 }.map(\.0), within: isLiveScrolling ? longestWait : .infinity)
+        prepare(zip(requests, isShown).filter { $1 }.map(\.0), within: longestWait / 2)
+    }
+
+    /// What takes longer than `seconds` is taken in once it is ready.
+    private func prepare(_ requests: [LayoutRequest], within seconds: Double) {
         guard !requests.isEmpty else { return }
-        guard isLiveScrolling else { return take(concurrentMap(requests) { $0.prepare() }) }
-        let entries = concurrentMap(requests, for: longestWait) {
+        let entries = concurrentMap(requests, for: seconds) {
             $0.prepare()
         } late: { [weak self] entry in
             Task { @MainActor in
-                self?.lateLayouts.remove(entry.key)
-                self?.take([entry])
+                guard let self, self.lateLayouts.remove(entry.itemID) != nil else { return }
+                self.updating {
+                    if self.isLiveScrolling {
+                        self.take([entry], showsOld: true)
+                    } else {
+                        self.keepingLine { self.take([entry], showsOld: true) }
+                    }
+                    self.requestPlacement()
+                    self.requestWork()
+                }
             }
         }
-        for (request, entry) in zip(requests, entries) where entry == nil { lateLayouts.insert(request.key) }
+        for (request, entry) in zip(requests, entries) where entry == nil { lateLayouts.insert(request.item.id) }
         take(entries.compactMap { $0 })
     }
 
     /// Whether the item at `index` still has to be laid out as it is now. A late one already is being laid out.
     private func needsLayout(at index: Int) -> Bool {
-        !isPrepared(at: index) && !(items[index] is any ExpandableDisplayItem) && !lateLayouts.contains(currentKey(forItemAt: index))
+        !isPrepared(at: index) && !(items[index] is any ExpandableDisplayItem) && !lateLayouts.contains(items[index].id)
     }
 
     /// Whether `entry` replaces a size that the reader never saw: a guess, by the item or the app, or from
@@ -165,7 +183,7 @@ extension DisplayController {
         else { return }
         let view = viewRect(viewport)
         let waiting = layout.indices(overlapping: nearView)
-            .filter { !isPrepared(at: $0) && !lateLayouts.contains(currentKey(forItemAt: $0)) }
+            .filter { !isPrepared(at: $0) && !lateLayouts.contains(items[$0].id) }
             .map { (index: $0, distance: layout.frame(forItemAt: $0).verticalDistance(to: view)) }
         let nearest = waiting.sorted { $0.distance < $1.distance }.map(\.index)
         guard !nearest.isEmpty else { return }

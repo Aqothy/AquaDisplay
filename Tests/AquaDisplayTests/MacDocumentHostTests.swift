@@ -76,6 +76,7 @@
             let scrollView = NSScrollView()
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.hasVerticalScroller = true
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
             document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
@@ -783,6 +784,7 @@
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
             document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
@@ -843,6 +845,7 @@
                 contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
             document.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document

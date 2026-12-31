@@ -60,8 +60,9 @@ extension ReaderInputTests {
     }
 
     /// A new text size keeps the line the reader was on, also one that comes while the view is away.
-    @Test(arguments: 0..<UInt64(6 * scale))
-    func aNewTextSizeKeepsTheLine(seed: UInt64) async throws {
+    /// With `isLate`, the old lines show until the new ones are ready.
+    @Test(arguments: 0..<UInt64(6 * scale), [false, true])
+    func aNewTextSizeKeepsTheLine(seed: UInt64, isLate: Bool) async throws {
         var rng = TestRNG(seed: seed)
         let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
         let rig = await Self.makeRig((0..<6).map { ThemedItem(id: "i\($0)", text: words) })
@@ -72,10 +73,12 @@ extension ReaderInputTests {
         let index = try #require(controller.layout.indices(overlapping: rig.visibleRect).first)
         func top() -> CGFloat { controller.viewportTop - controller.layout.frame(forItemAt: index).minY }
         let line = try #require(controller.textLine(at: top(), inItem: "i\(index)"))
+        if isLate { controller.longestWait = 0 }
         let isAway = seed % 3 == 2
         if isAway { rig.detach() }
         rig.setTextSize(rng.int(in: 1..<3))
         if isAway { rig.attach() }
+        if isLate { #expect(await rig.settle() == nil) }
         for _ in 0..<2 {
             let now = controller.textLine(at: top(), inItem: "i\(index)")
             #expect(now?.top == controller.lineTop(of: line.character, inItem: "i\(index)"), "\(line) became \(now as Any)")

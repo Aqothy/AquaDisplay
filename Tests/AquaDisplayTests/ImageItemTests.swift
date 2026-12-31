@@ -94,6 +94,7 @@ struct ImageItemTests {
             ])
 
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+            controller.waitsForLayouts()
             let documentView = DisplayDocumentView(controller: controller)
             scrollView.documentView = documentView
             let window = NSWindow(

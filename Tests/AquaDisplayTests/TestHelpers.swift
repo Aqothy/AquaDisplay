@@ -73,6 +73,14 @@ extension DisplayAppearance {
 extension DisplayController {
     /// Whether all there is to lay out near the view is.
     var isIdle: Bool { layoutAhead == nil && rest == nil && lateLayouts.isEmpty && !isAwaitingInitialAlignment }
+
+    /// Makes each frame wait for all that is in view, so that a test sees the same on a busy Mac.
+    func waitsForLayouts() { longestWait = 600 }
+
+    func attach(_ host: FakeDisplayHost) {
+        if longestWait > 0 { waitsForLayouts() }
+        attach(host as any DisplayViewportHost)
+    }
 }
 
 @MainActor
@@ -237,6 +245,7 @@ final class Gate: Sendable {
 
     var runs: Int { state.withLock { $0.runs } }
     func open() { state.withLock { $0.isOpen = true } }
+    func close() { state.withLock { $0.isOpen = false } }
 
     func pass() {
         state.withLock { $0.runs += 1 }
