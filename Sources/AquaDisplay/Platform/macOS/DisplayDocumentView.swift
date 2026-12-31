@@ -233,27 +233,9 @@
             placeItemsIfNeeded()
         }
 
-        private var resolvedAppearanceName: NSAppearance.Name?
-        private var resolvedIncreasedContrast = false
-        private var resolvedSystemSelectionColor: CGColor?
-
         private func updateAppearance() {
-            let name = effectiveAppearance.name
-            let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            let base = DisplayAppearance.system(for: effectiveAppearance)
-            guard
-                name != resolvedAppearanceName || increasedContrast != resolvedIncreasedContrast
-                    || base.selectionColor != resolvedSystemSelectionColor
-                    || !hasResolvedAppearance
-            else {
-                return
-            }
-            resolvedAppearanceName = name
-            resolvedIncreasedContrast = increasedContrast
-            resolvedSystemSelectionColor = base.selectionColor
             hasResolvedAppearance = true
-            let resolved = controller.resolveAppearance(base)
-            controller.setAppearance(resolved)
+            controller.setAppearance(controller.resolveAppearance(.system(for: effectiveAppearance)))
             updateSelectionColor()
             mounter.invalidate()
             placeItemsIfNeeded()
