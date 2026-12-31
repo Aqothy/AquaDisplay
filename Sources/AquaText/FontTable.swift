@@ -38,36 +38,6 @@ package struct GlyphOverhang: Sendable {
 
 /// What a font's letters measure, kept for each font.
 final class FontTable: @unchecked Sendable {
-    /// How Core Text sets a few characters among those around them.
-    struct Piece {
-        let range: Range<Int>
-        /// How much wider the line gets by each of them, and by those around them.
-        let advances: [CGFloat]
-        let metrics: LineFontMetrics
-        /// From where the first of them starts on the baseline.
-        let ink: CGRect
-        let isInOneFont: Bool
-
-        /// Of the characters in `range` of `text`.
-        init(_ range: Range<Int>, of text: NSAttributedString) {
-            self.range = range
-            let line = CTLineCreateWithAttributedString(text)
-            var advances = [CGFloat](repeating: 0, count: text.length)
-            FontTable.forEachGlyph(of: line) { index, _, advance in advances[index] += advance }
-            self.advances = advances
-            metrics = LineBreaker.metrics(of: line, in: range)
-            ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-                .offsetBy(dx: -advances[..<range.lowerBound].reduce(0, +), dy: 0)
-            isInOneFont = CFArrayGetCount(CTLineGetGlyphRuns(line)) == 1
-        }
-    }
-
-    /// Characters, then zeros. Eight bytes at once are quicker to hash.
-    typealias Key = SIMD4<UInt64>
-    static let maxKeyLength = 16
-    static let maxPieceLength = 64
-    /// About 1 MB for each font at most.
-    private static let maxPieces = 4_096
     private static let maxCachedFonts = 128
     private static let cache = Mutex<[TextFont: FontTable]>([:])
     private static let printableASCII: Range<UInt16> = 0x20..<0x7F
@@ -83,18 +53,6 @@ final class FontTable: @unchecked Sendable {
     let pairs: Pairs?
     /// The glyphs of the ASCII characters, or `nil` if the font draws some of them together, as "fi".
     let letterGlyphs: [CGGlyph]?
-    private let pieces: Mutex<[Key: Piece]>
-
-    /// What Core Text measures for `key`, kept as most come again.
-    func piece(_ key: Key, measure: () -> Piece) -> Piece {
-        if let piece = pieces.withLock({ $0[key] }) { return piece }
-        let piece = measure()
-        pieces.withLock { pieces in
-            if pieces.count == Self.maxPieces { pieces.removeAll(keepingCapacity: true) }
-            pieces[key] = piece
-        }
-        return piece
-    }
 
     /// Whether the width of a character only depends on the next one. A line break has none.
     func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
@@ -111,7 +69,6 @@ final class FontTable: @unchecked Sendable {
 
     private init(font: CTFont) {
         self.font = font
-        pieces = Mutex([:])
         metrics = LineFontMetrics(
             ascent: Float(CTFontGetAscent(font)), descent: Float(CTFontGetDescent(font)), leading: Float(CTFontGetLeading(font)))
         let ascii = Array(Self.printableASCII)
@@ -175,7 +132,7 @@ final class FontTable: @unchecked Sendable {
         for a in "0Aa".utf16 { for b in ascii { for c in "0Aa".utf16 { units += [a, b, c, 0x0D] } } }
         let contextual = Set(zip(units, set(units, font, glyphs).isOther).lazy.filter(\.1).map(\.0))
         for unit in contextual {
-            // Keep `isLetter(unit)` false so a line broken beside it or a piece containing it still asks Core Text.
+            // So `isLetter(unit)` is false, and a line that is broken beside it still asks Core Text.
             pairs.set(unit, 0, .nan)
             var (left, right) = ([UInt16](), [UInt16]())
             for other in ascii {
