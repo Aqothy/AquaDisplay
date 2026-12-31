@@ -3,6 +3,7 @@ public import CoreGraphics
 import CoreVideo
 import Foundation
 public import IOSurface
+import Synchronization
 
 /// Draws items into bitmaps, as the list does.
 public enum DisplayRasterizer {
@@ -27,13 +28,68 @@ public enum DisplayRasterizer {
         scale: CGFloat = 2,
         colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
     ) -> IOSurface? {
-        BandRaster(content: item, appearance: appearance, rect: rect, scale: scale, colorSpace: colorSpace).draw()?.surface
+        BandRaster(content: item, appearance: appearance, rect: rect, scale: scale, colorSpace: colorSpace).draw(reusing: nil)?.surface
     }
 }
 
-/// A bitmap that nobody changes any more. Core Animation shows it without a copy.
+/// A bitmap that nobody changes while a band has it. Core Animation shows it without a copy.
 struct BandBitmap: @unchecked Sendable {
     let surface: IOSurface
+    let colorSpace: CGColorSpace
+
+    init?(width: Int, height: Int, _ colorSpace: CGColorSpace) {
+        guard
+            let surface = IOSurface(properties: [
+                .width: width, .height: height, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
+            ])
+        else { return nil }
+        // With its color space, the GPU converts the colors, instead of Core Animation on the main thread.
+        if let space = colorSpace.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space) }
+        (self.surface, self.colorSpace) = (surface, colorSpace)
+    }
+}
+
+/// Bitmaps that no band shows any more, for the next ones. The system fills the memory of new ones with zeros, which
+/// takes a third of the energy that an app needs to scroll.
+final class SpareBitmaps: Sendable {
+    static let shared = SpareBitmaps()
+
+    /// With half of it, dragging the scroller of a large window takes a fourth more energy, and with twice as much, 7 %
+    /// less.
+    private static let maxBytes = 64 << 20
+    /// The width and height of bitmaps are multiples of this many pixels, so that rows of about one size share them.
+    static let sizeStep = 128
+
+    private struct State {
+        var bitmaps: [BandBitmap] = []
+        var removal: Task<Void, Never>?
+    }
+    private let state = Mutex(State())
+
+    /// Once nothing has been added for two seconds, all are freed: a list that rests needs none.
+    func add(_ bitmap: BandBitmap) {
+        state.withLock { state in
+            state.bitmaps.append(bitmap)
+            var bytes = state.bitmaps.reduce(0) { $0 + $1.surface.allocationSize }
+            while bytes > Self.maxBytes { bytes -= state.bitmaps.removeFirst().surface.allocationSize }
+            state.removal?.cancel()
+            state.removal = Task.detached(priority: .utility) { [self] in
+                if (try? await Task.sleep(for: .seconds(2))) != nil { removeAll() }
+            }
+        }
+    }
+
+    func removeAll() { state.withLock { $0.bitmaps = [] } }
+
+    /// A spare one that the window server doesn't show any more. What it showed is still in it.
+    func take(width: Int, height: Int, _ colorSpace: CGColorSpace) -> BandBitmap? {
+        state.withLock { state in
+            state.bitmaps.lastIndex {
+                $0.surface.width == width && $0.surface.height == height && $0.colorSpace == colorSpace
+                    && !$0.surface.isInUse
+            }.map { state.bitmaps.remove(at: $0) }
+        }
+    }
 }
 
 /// What a band shows.
@@ -44,19 +100,22 @@ struct BandRaster: Sendable {
     let scale: CGFloat
     let colorSpace: CGColorSpace
 
-    func draw() -> BandBitmap? {
+    /// With spare bitmaps, the result can be larger than `rect`, which is at its top left.
+    func draw(reusing spare: SpareBitmaps? = .shared) -> BandBitmap? {
         let width = (rect.width * scale).rounded(.up)
         let height = (rect.height * scale).rounded(.up)
         guard (1...CGFloat(IOSurfaceGetPropertyMaximum(kIOSurfaceWidth))).contains(width),
-            (1...CGFloat(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight))).contains(height),
-            let surface = IOSurface(properties: [
-                .width: Int(width), .height: Int(height), .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA,
-            ])
+            (1...CGFloat(IOSurfaceGetPropertyMaximum(kIOSurfaceHeight))).contains(height)
         else { return nil }
-        // With its color space, the GPU converts the colors, instead of Core Animation on the main thread.
-        if let space = colorSpace.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space) }
+        let step = spare == nil ? 1 : SpareBitmaps.sizeStep
+        let (fullWidth, fullHeight) = ((Int(width) + step - 1) / step * step, (Int(height) + step - 1) / step * step)
+        let used = spare?.take(width: fullWidth, height: fullHeight, colorSpace)
+        guard let bitmap = used ?? BandBitmap(width: fullWidth, height: fullHeight, colorSpace) else { return nil }
+        let surface = bitmap.surface
         surface.lock(options: [], seed: nil)
         defer { surface.unlock(options: [], seed: nil) }
+        // At a fraction of a pixel, the row below shows too.
+        if used != nil { memset(surface.baseAddress, 0, surface.bytesPerRow * min(Int(height) + 1, fullHeight)) }
         guard
             let context = CGContext(
                 data: surface.baseAddress, width: Int(width), height: Int(height), bitsPerComponent: 8,
@@ -72,7 +131,7 @@ struct BandRaster: Sendable {
             content.draw(in: context, clip: rect, displayContext: DisplayContext(appearance: appearance))
         }
         context.flush()
-        return BandBitmap(surface: surface)
+        return bitmap
     }
 }
 

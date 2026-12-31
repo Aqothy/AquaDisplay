@@ -9,13 +9,14 @@ final class DisplayBandLayer: CALayer {
     private(set) var isCurrent = false
     /// Whether its bitmap is drawn in the background.
     var isPending = false
+    private var bitmap: BandBitmap?
 
     override init() {
         super.init()
         needsDisplayOnBoundsChange = false
         isOpaque = false
-        // After a resize, it shows the old bitmap at its top left until it is drawn again. Gravity "bottom" is minimum Y, the visual top in UIKit and in the
-        // flipped AppKit layer tree.
+        // The bitmap can be larger, or of an earlier size: its top left shows. Gravity "bottom" is minimum Y, which is
+        // the visual top in UIKit and in the flipped AppKit layer tree.
         contentsGravity = .bottomLeft
         masksToBounds = true
     }
@@ -40,11 +41,14 @@ final class DisplayBandLayer: CALayer {
     @MainActor
     func show(_ bitmap: BandBitmap?) {
         contents = bitmap?.surface
+        if let old = self.bitmap { SpareBitmaps.shared.add(old) }
+        self.bitmap = bitmap
         (isCurrent, isPending) = (true, false)
     }
 
+    @MainActor
     func release() {
-        contents = nil
+        show(nil)
         invalidate()
     }
 }

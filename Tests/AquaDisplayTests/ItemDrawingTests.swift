@@ -18,6 +18,71 @@ struct ItemDrawingTests {
         #expect(surface.width == 200 && surface.height == 40)
     }
 
+    /// All of `size` in red.
+    private struct Red: DisplayPreparedItem {
+        let size: CGSize
+        func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(clip)
+        }
+    }
+
+    private func pixels(_ surface: IOSurface, row: Int, count: Int) -> [UInt32] {
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let start = (surface.baseAddress + row * surface.bytesPerRow).assumingMemoryBound(to: UInt32.self)
+        return Array(UnsafeBufferPointer(start: start, count: count))
+    }
+
+    /// A row that is drawn into a bitmap of another one looks as in a new one, also in the row of pixels below, which
+    /// shows at a fraction of a pixel.
+    @Test func aSpareBitmapShowsNothingOfWhatItHad() throws {
+        let spare = SpareBitmaps()
+        func raster(_ content: any DisplayPreparedItem, _ space: CFString = CGColorSpace.sRGB) throws -> BandRaster {
+            BandRaster(
+                content: content, appearance: .testAppearance, rect: CGRect(origin: .zero, size: content.size), scale: 2,
+                colorSpace: try #require(CGColorSpace(name: space)))
+        }
+        let red = try #require(raster(Red(size: CGSize(width: 190, height: 120))).draw(reusing: spare))
+        #expect(red.surface.width == 384 && red.surface.height == 256)
+        spare.add(red)
+        let text = TextItem(id: "", text: "Text").prepare(
+            for: DisplaySizeConstraint(width: 180), context: DisplayContext(appearance: .testAppearance), previous: nil)
+        let content = TextItem(id: "", text: String(repeating: "Some text. ", count: 14)).prepare(
+            for: DisplaySizeConstraint(width: 180), context: DisplayContext(appearance: .testAppearance), previous: nil)
+        #expect(text.size.height < 64 && (64..<128).contains(content.size.height))
+        let new = try #require(raster(content).draw(reusing: nil))
+        // One of another size or color space isn't for it.
+        #expect(try #require(raster(text).draw(reusing: spare)).surface !== red.surface)
+        #expect(try #require(raster(content, CGColorSpace.displayP3).draw(reusing: spare)).surface !== red.surface)
+        let reused = try #require(raster(content).draw(reusing: spare))
+        #expect(reused.surface === red.surface)
+        for row in 0..<new.surface.height {
+            #expect(pixels(reused.surface, row: row, count: 360) == pixels(new.surface, row: row, count: 360))
+        }
+        #expect(pixels(reused.surface, row: new.surface.height, count: 360).allSatisfy { $0 == 0 })
+    }
+
+    /// What is still on the screen isn't drawn over, and a list that rests keeps no memory for it.
+    @Test func bitmapsInUseAndOldOnesAreNotTaken() throws {
+        let spare = SpareBitmaps(), space = DisplayRasterizer.defaultColorSpace
+        func bitmap() throws -> BandBitmap { try #require(BandBitmap(width: 2_048, height: 1_024, space)) }
+        func take() -> IOSurface? { spare.take(width: 2_048, height: 1_024, space)?.surface }
+        let shown = try bitmap()
+        shown.surface.incrementUseCount()
+        spare.add(shown)
+        #expect(take() == nil)
+        shown.surface.decrementUseCount()
+        #expect(take() === shown.surface)
+        // Of 8 MB each, the eight newest fit.
+        let bitmaps = try (0..<10).map { _ in try bitmap() }
+        for bitmap in bitmaps { spare.add(bitmap) }
+        #expect((0..<9).map { _ in take() } == bitmaps.reversed().prefix(8).map(\.surface) + [nil])
+        spare.add(shown)
+        spare.removeAll()
+        #expect(take() == nil)
+    }
+
     private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
         let context = DisplayContext(appearance: .testAppearance)
         let item = TestTextItem(id: "row", text: text)

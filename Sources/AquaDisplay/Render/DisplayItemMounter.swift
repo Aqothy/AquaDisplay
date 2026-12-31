@@ -99,6 +99,7 @@ final class DisplayItemMounter {
             }
         }
         imageHost.releaseOffscreen()
+        SpareBitmaps.shared.removeAll()
         preparedRect = .null
         isStale = true
     }
