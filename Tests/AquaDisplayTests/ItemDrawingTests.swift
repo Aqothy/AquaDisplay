@@ -478,7 +478,6 @@ struct ItemDrawingTests {
         let tallText = (0..<1_000).map { "Line \($0) with text for selection" }.joined(separator: "\n")
         let item = TextItem(id: "tall", text: tallText)
         let prepared = item.prepare(for: DisplaySizeConstraint(width: 300), context: context, previous: nil)
-        #expect(prepared.size.height > DisplayItemLayer.maxSelectionLayerDimension)
         let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: context.themeVersion)
         let entry = PreparedEntry(itemID: "tall", key: key, content: prepared)
 
@@ -489,13 +488,11 @@ struct ItemDrawingTests {
         let topVisible = CGRect(x: 0, y: 0, width: 300, height: 600)
         layer.drawBands(in: CGRect(x: 0, y: 0, width: 300, height: 1200), visible: topVisible)
         let selLayer = try #require(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
-        #expect(selLayer.frame.height <= DisplayItemLayer.maxSelectionLayerDimension)
-        #expect(selLayer.frame.contains(topVisible))
+        #expect(selLayer.frame == CGRect(x: 0, y: 0, width: 300, height: 1200))
 
         let deepVisible = CGRect(x: 0, y: 10_000, width: 300, height: 600)
         layer.drawBands(in: CGRect(x: 0, y: 9_400, width: 300, height: 1_800), visible: deepVisible)
-        #expect(selLayer.frame.height <= DisplayItemLayer.maxSelectionLayerDimension)
-        #expect(selLayer.frame.contains(deepVisible))
+        #expect(selLayer.frame == CGRect(x: 0, y: 9_400, width: 300, height: 1_800))
         #expect(selLayer.path?.isEmpty == false)
     }
 }

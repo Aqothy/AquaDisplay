@@ -56,8 +56,6 @@ final class DisplayBandLayer: CALayer {
 final class DisplayItemLayer: CALayer {
     static let bandWidth: CGFloat = 768
     static let bandHeight: CGFloat = 256
-    // Keep CAShapeLayer backing textures under Metal's 16,384 px limit even at 3x scale.
-    static let maxSelectionLayerDimension: CGFloat = 4096
 
     private struct TileKey: Hashable {
         let col: Int
@@ -74,8 +72,8 @@ final class DisplayItemLayer: CALayer {
         var rowCount = 0
         var selectedRange: Range<Int>?
         var selectionColor: CGColor?
-        var selectionWindow: CGRect = .null
-        var drawnSelectionRect: CGRect = .null
+        /// The part that has a highlight: what shows and a screen around it, as a layer can only be 16,384 pixels tall.
+        var selectionRect: CGRect = .null
         var appearance: DisplayAppearance?
         var bandColorSpace: CGColorSpace?
         var placedFrame: CGRect = .null
@@ -141,82 +139,30 @@ final class DisplayItemLayer: CALayer {
         drawSelection()
     }
 
-    private var exceedsSelectionLayerCap: Bool {
-        bounds.width > Self.maxSelectionLayerDimension
-            || bounds.height > Self.maxSelectionLayerDimension
-    }
-
-    private func clampedSelectionWindow(for rect: CGRect, visible: CGRect) -> CGRect {
-        let base = rect.intersection(bounds)
-        guard !base.isNull, !base.isEmpty else { return .null }
-        let limit = Self.maxSelectionLayerDimension
-        let w = min(base.width, limit)
-        let h = min(base.height, limit)
-        let centerX = visible.isNull ? base.midX : visible.midX
-        let centerY = visible.isNull ? base.midY : visible.midY
-        let x =
-            base.width <= limit
-            ? base.minX
-            : min(max(bounds.minX, centerX - w / 2), bounds.maxX - w)
-        let y =
-            base.height <= limit
-            ? base.minY
-            : min(max(bounds.minY, centerY - h / 2), bounds.maxY - h)
-        return CGRect(x: x, y: y, width: w, height: h)
-    }
-
     private func drawSelection() {
-        let hasRegion = (mounted.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-        guard let range = mounted.selectedRange, let color = mounted.selectionColor,
-            !hasRegion,
-            let selectable = mounted.content as? any SelectablePreparedItem
-        else {
-            selectionLayer?.isHidden = true
-            selectionLayer?.path = nil
-            mounted.drawnSelectionRect = .null
-            return
-        }
-        let oversized = exceedsSelectionLayerCap
-        let frame: CGRect
-        if !oversized {
-            frame = bounds
-        } else if !mounted.selectionWindow.isNull {
-            frame = mounted.selectionWindow
-        } else {
-            frame = CGRect(
-                x: bounds.minX, y: bounds.minY,
-                width: min(bounds.width, Self.maxSelectionLayerDimension),
-                height: min(bounds.height, Self.maxSelectionLayerDimension))
-        }
+        selectionLayer?.path = nil
+        let rect = mounted.selectionRect
+        guard let range = mounted.selectedRange, let color = mounted.selectionColor, !rect.isNull,
+            // A region that scrolls sideways draws its own.
+            (mounted.content as? any ScrollableRegionPreparedItem)?.scrollableRegion == nil,
+            let text = mounted.content as? any SelectablePreparedItem
+        else { return }
         let path = CGMutablePath()
-        if oversized {
-            for rect in selectable.selectionRects(for: range) {
-                let clipped = rect.intersection(frame)
-                guard !clipped.isNull, !clipped.isEmpty else { continue }
-                path.addRect(clipped.offsetBy(dx: -frame.minX, dy: -frame.minY))
-            }
-        } else {
-            for rect in selectable.selectionRects(for: range) { path.addRect(rect) }
+        for line in text.selectionRects(for: range) where line.intersects(rect) {
+            path.addRect(line.intersection(rect).offsetBy(dx: -rect.minX, dy: -rect.minY))
         }
         let layer = selectionLayer ?? makeSelectionLayer()
-        layer.frame = frame
+        layer.frame = rect
         layer.fillColor = color
         layer.path = path
-        layer.isHidden = false
-        mounted.drawnSelectionRect = frame
     }
 
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
-        if exceedsSelectionLayerCap {
-            mounted.selectionWindow = clampedSelectionWindow(for: rect, visible: visible)
-            if mounted.selectedRange != nil {
-                let required =
-                    visible.isNull ? mounted.selectionWindow : visible.intersection(mounted.selectionWindow)
-                if !required.isNull, !required.isEmpty, !mounted.drawnSelectionRect.contains(required) {
-                    drawSelection()
-                }
-            }
+        let shown = visible.intersection(bounds)
+        if !shown.isEmpty, !mounted.selectionRect.contains(shown) {
+            mounted.selectionRect = visible.insetBy(dx: -visible.width, dy: -visible.height).intersection(bounds)
+            if mounted.selectedRange != nil { drawSelection() }
         }
         guard let appearance = mounted.appearance, !rect.isNull, !rect.isEmpty else { return }
         let draws = frameDraws ?? FrameBandDraws()
@@ -267,7 +213,6 @@ final class DisplayItemLayer: CALayer {
     @MainActor
     func resetForReuse() {
         mounted = MountedState()
-        selectionLayer?.isHidden = true
         selectionLayer?.path = nil
         releaseBands(outside: .null)
         syncImageLayers(for: [])
@@ -380,7 +325,7 @@ final class DisplayItemLayer: CALayer {
         let layer = CAShapeLayer()
         layer.masksToBounds = true
         layer.actions = [
-            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(),
+            "path": NSNull(), "bounds": NSNull(), "position": NSNull(),
             "fillColor": NSNull(),
         ]
         let baseIndex = (shape == nil ? 0 : 1) + imageLayers.count
