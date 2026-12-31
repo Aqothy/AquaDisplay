@@ -211,8 +211,17 @@ struct LineBreaker {
         return first > start && units[first - 1] == 0x20 ? first : end
     }
 
-    private static func isPlainLetter(_ unit: UInt16) -> Bool {
+    private static func isWordBody(_ unit: UInt16) -> Bool {
         (0x61...0x7A).contains(unit) || (0x41...0x5A).contains(unit) || (0x30...0x39).contains(unit)
+            || unit == 0x5F || unit == 0x27 || unit == 0x22 || unit == 0x28 || unit == 0x5B
+    }
+
+    private static func isWordTail(_ unit: UInt16) -> Bool {
+        isWordBody(unit) || unit == 0x2E || unit == 0x2C || unit == 0x3A || unit == 0x3B || unit == 0x29 || unit == 0x5D
+    }
+
+    private static func isBreakableBeforeSpace(_ unit: UInt16) -> Bool {
+        unit > 0x20 && unit < 0x7F && unit != 0x28 && unit != 0x5B && unit != 0x7B
     }
 
     private func endsLine(_ offset: Int) -> Bool { TextLayoutEngine.endsLine(units[offset - 1]) }
@@ -232,10 +241,11 @@ struct LineBreaker {
         if line.end == limit || endsLine(line.end) {
             return (endsLine(line.end) ? adjusted(line.end, from: start, limit: limit) : line.end, line.size)
         }
-        // Between two words of plain letters, a line always ends at the space. Asking the tokenizer took half of the time.
+        // Between two words of non-breaking ASCII, a line always ends at the space. Asking the tokenizer took half of the time.
         let isInWord =
-            units[word.start...line.end].allSatisfy(Self.isPlainLetter)
-            && (word.start == start || word.start > start + 1 && Self.isPlainLetter(units[word.start - 2]))
+            units[word.start..<line.end].allSatisfy(Self.isWordBody)
+            && (line.end == word.start ? Self.isWordBody(units[line.end]) : Self.isWordTail(units[line.end]))
+            && (word.start == start || word.start > start + 1 && Self.isBreakableBeforeSpace(units[word.start - 2]))
         guard var end = isInWord ? word.start : lineEnd(from: start, before: line.end) else { return nil }
         // A word wider than the line is parted between any two letters.
         if end == start { return units[line.end - 1] < 0x7F && units[line.end] < 0x7F ? line : nil }
