@@ -197,13 +197,25 @@ final class FontTable: @unchecked Sendable {
             }
         }
         for (letter, width) in zip(ascii, widths) { pairs.set(letter, 0, width) }
-        // The system's font raises a colon between digits, so its width depends on both sides, and theirs on it.
+        // The system's font raises a colon between digits and capitals, so its width depends on both sides, and theirs on it.
         var units: [UInt16] = []
         for a in "0Aa".utf16 { for b in ascii { for c in "0Aa".utf16 { units += [a, b, c, 0x0D] } } }
-        for (unit, isOther) in zip(units, set(units, font, glyphs).isOther) where isOther {
-            for other in [0, 0x0D] + ascii {
-                pairs.set(unit, other, .nan)
-                if other >= 0x20 { pairs.set(other, unit, .nan) }
+        let contextual = Set(zip(units, set(units, font, glyphs).isOther).lazy.filter(\.1).map(\.0))
+        for unit in contextual {
+            // Keep `isLetter(unit)` false so a line broken beside it or a piece containing it still asks Core Text.
+            pairs.set(unit, 0, .nan)
+            var (left, right) = ([UInt16](), [UInt16]())
+            for other in ascii {
+                for probe in "0Aa".utf16 {
+                    left += [other, unit, probe, 0x0D]
+                    right += [probe, unit, other, 0x0D]
+                }
+            }
+            for (index, isOther) in set(left, font, glyphs).isOther.enumerated() where isOther {
+                pairs.set(left[index & ~3], unit, .nan)
+            }
+            for (index, isOther) in set(right, font, glyphs).isOther.enumerated() where isOther {
+                pairs.set(unit, right[(index & ~3) + 2], .nan)
             }
         }
         return pairs
