@@ -441,39 +441,6 @@ struct CoreTextDifferentialOracleTests {
         #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - plain) < 0.05)
     }
 
-    /// The parts of a long text are laid out at once, which must not show, even if the text repeats itself, so that the lines
-    /// of its parts never meet, or if a word is longer than a part.
-    @Test(arguments: 0..<UInt64(4))
-    func partsLaidOutAtOnceMakeTheSameLines(seed: UInt64) {
-        var rng = TextTestRNG(seed: seed)
-        let words = [
-            "the ", "model-backed ", "AVATAR ", "12:45 ", "a\u{A0}b ", "“curly”—dash ", "日本語。", "👩🏽‍💻 ", "ภาษาไทย ", "مرحبا ", "שלום 12 ", "\n",
-            "\r\n", "\u{2028}", "aB3x9Q_kaB3x9Q_kaB3x9Q_kaB3x9Q_kaB3x9Q_k",
-        ]
-        for _ in 0..<(40 * fuzzScale) {
-            var text = StyledText()
-            let (own, repeats) = ((0..<rng.int(in: 1..<8)).map { _ in rng.pick(words) }, rng.int(in: 0..<3) == 0)
-            let fonts = [rng.pick([TextTestFonts.body, .system(size: 28)]), TextTestFonts.code]
-            for _ in 0..<rng.int(in: 1..<60) {
-                for word in repeats ? own : [rng.pick(own)] {
-                    text.append(word, font: fonts[rng.int(in: 0..<10) == 0 ? 1 : 0], style: TextRunStyle(isUnderlined: rng.int(in: 0..<10) == 0))
-                }
-            }
-            let prepared = PreparedText(text, options: TextLayoutOptions(lineSpacing: rng.pick([0, 2.5]), wraps: rng.int(in: 0..<10) > 0))
-            let width = CGFloat(rng.int(in: 30..<400))
-            var (whole, parts) = (LineBreaker(prepared, width: width), LineBreaker(prepared, width: width))
-            whole.addLines(partLength: 1 << 40)
-            parts.addLines(partLength: rng.int(in: 10..<300))
-            #expect(whole.lines.count == parts.lines.count)
-            // Core Text's sums differ in the last digit if it is given more or less of the text.
-            let differing = zip(whole.lines, parts.lines).first {
-                ($0.range, $0.top, $0.baseline, $0.height, $0.bidiIsRTL) != ($1.range, $1.top, $1.baseline, $1.height, $1.bidiIsRTL)
-                    || abs($0.width - $1.width) > 1e-9 || abs($0.x - $1.x) > 1e-9
-            }
-            #expect(differing == nil, "\(text.text.debugDescription), width \(width)")
-        }
-    }
-
     /// Text as models write it, whose letters are mostly added up: Core Text ends each line there too and sets it as large.
     @Test(arguments: 0..<UInt64(4))
     func linesOfAddedUpLettersAreThoseOfCoreText(seed: UInt64) {
