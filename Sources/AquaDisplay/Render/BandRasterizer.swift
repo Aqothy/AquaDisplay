@@ -155,8 +155,7 @@ final class BandSurfacePool: @unchecked Sendable {
     private struct State {
         var entries: [Entry] = []  // oldest first
         var totalBytes = 0
-        var lastTraffic: ContinuousClock.Instant = .now
-        var isIdleDrainScheduled = false
+        var idleDrain: Task<Void, Never>?
         var colorSpacePlists: [ColorSpaceKey: CFPropertyList] = [:]
     }
 
@@ -191,7 +190,6 @@ final class BandSurfacePool: @unchecked Sendable {
             else { return nil }
             let entry = st.entries.remove(at: index)
             st.totalBytes -= entry.bytes
-            st.lastTraffic = .now
             return entry.surface
         }
         if let hit { return (hit, true, key) }
@@ -216,7 +214,7 @@ final class BandSurfacePool: @unchecked Sendable {
     func recycle(_ bitmaps: [BandBitmap]) {
         guard !bitmaps.isEmpty else { return }
         var evicted: [IOSurface] = []
-        let schedulesDrain = state.withLock { st -> Bool in
+        state.withLock { st in
             for bitmap in bitmaps {
                 let bytes = bitmap.surface.allocationSize
                 guard bitmap.surface.pixelFormat == BandRasterizer.pixelFormat,
@@ -239,18 +237,16 @@ final class BandSurfacePool: @unchecked Sendable {
                 dropCount += 1
             }
             st.entries.removeFirst(dropCount)
-            st.lastTraffic = .now
-            guard st.totalBytes > 0, !st.isIdleDrainScheduled else { return false }
-            st.isIdleDrainScheduled = true
-            return true
+            st.idleDrain?.cancel()
+            st.idleDrain = Task.detached(priority: .utility) { [self] in
+                if (try? await Task.sleep(for: Self.idleDrainDelay)) != nil { drain() }
+            }
         }
         withExtendedLifetime(evicted) {}
-        if schedulesDrain { scheduleIdleDrain() }
     }
 
     func drain() {
         let dropped = state.withLock { st -> [Entry] in
-            st.lastTraffic = .now
             defer {
                 st.entries = []
                 st.totalBytes = 0
@@ -258,32 +254,6 @@ final class BandSurfacePool: @unchecked Sendable {
             return st.entries
         }
         releaseOffMain(consume dropped)
-    }
-
-    private func scheduleIdleDrain() {
-        Task.detached(priority: .utility) { [self] in
-            while true {
-                let (remaining, dropped): (Duration?, [Entry]) = state.withLock { st in
-                    if st.totalBytes == 0 {
-                        st.isIdleDrainScheduled = false
-                        return (nil, [])
-                    }
-                    let elapsed = st.lastTraffic.duration(to: .now)
-                    if elapsed >= Self.idleDrainDelay {
-                        defer {
-                            st.entries = []
-                            st.totalBytes = 0
-                            st.isIdleDrainScheduled = false
-                        }
-                        return (nil, st.entries)
-                    }
-                    return (Self.idleDrainDelay - elapsed, [])
-                }
-                withExtendedLifetime(dropped) {}
-                guard let remaining else { return }
-                try? await Task.sleep(for: remaining)
-            }
-        }
     }
 
     private func colorSpacePropertyList(_ key: ColorSpaceKey) -> CFPropertyList? {
