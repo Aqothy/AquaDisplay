@@ -4,18 +4,11 @@ import Foundation
 
 /// Breaks a text into lines as Core Text does, and sets them below each other.
 struct LineBreaker {
-    /// How many characters are shaped at once. It only changes how long that takes, as Core Text goes through all of them for
-    /// each line.
-    private static let pieceLength = 2_048
-
     /// How many characters around a place can change how the text there is set, and whether a line can end there.
     private static let wordContext = 16
 
     /// How much wider than its room Core Text lets a line be, in points, as sums are rounded.
     fileprivate static let tolerance: CGFloat = 0.0002
-
-    /// Without this, Core Text can end lines too early in text of more than 10,240 characters.
-    private static var typesetterOptions: CFDictionary { [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary }
 
     private let prepared: PreparedText
     private let width: CGFloat
@@ -25,7 +18,8 @@ struct LineBreaker {
     private var tableIndices: [Int] = []
     private var tokenizer: CFStringTokenizer?
     private var paragraphIndex = 0
-    private var direction: (range: Range<Int>, isRTL: Bool)?
+    /// The one that lines were last set in.
+    private var textLine = (range: 0..<0, hasBiDiUnits: false, isRTL: false)
     private(set) var lines: [TextLine]
     /// The most of any line.
     private(set) var overhang: GlyphOverhang
@@ -59,69 +53,72 @@ struct LineBreaker {
 
     /// Adds all lines that there are after ``lines``.
     mutating func addLines() {
-        var (start, length) = (lines.last?.range.upperBound ?? 0, Self.pieceLength)
+        var start = lines.last?.range.upperBound ?? 0
         while start < prepared.length {
             while paragraph.range.upperBound <= start { paragraphIndex += 1 }
-            if !paragraph.hasBiDiUnits, let line = lineOfLetters(from: start) {
+            if prepared.hasBiDiUnits { findTextLine(at: start) }
+            if !textLine.hasBiDiUnits, let line = lineOfLetters(from: start) {
                 add(start..<line.end, line.size, isRTL: false)
                 start = line.end
-                continue
+            } else {
+                start = addShapedLines(from: start)
             }
-            // Letters depend on those before them. Each text line is set by itself, as in Core Text the text before it can
-            // change where its lines end.
-            var context = start
-            while start - context < Self.wordContext, !startsTextLine(context) { context -= 1 }
-            if context < start { context = TextLayoutEngine.clusterRange(in: string, at: context).location }
-            var pieceEnd = min(start + length, paragraph.range.upperBound)
-            let textLineEnd = units[start..<pieceEnd].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
-                .map { adjusted($0 + 1, from: start, limit: paragraph.range.upperBound) }
-            let isCut = textLineEnd == nil && pieceEnd < paragraph.range.upperBound
-            if isCut { pieceEnd = max(start + 1, TextLayoutEngine.clusterRange(in: string, at: pieceEnd).location) }
-            pieceEnd = textLineEnd ?? pieceEnd
-            let isRTL = paragraph.hasBiDiUnits ? isRTL(at: start) : nil
-            let text = StyledText.attributedSlice(
-                of: string, range: context..<pieceEnd, runs: prepared.runs,
-                baseWritingDirection: isRTL.map { $0 ? .rightToLeft : .leftToRight })
-            let typesetter =
-                CTTypesetterCreateWithAttributedStringAndOptions(text, Self.typesetterOptions)
-                ?? CTTypesetterCreateWithAttributedString(text)
-            var ends: [Int] = []
-            var next = start
-            while next < pieceEnd {
-                let room = options.wraps ? room(at: next) : .greatestFiniteMagnitude
-                next += max(1, CTTypesetterSuggestLineBreak(typesetter, next - context, room))
-                next = adjusted(next, from: ends.last ?? start, limit: pieceEnd)
-                ends.append(next)
+        }
+    }
+
+    private mutating func findTextLine(at start: Int) {
+        guard !textLine.range.contains(start) else { return }
+        let range = prepared.textLine(around: start..<start + 1)
+        let hasBiDiUnits = prepared.hasBiDiUnits(in: range)
+        textLine = (range, hasBiDiUnits, hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(string, startingAt: range.lowerBound))
+    }
+
+    /// Adds lines as Core Text sets them, up to the end of the text line that `start` is in, or of a part of that if it is
+    /// long. Returns where the last one ends.
+    private mutating func addShapedLines(from start: Int) -> Int {
+        findTextLine(at: start)
+        let (whole, _, isRTL) = textLine
+        let limit = min(whole.upperBound, paragraph.range.upperBound)
+        var (length, ends) = (LineShaper.maxLength, [Int]())
+        while true {
+            var part = whole
+            if whole.count > LineShaper.maxLength {
+                // Letters depend on those before them.
+                var context = max(whole.lowerBound, start - Self.wordContext)
+                if context > whole.lowerBound { context = TextLayoutEngine.clusterRange(in: string, at: context).location }
+                let end = min(start + length, limit)
+                part = context..<(end == limit ? end : max(start + 1, TextLayoutEngine.clusterRange(in: string, at: end).location))
             }
-            if isCut {
-                // The text after the cut can change where the last line ends, and the one before it.
-                ends.removeLast(min(2, ends.count))
-                guard !ends.isEmpty else {
-                    length *= 2
-                    continue
+            let shaped =
+                part == whole
+                ? LineShaper.textLine(whole, of: prepared, isRTL: isRTL) : LineShaper(part, of: prepared, isRTL: isRTL)
+            let end = min(part.upperBound, limit)
+            shaped.withTypesetter { typesetter in
+                var next = start
+                while next < end {
+                    let room = options.wraps ? room(at: next) : .greatestFiniteMagnitude
+                    next += max(1, CTTypesetterSuggestLineBreak(typesetter, next - part.lowerBound, room))
+                    next = adjusted(min(next, end), from: ends.last ?? start, limit: end)
+                    ends.append(next)
                 }
             }
-            for lineEnd in ends {
-                let line = CTTypesetterCreateLine(typesetter, CFRange(location: start - context, length: lineEnd - start))
-                add(start..<lineEnd, LineSize(of: line, isRTL: isRTL ?? false), isRTL: isRTL ?? false)
-                start = lineEnd
+            // The text after a part can change where the last line ends, and the one before it.
+            if end < limit { ends.removeLast(min(2, ends.count)) }
+            guard let last = ends.last else {
+                length *= 2
+                continue
             }
-            length = Self.pieceLength
+            var from = start
+            for end in ends {
+                let size = shaped.withLine(from..<end) { LineSize(of: $0, isRTL: isRTL) }
+                add(from..<end, size, isRTL: isRTL)
+                from = end
+            }
+            return last
         }
     }
 
     private func startsTextLine(_ offset: Int) -> Bool { offset == paragraph.range.lowerBound || endsLine(offset) }
-
-    /// The direction of the text line that `offset` is in.
-    private mutating func isRTL(at offset: Int) -> Bool {
-        if let direction, direction.range.contains(offset) { return direction.isRTL }
-        let before = units[paragraph.range.lowerBound..<offset].lastIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
-        let start = before.map { $0 + 1 } ?? paragraph.range.lowerBound
-        let end = units[offset..<paragraph.range.upperBound].firstIndex(where: TextLayoutEngine.isBiDiParagraphSeparator)
-        let isRTL = TextLayoutEngine.paragraphIsRTL(string, startingAt: start)
-        direction = (start..<(end.map { $0 + 1 } ?? paragraph.range.upperBound), isRTL)
-        return isRTL
-    }
 
     /// Where the line from `start` ends that Core Text ends at `end`.
     private func adjusted(_ end: Int, from start: Int, limit: Int) -> Int {

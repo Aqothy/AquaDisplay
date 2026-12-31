@@ -47,6 +47,20 @@ struct PreparedTextReuseTests {
             }
         }
     }
+
+    /// Text that runs from right to left changes only the text line that it is in.
+    @Test func aLineFromRightToLeftLeavesThoseBeforeItAlone() {
+        // The last digits of the sum of these widths depend on who adds them up, us or Core Text.
+        for tenths in 1..<10 {
+            var styled = StyledText()
+            styled.append(TextAttachment(size: CGSize(width: 65 + CGFloat(tenths) / 10.1, height: 20)), font: TextTestFonts.body)
+            styled.append("「引用」 word\r\n", font: TextTestFonts.body)
+            let before = PreparedText(styled).fit(width: 310)
+            styled.append("\u{645}\u{631}\u{62D}\u{628}\u{627}", font: TextTestFonts.body)
+            #expect(PreparedText(styled).fit(width: 310).lines[0] == before.lines[0])
+        }
+    }
+
     /// Core Text gives an emoji a height that differs by a hundredth of a point beside another one.
     private static func isAsSet(_ a: TextLayout, _ b: TextLayout) -> Bool {
         a.lines.elementsEqual(b.lines) {

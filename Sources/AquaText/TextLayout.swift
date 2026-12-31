@@ -107,9 +107,19 @@ public struct TextLayout: Sendable {
         let key = ShapedLineKey(preparedID: prepared.cacheID, width: availableWidth, index: index)
         if let known = Self.shapedLines.withLock({ $0[key] }) { return known }
         let line = lines[index]
-        var shaper = LineShaper(self)
-        defer { shaper.finish() }
-        let (ctLine, origin) = shaper.shape(line, includeStyleIndex: true, includeLineBreak: false)
+        let shaped = LineShaper.around(line, of: prepared)
+        // Without the line break: left of a number that ends a right-to-left line, Core Text gives it half of the first digit.
+        let end = max(line.range.lowerBound + 1, line.range.lowerBound + contentLength(of: line))
+        let info = shaped.withLine(line.range.lowerBound..<end) { shapedLine(line, $0, origin: shaped.range.lowerBound) }
+        Self.shapedLines.withLock { known in
+            let caretCount = known.values.reduce(info.caretOffsets.count) { $0 + $1.caretOffsets.count }
+            if known.count == Self.maxShapedLines || caretCount > Self.maxCaretOffsets { known.removeAll() }
+            known[key] = info
+        }
+        return info
+    }
+
+    private func shapedLine(_ line: TextLine, _ ctLine: CTLine, origin: Int) -> ShapedLineInfo {
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
         let lineComplexBiDi = line.bidiIsRTL || ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
         // A copy, as reading single characters of a long Swift string is slow.
@@ -124,10 +134,8 @@ public struct TextLayout: Sendable {
         for run in ctRuns where CTRunGetGlyphCount(run) > 0 {
             let right = left + CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
             defer { left = right }
-            let styleIdx =
-                ((CTRunGetAttributes(run) as NSDictionary)[StyledText.styleKey.rawValue]
-                as? NSNumber)?.intValue
-            let linkIndex = styleIdx.flatMap { prepared.runs[$0].style.linkIndex }
+            let styleIndex = (CTRunGetAttributes(run) as NSDictionary)[StyledText.styleKey] as? Int
+            let linkIndex = styleIndex.flatMap { prepared.runs[$0].style.linkIndex }
             let sr = CTRunGetStringRange(run)
             let start = min(max(line.range.lowerBound, origin + sr.location), line.range.upperBound)
             let end = min(max(start, origin + sr.location + sr.length), line.range.upperBound)
@@ -138,13 +146,7 @@ public struct TextLayout: Sendable {
                     isRightToLeft: CTRunGetStatus(run).contains(.rightToLeft), left: left, right: right))
         }
         if line.bidiIsRTL || runInfos.contains(where: \.isRightToLeft) { placeCarets(&carets, betweenRuns: runInfos, of: line, string) }
-        let info = ShapedLineInfo(caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
-        Self.shapedLines.withLock { known in
-            let caretCount = known.values.reduce(carets.count) { $0 + $1.caretOffsets.count }
-            if known.count == Self.maxShapedLines || caretCount > Self.maxCaretOffsets { known.removeAll() }
-            known[key] = info
-        }
-        return info
+        return ShapedLineInfo(caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
     }
 
     /// Where two runs meet that differ in direction, one offset has two places. As in a text view, its caret goes with
@@ -191,20 +193,16 @@ public struct TextLayout: Sendable {
     /// Returns an empty array without calling Core Text when `lines[index].hasInlineDecorations`
     /// is `false`.
     public func decorations(forLineAt index: Int) -> [TextDecoration] {
-        decorationsAndAttachments(ofLineAt: index).0
+        let line = lines[index]
+        guard line.hasInlineDecorations else { return [] }
+        return withRuns(line.range, of: line, x: line.x) { $0.flatMap { $0.decorations(baseline: line.baseline) } }
     }
 
-    private func decorationsAndAttachments(ofLineAt index: Int) -> ([TextDecoration], [PlacedTextAttachment]) {
-        let line = lines[index]
-        guard line.hasInlineDecorations else { return ([], []) }
-        var shaper = LineShaper(self)
-        defer { shaper.finish() }
-        let ctLine = shaper.shape(line, includeStyleIndex: true).line
-        var (decorations, attachments): ([TextDecoration], [PlacedTextAttachment]) = ([], [])
-        TextRenderer.appendInlineDecorations(
-            of: ctLine, runs: prepared.runs,
-            lineX: line.x, baseline: line.baseline, isRTL: line.bidiIsRTL, into: &decorations, attachments: &attachments)
-        return (decorations, attachments)
+    /// Those in `range` of `line`, from left to right. The first is at `x`.
+    func withRuns<Result>(_ range: Range<Int>, of line: TextLine, x: CGFloat, _ body: ([LineRun]) -> Result) -> Result {
+        if let letters = Letters(range, of: line, x: x, in: prepared) { return body(letters.runs) }
+        let shaped = range == line.range ? LineShaper.around(line, of: prepared) : LineShaper(range, of: prepared, isRTL: false)
+        return shaped.withTypesetter { body(LineRun.runs(range, of: line, x: x, in: prepared, $0, from: shaped.range.lowerBound)) }
     }
 
     /// The attachments in the order of the text, and where they are.
@@ -212,10 +210,12 @@ public struct TextLayout: Sendable {
         guard lines.contains(where: \.hasInlineDecorations) else { return [] }
         var lastLine: Int?
         return prepared.runs.filter { $0.style.attachment != nil }.flatMap { run -> [PlacedTextAttachment] in
-            guard let line = lineIndex(forUTF16Offset: run.range.lowerBound), line != lastLine else { return [] }
-            lastLine = line
+            guard let index = lineIndex(forUTF16Offset: run.range.lowerBound), index != lastLine else { return [] }
+            lastLine = index
+            let line = lines[index]
             // A line has them from left to right.
-            return decorationsAndAttachments(ofLineAt: line).1.sorted { $0.offset < $1.offset }
+            return withRuns(line.range, of: line, x: line.x) { $0.compactMap { $0.attachment(baseline: line.baseline) } }
+                .sorted { $0.offset < $1.offset }
         }
     }
 
@@ -413,9 +413,8 @@ extension TextLayout {
     /// The line at `utf16Offset` with `selected` highlighted, or `nil` if all its text runs in
     /// its paragraph's direction.
     package func mixedLine(at utf16Offset: Int, selected: Range<Int>) -> MixedLine? {
-        guard let index = lineIndex(forUTF16Offset: utf16Offset) else { return nil }
+        guard prepared.hasBiDiUnits, let index = lineIndex(forUTF16Offset: utf16Offset) else { return nil }
         let line = lines[index]
-        guard prepared.paragraphs[line.paragraphIndex].hasBiDiUnits else { return nil }
         let runs = shapedLine(at: index).runs
         guard runs.contains(where: { $0.isRightToLeft != line.bidiIsRTL }) else { return nil }
         let range = line.range.lowerBound..<(line.range.upperBound - (line.endsWithNewline ? 1 : 0))

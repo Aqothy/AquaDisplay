@@ -163,11 +163,8 @@ struct MixedDirectionTests {
             }
             let layout = PreparedText(text).fit(width: Self.width)
             let backwards = PreparedText(text).fit(width: Self.width)
-            func glyphs(_ line: TextLine, isMeasured: Bool, in layout: TextLayout) -> [(CGGlyph, CGFloat)] {
-                var shaper = LineShaper(layout)
-                defer { shaper.finish() }
-                // Measuring doesn't need the styles, so text with them was shaped apart.
-                return (CTLineGetGlyphRuns(shaper.shape(line, includeStyleIndex: !isMeasured).line) as? [CTRun] ?? []).flatMap { run in
+            func glyphs(_ line: CTLine) -> [(CGGlyph, CGFloat)] {
+                (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).flatMap { run in
                     var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
                     var positions = [CGPoint](repeating: .zero, count: glyphs.count)
                     CTRunGetGlyphs(run, CFRange(), &glyphs)
@@ -175,11 +172,14 @@ struct MixedDirectionTests {
                     return Array(zip(glyphs, positions.map(\.x)))
                 }
             }
-            let shapedBackwards = Array(backwards.lines.reversed().map { glyphs($0, isMeasured: false, in: backwards) }.reversed())
+            func kept(_ line: TextLine, in layout: TextLayout) -> [(CGGlyph, CGFloat)] {
+                LineShaper.around(line, of: layout.prepared).withLine(line.range, glyphs)
+            }
+            let shapedBackwards = Array(backwards.lines.reversed().map { kept($0, in: backwards) }.reversed())
             for (index, line) in layout.lines.enumerated() where !line.range.isEmpty {
-                let measured = glyphs(line, isMeasured: true, in: layout)
+                let measured = glyphs(layout.shaped(line))
                 #expect(
-                    [glyphs(line, isMeasured: false, in: layout), shapedBackwards[index]].allSatisfy { shaped in
+                    [kept(line, in: layout), shapedBackwards[index]].allSatisfy { shaped in
                         measured.elementsEqual(shaped) { $0.0 == $1.0 && abs($0.1 - $1.1) < 0.05 }
                     },
                     "\(line.range) of \(text.text.debugDescription), paragraphs from \(text.paragraphs.map(\.start))")

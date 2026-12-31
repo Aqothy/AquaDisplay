@@ -472,7 +472,8 @@ struct TextDiffAndRenderOracleTests {
             let layout = PreparedText(styled).fit(width: 300)
             for line in layout.lines {
                 guard let letters = Letters(line.range, of: line, x: line.x, in: layout.prepared) else { continue }
-                let runs = (CTLineGetGlyphRuns(layout.shaped(line, colors: Self.colors)) as? [CTRun] ?? [])
+                let ctLine = layout.shaped(line, colors: Self.colors)
+                let (runs, start) = (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? [], CTLineGetStringRange(ctLine).location)
                 let expected = runs.flatMap { run -> [(font: CTFont, glyph: CGGlyph, x: CGFloat)] in
                     let count = CTRunGetGlyphCount(run)
                     var (glyphs, positions) = ([CGGlyph](repeating: 0, count: count), [CGPoint](repeating: .zero, count: count))
@@ -483,7 +484,7 @@ struct TextDiffAndRenderOracleTests {
                     guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return [] }
                     let ctFont = unsafeDowncast(font as AnyObject, to: CTFont.self)
                     return (0..<count).compactMap { i in
-                        let unit = layout.prepared.string.character(at: line.range.lowerBound + indices[i])
+                        let unit = layout.prepared.string.character(at: line.range.lowerBound + indices[i] - start)
                         guard unit > 0x20 else { return nil }
                         return (ctFont, glyphs[i], line.x + positions[i].x)
                     }

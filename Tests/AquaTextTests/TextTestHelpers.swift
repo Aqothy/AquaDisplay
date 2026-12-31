@@ -157,18 +157,26 @@ enum TextTestRender {
 }
 
 extension TextLayout {
-    /// `line` as Core Text sets it, with `colors` in the text itself.
+    /// `line` as Core Text sets it in the text around it, as a framesetter does, with `colors` in the text itself.
     func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil) -> CTLine {
-        guard let colors, !line.range.isEmpty else {
-            var shaper = LineShaper(self, colors: colors)
-            return shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
+        let range = prepared.textLine(around: line.range)
+        let text = NSMutableAttributedString(
+            attributedString: StyledText.attributedSlice(
+                of: prepared.text as NSString, range: range, runs: prepared.runs,
+                baseWritingDirection: line.bidiIsRTL ? .rightToLeft : .leftToRight))
+        // Core Text would take the color of the context over that of the text.
+        if colors != nil {
+            text.removeAttribute(
+                .init(kCTForegroundColorFromContextAttributeName as String), range: NSRange(location: 0, length: text.length))
         }
-        let string = prepared.text as NSString
-        let hasBiDi = prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
-        let range = hasBiDi ? LineShaper.paragraph(around: line.range, in: string) : line.range
-        let text = StyledText.attributedSlice(
-            of: string, range: range, runs: prepared.runs, colors: colors, includeStyleIndex: line.hasInlineDecorations,
-            baseWritingDirection: hasBiDi ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil)
+        for run in prepared.runs where run.range.overlaps(range) {
+            guard let colors else { break }
+            let own = run.range.clamped(to: range)
+            text.addAttribute(
+                .init(kCTForegroundColorAttributeName as String),
+                value: colors.resolve(run.style.color) ?? CGColor(gray: 0, alpha: 0),
+                range: NSRange(location: own.lowerBound - range.lowerBound, length: own.count))
+        }
         return CTTypesetterCreateLine(
             CTTypesetterCreateWithAttributedString(text),
             CFRange(location: line.range.lowerBound - range.lowerBound, length: line.range.count))

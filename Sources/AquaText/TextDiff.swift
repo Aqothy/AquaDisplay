@@ -26,7 +26,7 @@ public enum TextDiff {
             let string = before.prepared.string
             var first = index
             while first > 0, case let above = before.lines[first - 1], !above.range.isEmpty,
-                [before, after].contains(where: { $0.prepared.paragraphs[above.paragraphIndex].hasBiDiUnits }),
+                before.prepared.hasBiDiUnits || after.prepared.hasBiDiUnits,
                 !TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: above.range.upperBound - 1))
             { first -= 1 }
             return first < index ? before.lines[first].top : line.top

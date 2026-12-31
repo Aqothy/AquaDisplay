@@ -235,11 +235,8 @@ struct TextEngineAndRendererTests {
             ctx.translateBy(x: 0, y: CGFloat(height))
             ctx.scaleBy(x: 1, y: -1)
             ctx.translateBy(x: origin.x, y: origin.y)
-            let ns = layout.prepared.text as NSString
             for line in layout.lines {
-                let attr = StyledText.attributedSlice(
-                    of: ns, range: line.range, runs: layout.prepared.runs, colors: colors)
-                let ct = CTLineCreateWithAttributedString(attr)
+                let ct = layout.shaped(line, colors: colors)
                 ctx.saveGState()
                 ctx.scaleBy(x: 1, y: -1)
                 ctx.textMatrix = .identity

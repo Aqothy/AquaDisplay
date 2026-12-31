@@ -35,7 +35,6 @@ public final class PreparedText: Sendable {
         let hasInlineDecorations: Bool
         /// How far the backgrounds in it reach out of its text.
         let backgroundInsets: CGSize
-        let hasBiDiUnits: Bool
     }
 
     /// Lines at `width`, and the most that any of them has of `overhang`.
@@ -54,6 +53,8 @@ public final class PreparedText: Sendable {
     public let length: Int
     public let runs: [StyledRun]
     public let links: [URL]
+    /// Whether any of it can run from right to left.
+    let hasBiDiUnits: Bool
     public let options: TextLayoutOptions
     public let paragraphs: [Paragraph]
     /// Approximate heap memory retained by this prepared text, in bytes.
@@ -84,6 +85,7 @@ public final class PreparedText: Sendable {
         length = styled.length
         runs = styled.runs
         links = styled.links
+        hasBiDiUnits = units.contains(where: TextLayoutEngine.isBiDiCodeUnit)
         self.options = options
 
         let starts = styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
@@ -96,8 +98,7 @@ public final class PreparedText: Sendable {
             paragraphs.append(
                 Paragraph(
                     styled: paragraph, range: range, hasInlineDecorations: own.contains(where: \.style.isDecorated),
-                    backgroundInsets: own.contains { $0.style.backgroundColor != nil } ? TextRunStyle.backgroundInsets : .zero,
-                    hasBiDiUnits: !units.isEmpty && units[range].contains(where: TextLayoutEngine.isBiDiCodeUnit)))
+                    backgroundInsets: own.contains { $0.style.backgroundColor != nil } ? TextRunStyle.backgroundInsets : .zero))
         }
         self.paragraphs = paragraphs
         retainedBytes =
