@@ -352,6 +352,32 @@ struct ItemDrawingTests {
         #expect(recorder.configured == ["copy"])
     }
 
+    /// What is just out of view is drawn in the background, and a small scroll can get there first.
+    @Test func aSmallScrollShowsNothingThatIsStillBeingDrawn() {
+        let controller = DisplayController()
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 800)))
+        controller.setItems((0..<8).map { TextItem(id: "\($0)", text: String(repeating: "Some words to wrap. ", count: 300)) })
+        controller.attach(host)
+        let container = CALayer()
+        let mounter = DisplayItemMounter(container: container)
+        let appearance = DisplayAppearance.testAppearance
+        var (rng, top) = (TestRNG(seed: 1), CGFloat(2_000))
+        for step in 0..<200 {
+            let visible = CGRect(x: 0, y: top, width: 400, height: 800)
+            controller.ensureVisibleItemsReady(in: visible)
+            if mounter.needsPlacement(visible: visible) {
+                mounter.place(
+                    controller, visible: visible, documentWidth: 400, appearance: appearance, scale: 1, showsContent: true)
+            }
+            // This test never waits, so nothing drawn in the background is shown.
+            let empty = (container.sublayers ?? []).flatMap { $0.sublayers ?? [] }.filter {
+                $0.contents == nil && $0.convert($0.bounds, to: container).intersects(visible)
+            }
+            #expect(empty.isEmpty, "\(step)")
+            top = min(max(0, top + CGFloat(rng.int(in: -90..<91))), controller.layout.totalHeight - 800)
+        }
+    }
+
     /// The view of wide code may have shown another item before, of another size and scrolled to another place.
     @Test func wideCodeIsDrawnOnceWhereverTheReaderLeftIt() async throws {
         final class Drawn: Sendable { let parts = Mutex<[String]>([]) }

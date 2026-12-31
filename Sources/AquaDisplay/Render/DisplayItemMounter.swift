@@ -107,7 +107,8 @@ final class DisplayItemMounter {
         if isStale || visible.width != placedWidth { return true }
         guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY)
         else { return true }
-        return abs(visible.minY - placedTop) > Self.placementStepScreens * max(1, visible.height)
+        let distance = abs(visible.minY - placedTop)
+        return distance > Self.placementStepScreens * max(1, visible.height) || distance > 0 && RasterQueue.shared.isDrawing
     }
 
     func place(

@@ -164,6 +164,8 @@ final class RasterQueue {
 
     private var waiting: [Job] = []
     private var drawing: [Job] = []
+    /// Whether something near the view may not be drawn yet.
+    var isDrawing: Bool { !drawing.isEmpty }
 
     func submit(_ band: DisplayBandLayer, _ raster: BandRaster, distance: CGFloat) {
         band.isPending = true
