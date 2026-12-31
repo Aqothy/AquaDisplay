@@ -285,7 +285,6 @@ extension DisplayController {
             requestPlacement()
         } else {
             measuredItemSizes = [:]
-            resetLiveScrollCredit()
             // What was prepared at this width before is current again, so nothing will measure it.
             let constraint = layout.constraint(forViewportWidth: viewportWidth)
             for entry in preparedCache.entries.values where entry.key.constraint == constraint {
@@ -298,20 +297,6 @@ extension DisplayController {
     }
 
     var isLiveScrolling: Bool { host?.isLiveScrolling ?? false }
-
-    /// Hosts call this when ``DisplayViewportHost/isLiveScrolling`` turns false. The list follows the end again if the
-    /// gesture passed where that would be without what streamed in.
-    public func liveScrollDidEnd() {
-        let credit = liveScrollCredit
-        guard !isLiveScrolling, credit != .init() else { return }
-        resetLiveScrollCredit()
-        guard follow != .off, !isFollowing, !isAwaitingInitialAlignment,
-            !hasNonEmptySelection, !items.isEmpty, let viewport = host?.viewport,
-            credit.shouldReattach(top: viewportTop, endTop: endTop(viewport))
-        else { return }
-        onReaderScroll?(.reachedEnd)
-        if credit.growth > 0 { jumpToEnd() } else { follow.note(.reachedEnd) }
-    }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {
         // A removed item's region stays mounted, and can still be decelerating, until the next placement.
@@ -331,7 +316,7 @@ extension DisplayController {
         updating {
             for expansion in expansions {
                 guard let index = index(of: expansion) else { continue }
-                splice(index..<index + 1, with: expansion.items, sizes: [:], prepared: [:], isGrowth: isNewSinceCredit(at: index))
+                splice(index..<index + 1, with: expansion.items, sizes: [:], prepared: [:])
             }
         }
     }

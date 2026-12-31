@@ -650,39 +650,6 @@ struct DisplayControllerTests {
         #expect(!bands.isEmpty && bands.allSatisfy { !$0.isStart && !$0.isEnd })
     }
 
-    @Test func liveScrollCreditPolicy() {
-        var credit = ScrollFollowPolicy.LiveScrollCredit()
-        // Growth before the first pixel of a downward drag still counts once moving down.
-        credit.noteEndChange(oldEnd: 700, newEnd: 760, anchorShift: 0)
-        #expect(!credit.shouldReattach(top: 690, endTop: 760))
-        credit.noteReaderMove(from: 200, to: 690)
-        #expect(credit.shouldReattach(top: 690, endTop: 760))
-        #expect(!credit.shouldReattach(top: 670, endTop: 760))
-
-        // Anchor shift from a prepend cancels out the matching end growth.
-        var prepend = ScrollFollowPolicy.LiveScrollCredit()
-        prepend.noteReaderMove(from: 200, to: 400)
-        prepend.noteEndChange(oldEnd: 700, newEnd: 950, anchorShift: 250)
-        #expect(prepend.growth == 0)
-        #expect(!prepend.shouldReattach(top: 650, endTop: 950))
-
-        // Pulling up clears credit and ignores subsequent growth even after a tiny downward jitter.
-        var pulledUp = ScrollFollowPolicy.LiveScrollCredit()
-        pulledUp.noteEndChange(oldEnd: 600, newEnd: 700, anchorShift: 0)
-        pulledUp.noteReaderMove(from: 700, to: 690)
-        pulledUp.noteEndChange(oldEnd: 700, newEnd: 1200, anchorShift: 0)
-        pulledUp.noteReaderMove(from: 690, to: 692)
-        #expect(pulledUp.growth == 0)
-        #expect(!pulledUp.shouldReattach(top: 692, endTop: 1200))
-
-        // Document shrink clamps credit at zero.
-        var shrunk = ScrollFollowPolicy.LiveScrollCredit()
-        shrunk.noteReaderMove(from: 200, to: 500)
-        shrunk.noteEndChange(oldEnd: 700, newEnd: 750, anchorShift: 0)
-        shrunk.noteEndChange(oldEnd: 750, newEnd: 600, anchorShift: 0)
-        #expect(shrunk.growth == 0)
-    }
-
     @Test func streamingMomentumCreditReattachesOnDownwardFlingOnly() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 760, horizontalPadding: 16),
@@ -814,7 +781,7 @@ struct DisplayControllerTests {
         #expect(controller.isFollowing)
     }
 
-    /// A fling ends at the end if it passed where the end would be without what streamed in meanwhile. Rows that only
+    /// A fling ends at the end if it passed where the end was when it began, whatever streamed in since. Rows that only
     /// get their real heights, however wrong the guesses were, neither help nor hinder that.
     @Test(arguments: 0..<60)
     func aFlingFollowsAgainOnlyPastTheEndItAimedAt(seed: UInt64) {
@@ -838,10 +805,9 @@ struct DisplayControllerTests {
 
         host.isLiveScrolling = true
         for step in 0..<rng.int(in: 1..<25) {
-            if rng.chance(30) {
+            if step > 0, rng.chance(30) {
                 let new = row("new\(step)")
-                // Parts of a group that opened can't be told from a row that came without its height.
-                let sizes = hasGroups || rng.chance(50) ? [new.id: CGSize(width: 600, height: new.height)] : [:]
+                let sizes = rng.chance(50) ? [new.id: CGSize(width: 600, height: new.height)] : [:]
                 controller.replaceItems(controller.items.count..<controller.items.count, with: [new], sizes: sizes)
             }
             let top = min(controller.viewportTop + CGFloat(rng.int(in: 1..<1_500)), controller.endTop(viewport))
@@ -856,7 +822,9 @@ struct DisplayControllerTests {
         host.isLiveScrolling = false
         controller.liveScrollDidEnd()
         #expect(controller.isFollowing == follows, "at \(top), end \(end), of which \(growth) are new")
-        #expect(controller.viewportTop == (follows && growth > 0 ? controller.endTop(viewport) : top))
+        // Near the end it stays until more streams in.
+        let jumps = follows && end - top > ScrollFollowPolicy.nearEndDistance
+        #expect(controller.viewportTop == (jumps ? controller.endTop(viewport) : top))
     }
 
     /// The real heights of the rows must not move the target.

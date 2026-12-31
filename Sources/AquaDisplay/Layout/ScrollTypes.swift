@@ -207,37 +207,6 @@ enum ScrollFollowPolicy {
         guard abs(stop - start) > tolerance else { return nil }
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
     }
-
-    /// Which way the reader last dragged or flung, and what streamed in since they turned to the end: a gesture that
-    /// stops near where the end would be without that follows it again.
-    struct LiveScrollCredit: Equatable, Sendable {
-        enum Direction: Equatable, Sendable {
-            case none
-            case up
-            case down
-        }
-
-        var direction: Direction = .none
-        var growth: CGFloat = 0
-
-        mutating func noteReaderMove(from: CGFloat, to: CGFloat) {
-            if to > from {
-                direction = .down
-            } else {
-                direction = .up
-                growth = 0
-            }
-        }
-
-        mutating func noteEndChange(oldEnd: CGFloat, newEnd: CGFloat, anchorShift: CGFloat) {
-            guard direction != .up else { return }
-            growth = max(0, growth + (newEnd - oldEnd) - anchorShift)
-        }
-
-        func shouldReattach(top: CGFloat, endTop: CGFloat) -> Bool {
-            direction == .down && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
-        }
-    }
 }
 
 /// Returns the next page of a list, or no items if there are no more.

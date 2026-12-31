@@ -33,7 +33,6 @@ extension DisplayController {
             if newItems.isEmpty {
                 preparedCache = PreparedCache()
                 measuredItemSizes = [:]
-                resetLiveScrollCredit()
             }
             if !range.isEmpty || !replacement.isEmpty {
                 let removed = splice(range, with: replacement, sizes: measuredSizes, prepared: [:], keepsSizes: true)
@@ -68,28 +67,10 @@ extension DisplayController {
     /// `unseen` are the items whose sizes so far the reader never saw.
     func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int> = []) {
         updating {
-            let guessed = isLiveScrolling ? unseen.filter { !isNewSinceCredit(at: $0) } : []
-            guard !guessed.isEmpty else { return setSizes(updates, unseen: unseen, isGrowth: true) }
-            setSizes(updates.filter { guessed.contains($0.index) }, unseen: unseen, isGrowth: false)
-            setSizes(updates.filter { !guessed.contains($0.index) }, unseen: unseen, isGrowth: true)
+            guard !updates.isEmpty else { return }
+            changeGeometry(unseen: unseen) { layout.setSizes(updates) }
         }
     }
-
-    private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
-        guard !updates.isEmpty else { return }
-        changeGeometry(unseen: unseen, isGrowth: isGrowth) {
-            layout.setSizes(updates)
-        }
-    }
-
-    func resetLiveScrollCredit() {
-        liveScrollCredit = .init()
-        creditedVersion = lastContentVersion
-    }
-
-    /// Whether the item came or changed since the credit was last empty. The first real size of any other only
-    /// corrects a guess, so the document didn't grow by it.
-    func isNewSinceCredit(at index: Int) -> Bool { itemVersions[index] > creditedVersion }
 
     private func indexed(_ sizes: [String: CGSize]) -> [(index: Int, size: CGSize)] {
         sizes.compactMap { id, size in
@@ -120,7 +101,7 @@ extension DisplayController {
     /// With `keepsSizes`, items that change keep theirs until they are measured again. Returns how many are gone.
     @discardableResult func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], keepsSizes: Bool = false, isGrowth: Bool = true
+        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], keepsSizes: Bool = false
     ) -> Int {
         beginSelectionEdit(PendingSplice(range: range, items: replacement, prepared: prepared))
         let old = Array(items[range])
@@ -153,7 +134,7 @@ extension DisplayController {
                 resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
         }
 
-        changeGeometry(replacing: range, isGrowth: isGrowth) {
+        changeGeometry(replacing: range) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
             itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
@@ -168,7 +149,6 @@ extension DisplayController {
             if !scrollableRegionOffsets.isEmpty { scrollableRegionOffsets.removeValue(forKey: item.id) }
         }
         // Nor do what they were replaced with, when that gets its real sizes.
-        if !isGrowth { creditedVersion = lastContentVersion }
         finishSelectionEdit()
         if preparedCache.isFull { dropFarPreparedItems() }
         if selection != nil, orderedSelection() == nil { setSelection(nil) }

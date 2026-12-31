@@ -29,9 +29,8 @@ public final class DisplayController {
     @ObservationIgnored var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: ListLayout
     @ObservationIgnored var follow: FollowState
-    @ObservationIgnored var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()
-    /// The newest content when ``liveScrollCredit`` was last empty.
-    @ObservationIgnored var creditedVersion = 0
+    /// Where the document ended when the reader last turned toward the end, for ``liveScrollDidEnd()``.
+    @ObservationIgnored var endAhead: ReadingPlace?
     @ObservationIgnored var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
     struct RevealState {

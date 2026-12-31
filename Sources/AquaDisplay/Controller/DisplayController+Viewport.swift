@@ -31,7 +31,7 @@ extension DisplayController {
         dropFarPreparedItems()
         reveal?.timeout?.cancel()
         reveal?.timeout = nil
-        resetLiveScrollCredit()
+        endAhead = nil
         layoutAhead?.cancel()
         layoutAhead = nil
         rest?.cancel()
@@ -107,17 +107,38 @@ extension DisplayController {
                 tolerance: halfPixel)
         {
             follow.note(scroll)
-            if isLiveScrolling, !follow.isFollowing {
-                liveScrollCredit.noteReaderMove(from: from, to: top)
-            } else {
-                resetLiveScrollCredit()
-            }
+            if isLiveScrolling, top > from { noteEndAhead() } else { endAhead = nil }
             onReaderScroll?(scroll)
-        } else if !isLiveScrolling {
-            resetLiveScrollCredit()
         }
         updateEndVisibility()
         viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
+    }
+
+    /// Keeps where the document ended when the reader turned toward it, from when that item's real height is known.
+    private func noteEndAhead() {
+        if endAhead == nil, let last = items.last {
+            endAhead = ReadingPlace(
+                anchorID: last.id, offsetIntoItem: .infinity, groupID: last.groupID, offsetIntoGroup: .infinity,
+                viewportTop: 0)
+        }
+        guard let place = endAhead, place.offsetIntoItem == .infinity, let index = itemIndex.index(for: place.anchorID),
+            preparedCache[place.anchorID] != nil || measuredItemSizes[place.anchorID] != nil
+        else { return }
+        endAhead?.offsetIntoItem = layout.size(at: index).height
+    }
+
+    /// Hosts call this when ``DisplayViewportHost/isLiveScrolling`` turns false. The list follows the end again if the
+    /// gesture reached where that was, even if more streamed in since.
+    public func liveScrollDidEnd() {
+        guard !isLiveScrolling, endAhead != nil else { return }
+        noteEndAhead()
+        defer { endAhead = nil }
+        guard follow != .off, !isFollowing, !isAwaitingInitialAlignment, !hasNonEmptySelection, let viewport = host?.viewport,
+            let end = endAhead.flatMap({ offset(for: $0) }),
+            min(end - viewport.visibleHeight, endTop(viewport)) - viewportTop <= ScrollFollowPolicy.nearEndDistance
+        else { return }
+        onReaderScroll?(.reachedEnd)
+        if isNearEnd(top: viewportTop, viewport) { follow.note(.reachedEnd) } else { jumpToEnd() }
     }
 
     private func viewportBecameAvailable(_ viewport: DisplayViewport) {
@@ -158,13 +179,10 @@ extension DisplayController {
         move(to: top)
     }
 
-    /// `isGrowth` unless the change only replaces guessed sizes with real ones.
-    func changeGeometry(
-        replacing range: Range<Int> = 0..<0, unseen: Set<Int> = [], isGrowth: Bool = true, _ change: () -> Void
-    ) {
+    func changeGeometry(replacing range: Range<Int> = 0..<0, unseen: Set<Int> = [], _ change: () -> Void) {
         let follows = isFollowingEnd
         let top = viewportTop
-        let (oldHeight, oldEnd) = (layout.totalHeight, host?.viewport.map { endTop($0) })
+        let oldHeight = layout.totalHeight
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
@@ -185,10 +203,6 @@ extension DisplayController {
                 let target = place.flatMap { offset(for: $0) } ?? top
                 // Hosts keep a live scroll's position past an edge, which only a stretch needs.
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
-                if isGrowth, isLiveScrolling, let oldEnd {
-                    liveScrollCredit.noteEndChange(
-                        oldEnd: oldEnd, newEnd: endTop(viewport), anchorShift: baselineTop - top)
-                }
             }
         } else {
             let place = lostPlace ?? place
@@ -205,7 +219,7 @@ extension DisplayController {
     public func jumpToEnd() {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
-        resetLiveScrollCredit()
+        endAhead = nil
         follow.note(.reachedEnd)
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
@@ -250,7 +264,7 @@ extension DisplayController {
         reveal?.opensAtEnd = false
         reveal?.pendingAlignment = alignment
         reveal?.pendingRestore = place
-        resetLiveScrollCredit()
+        endAhead = nil
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
             baselineTop = scrollTop(for: place, alignment: alignment, visibleHeight: anchoredHeight) ?? baselineTop

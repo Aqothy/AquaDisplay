@@ -7,7 +7,7 @@ struct ReadingPlace: Sendable {
     let anchorID: String
     /// Distance in points from ``anchorID``'s top edge to the viewport top: negative when the
     /// anchor starts below the top, as across a gap between items.
-    let offsetIntoItem: CGFloat
+    var offsetIntoItem: CGFloat
     let groupID: String
     let offsetIntoGroup: CGFloat
     let viewportTop: CGFloat

@@ -26,7 +26,6 @@ extension DisplayController {
             old.map({ $0.isEmpty || ($0.anchor != newSelection.anchor && dragAnchor == nil) }) ?? true
         {
             follow.note(.awayFromEnd)
-            resetLiveScrollCredit()
         }
         host?.setNeedsSelectionDisplay()
     }
