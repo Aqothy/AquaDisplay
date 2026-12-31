@@ -631,5 +631,13 @@ struct TextFormattingAndBridgeTests {
                 #expect(prepared.fit(width: width).lines.map(\.range) == lines, "\(text.debugDescription) at \(width)")
             }
         }
+        // A no-break space followed by a regular space isn't glued to a word, so Core Text's break stays.
+        let text = "แน่นอน\t한국어 👨‍👩‍👧\u{2068}bar\u{2069} of foo\u{2060}bar بالعالم שלום \u{A0} กู้"
+        let styled = StyledText(text, font: TextTestFonts.body)
+        let typesetter = CTTypesetterCreateWithAttributedString(
+            StyledText.attributedSlice(
+                of: text as NSString, range: 0..<styled.length, runs: styled.runs, baseWritingDirection: .rightToLeft))
+        let count = CTTypesetterSuggestLineBreak(typesetter, 0, 289)
+        #expect(PreparedText(styled).fit(width: 289).lines.first?.range == 0..<count)
     }
 }

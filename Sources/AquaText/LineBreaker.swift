@@ -194,7 +194,9 @@ struct LineBreaker {
         // It moves a rest of the text line that shows nothing to a line of its own, which would be blank.
         var rest = end
         while rest < limit {
-            guard FontTable.isInvisibleAtLineEnd(units[rest]) else { return beforeNoBreakSpaces(end, from: start) }
+            guard FontTable.isInvisibleAtLineEnd(units[rest]) else {
+                return rest == end ? beforeNoBreakSpaces(end, from: start) : end
+            }
             rest += 1
             if endsLine(rest) { return adjusted(rest, from: start, limit: limit) }
         }
