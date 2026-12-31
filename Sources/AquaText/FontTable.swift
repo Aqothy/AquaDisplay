@@ -171,17 +171,18 @@ final class FontTable: @unchecked Sendable {
         metrics = LineFontMetrics(font: font)
         let ascii = Array(Self.printableASCII)
         var glyphs = [CGGlyph](repeating: 0, count: ascii.count)
-        var advances = [CGSize](repeating: .zero, count: ascii.count)
         var ink = [CGRect](repeating: .zero, count: ascii.count)
         let hasAll = CTFontGetGlyphsForCharacters(font, ascii, &glyphs, ascii.count)
-        CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advances, ascii.count)
+        // As Core Text sets each of them alone, since it narrows the space of some fonts.
+        let alone = Self.set(ascii.flatMap { [$0, 0x0D] }, font, glyphs, isApart: true).advances
+        let widths = ascii.indices.map { alone[2 * $0] }
         let all = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, &ink, ascii.count)
-        let left = -min(0, ink.map(\.minX).min() ?? 0), right = max(0, zip(ink, advances).map { $0.maxX - $1.width }.max() ?? 0)
+        let left = -min(0, ink.map(\.minX).min() ?? 0), right = max(0, zip(ink, widths).map { $0.maxX - $1 }.max() ?? 0)
         letterInk = CGRect(x: -left, y: all.minY, width: left + right, height: all.height)
-        letterWidths = [CGFloat](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + advances.map(\.width) + [0]
-        let first = advances[0].width
-        columnWidth = hasAll && first > 0 && advances.allSatisfy { abs($0.width - first) <= 0.01 } ? first : 0
-        pairs = !hasAll ? nil : columnWidth > 0 ? Pairs(columnWidth) : Self.measurePairs(of: font, glyphs, advances.map(\.width))
+        letterWidths = [CGFloat](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + widths + [0]
+        let first = widths[0]
+        columnWidth = hasAll && first > 0 && widths.allSatisfy { abs($0 - first) <= 0.01 } ? first : 0
+        pairs = !hasAll ? nil : columnWidth > 0 ? Pairs(columnWidth) : Self.measurePairs(of: font, glyphs, widths)
     }
 
     /// How wide Core Text sets each ASCII character before each other one. Every pair is measured once, as Core Text looks
@@ -239,14 +240,20 @@ final class FontTable: @unchecked Sendable {
         return pairs
     }
 
-    /// How far apart Core Text sets `units`, and for which of them it takes another glyph than for each alone.
+    /// How far apart Core Text sets `units`, and for which of them it takes another glyph than for each alone. Returns
+    /// between them are in another font if they are `isApart`, as some fonts kern letters before a return.
     private static func set(
-        _ units: [UInt16], _ font: CTFont, _ glyphs: [CGGlyph]
+        _ units: [UInt16], _ font: CTFont, _ glyphs: [CGGlyph], isApart: Bool = false
     ) -> (advances: [CGFloat], isOther: [Bool]) {
-        let line = CTLineCreateWithAttributedString(
-            NSAttributedString(
-                string: String(decoding: units, as: UTF16.self),
-                attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+        let key = NSAttributedString.Key(kCTFontAttributeName as String)
+        let text = NSMutableAttributedString(string: String(decoding: units, as: UTF16.self), attributes: [key: font])
+        if isApart {
+            let other = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) + 1, nil, nil)
+            for index in units.indices where units[index] == 0x0D {
+                text.addAttribute(key, value: other, range: NSRange(location: index, length: 1))
+            }
+        }
+        let line = CTLineCreateWithAttributedString(text)
         var (advances, isOther) = ([CGFloat](repeating: 0, count: units.count), units.map { $0 >= 0x20 })
         forEachGlyph(of: line) { index, glyph, advance in
             guard units[index] >= 0x20 else { return }

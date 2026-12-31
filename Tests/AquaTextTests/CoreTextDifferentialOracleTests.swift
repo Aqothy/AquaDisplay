@@ -307,6 +307,15 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
+    /// Core Text narrows the space of some fonts, also before text in another font, where nothing kerns it.
+    @Test func spacesAreAsWideAsCoreTextSetsThem() throws {
+        var styled = StyledText("a ", font: TextFont(font: CTFontCreateWithName("EuphemiaUCAS" as CFString, 40, nil)))
+        styled.append("b", font: TextTestFonts.body)
+        let line = try #require(PreparedText(styled).fit(width: 400).lines.first)
+        let text = StyledText.attributedSlice(of: styled.text as NSString, range: line.range, runs: styled.runs)
+        #expect(abs(line.width - CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)) < 0.001)
+    }
+
     /// The system font raises a colon between digits and capitals, and spaces it differently.
     @Test(arguments: [12.0, 17, 28], [false, true])
     func colonsAreRaisedAndSpacedLikeCoreText(size: Double, isBold: Bool) throws {
