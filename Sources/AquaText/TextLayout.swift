@@ -159,7 +159,7 @@ public struct TextLayout: Sendable {
         let ctRuns = CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? []
         let lineComplexBiDi = line.bidiIsRTL || ctRuns.contains(where: TextLayoutEngine.needsCoreTextCarets)
         // A copy, as reading single characters of a long Swift string is slow.
-        let string = (prepared.text as NSString).substring(with: NSRange(line.range)) as NSString
+        let string = prepared.string.substring(with: NSRange(line.range)) as NSString
         var carets = TextLayoutEngine.caretOffsets(
             of: ctLine, range: (line.range.lowerBound - origin)..<(line.range.upperBound - origin), string: string,
             indent: line.x, width: line.width, isRTL: line.bidiIsRTL)
@@ -355,7 +355,7 @@ extension TextLayout {
     /// How many UTF-16 units `line` has before its line break.
     private func contentLength(of line: TextLine) -> Int {
         guard line.endsWithNewline else { return line.range.count }
-        let (string, last) = (prepared.text as NSString, line.range.upperBound - 1)
+        let (string, last) = (prepared.string, line.range.upperBound - 1)
         let isPair = line.range.count > 1 && string.character(at: last) == 0x0A && string.character(at: last - 1) == 0x0D
         return line.range.count - (isPair ? 2 : 1)
     }
@@ -393,7 +393,7 @@ extension TextLayout {
             found = start + low - 1
         }
         // An invisible character shares the place of the one before it.
-        let string = prepared.text as NSString
+        let string = prepared.string
         while found > first, case let unit = string.character(at: found), FontTable.isTrailingIgnorable(unit),
             !TextLayoutEngine.endsLine(unit)
         {

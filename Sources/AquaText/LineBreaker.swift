@@ -22,8 +22,6 @@ struct LineBreaker {
         let prepared: PreparedText
         let width: CGFloat
         let units: [UInt16]
-        /// Kept by Foundation if any character isn't ASCII, as finding one by its offset then takes long in Swift's own strings.
-        let text: String
         var tables: [FontTable] = []
         /// Which of the tables each run has.
         var tableIndices: [Int] = []
@@ -44,10 +42,7 @@ struct LineBreaker {
     init(
         _ prepared: PreparedText, width: CGFloat, after lines: [TextLine] = [], overhang: GlyphOverhang = GlyphOverhang()
     ) {
-        let units = prepared.text.utf16Units
-        let isASCII = prepared.text.utf8.count == prepared.length
-        let text = isASCII ? prepared.text : NSString(characters: units, length: units.count) as String
-        var source = Source(prepared: prepared, width: width, units: units, text: text)
+        var source = Source(prepared: prepared, width: width, units: prepared.string.utf16Units)
         for run in prepared.runs {
             let table = FontTable.table(for: run.font)
             let index = source.tables.firstIndex { $0 === table }
@@ -61,7 +56,7 @@ struct LineBreaker {
         self.source = source
         self.lines = lines
         self.overhang = overhang
-        string = source.text as NSString
+        string = source.prepared.string
     }
 
     private var prepared: PreparedText { source.prepared }
@@ -69,8 +64,15 @@ struct LineBreaker {
     private var units: [UInt16] { source.units }
     private var width: CGFloat { source.width }
 
-    /// Each core lays out about `partLength` characters at once, which takes it a tenth of a millisecond or more.
-    mutating func addLines(partLength: Int = 16_384) {
+    /// How many characters each core lays out at once, which takes it a tenth of a millisecond or more. In a debug build,
+    /// cores would mostly wait for each other, as it counts references for each letter.
+    #if DEBUG
+        private static let partLength = Int(Int32.max)
+    #else
+        private static let partLength = 16_384
+    #endif
+
+    mutating func addLines(partLength: Int = Self.partLength) {
         let start = lines.last?.range.upperBound ?? 0
         let starts = options.maximumNumberOfLines > 0 ? [start] : partStarts(from: start, length: partLength)
         guard starts.count > 1 else { return addLines(from: start, to: prepared.length) }
@@ -262,15 +264,16 @@ struct LineBreaker {
     private func addUp(
         _ range: Range<Int>, room: CGFloat
     ) -> (line: (end: Int, size: LineSize), word: (start: Int, size: LineSize))? {
+        let (units, runs, tables, tableIndices) = (units, prepared.runs, source.tables, source.tableIndices)
         var (size, offset) = (LineSize(), range.lowerBound)
         var word = (start: offset, size: size)
-        var runIndex = StyledRun.firstIndex(endingAfter: offset, in: prepared.runs)
+        var runIndex = StyledRun.firstIndex(endingAfter: offset, in: runs)
         while offset < range.upperBound {
-            let table = source.tables[source.tableIndices[runIndex]]
-            guard let pairs = table.pairs, prepared.runs[runIndex].style.tracking == 0,
-                prepared.runs[runIndex].style.baselineOffset == 0
+            let table = tables[tableIndices[runIndex]]
+            guard let pairs = table.pairs, runs[runIndex].style.tracking == 0,
+                runs[runIndex].style.baselineOffset == 0
             else { return nil }
-            let (runEnd, afterRun) = (prepared.runs[runIndex].range.upperBound, unitAfterRun(runIndex))
+            let (runEnd, afterRun) = (runs[runIndex].range.upperBound, unitAfterRun(runIndex))
             let end = min(range.upperBound, runEnd)
             var hasLetters = false
             while offset < end {
@@ -310,7 +313,7 @@ struct LineBreaker {
                     if unit == 0x20 { word = (offset, size) }
                     continue
                 }
-                if let attachment = prepared.runs[runIndex].style.attachment {
+                if let attachment = runs[runIndex].style.attachment {
                     guard size.add(attachment, room: room) else { return ((offset, size), word) }
                     offset += 1
                     continue
@@ -472,13 +475,11 @@ struct LineBreaker {
     }
 }
 
-extension String {
-    /// Copied at once, as going through `utf16` takes several times as long.
+extension NSString {
+    /// Copied at once, as going through `utf16` of a string takes several times as long.
     var utf16Units: [UInt16] {
-        let string = self as CFString
-        let length = CFStringGetLength(string)
-        return [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
-            CFStringGetCharacters(string, CFRange(location: 0, length: length), buffer.baseAddress)
+        [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
+            CFStringGetCharacters(self, CFRange(location: 0, length: length), buffer.baseAddress)
             count = length
         }
     }

@@ -213,7 +213,7 @@ public enum TextLayoutEngine {
         colors: (any TextColorResolving)?,
         includeStyleIndex: Bool
     ) -> (line: CTLine, origin: Int, isFilled: Bool) {
-        let ns = prepared.text as NSString
+        let ns = prepared.string
         let runs = prepared.runs
         let tokenString = prepared.options.truncationToken
 

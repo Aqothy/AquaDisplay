@@ -47,6 +47,9 @@ public final class PreparedText: Sendable {
 
     let cacheID = PreparedText.nextCacheID.wrappingAdd(1, ordering: .relaxed).oldValue
     public let text: String
+    /// Finds characters by their offset at once. Swift's own strings go through the text for that if any isn't ASCII.
+    var string: NSString { foundationText as NSString }
+    private let foundationText: String
     /// UTF-16 code unit length of ``text``.
     public let length: Int
     public let runs: [StyledRun]
@@ -75,13 +78,14 @@ public final class PreparedText: Sendable {
         previous: PreparedText? = nil
     ) {
         text = styled.text
+        // Text of ASCII alone is as long in UTF-8.
+        let units = styled.text.utf8.count == styled.length ? [] : (styled.text as NSString).utf16Units
+        foundationText = units.isEmpty ? styled.text : NSString(characters: units, length: units.count) as String
         length = styled.length
         runs = styled.runs
         links = styled.links
         self.options = options
 
-        // No text of ASCII alone, which is as long in UTF-8, runs from right to left.
-        let units = styled.text.utf8.count == styled.length ? [] : styled.text.utf16Units
         let starts = styled.paragraphs.isEmpty ? [StyledParagraph(start: 0)] : styled.paragraphs
         var (paragraphs, run) = ([Paragraph](), 0)
         for (index, paragraph) in starts.enumerated() {
@@ -104,7 +108,7 @@ public final class PreparedText: Sendable {
         }
         self.paragraphs = paragraphs
         retainedBytes =
-            256 + styled.text.utf8.count + styled.runs.capacity * MemoryLayout<StyledRun>.stride
+            256 + styled.text.utf8.count + units.count * MemoryLayout<UInt16>.stride + styled.runs.capacity * MemoryLayout<StyledRun>.stride
             + paragraphs.capacity * MemoryLayout<Paragraph>.stride
         settled = previous.flatMap { $0.settledLines(in: styled, paragraphs, options) }
     }
@@ -117,7 +121,6 @@ public final class PreparedText: Sendable {
         let end = min(changed, [self.paragraphs, paragraphs].compactMap { $0.dropFirst(same).first?.range.lowerBound }.min() ?? .max)
         // A line's direction can depend on all text up to the next paragraph separator, and a line feed that arrives
         // belongs to the return before it. The last line that the options allow is cut if text arrives.
-        let string = text as NSString
         let count = last.lines.prefix(options.maximumNumberOfLines > 0 ? options.maximumNumberOfLines - 1 : .max).lastIndex {
             $0.range.upperBound < end && !$0.range.isEmpty
                 && TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: $0.range.upperBound - 1))

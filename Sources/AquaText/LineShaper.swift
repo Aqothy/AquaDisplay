@@ -83,7 +83,7 @@ struct LineShaper {
             let paragraph = paragraph(of: line, direction, colors, includeStyleIndex: includeStyleIndex)
         {
             origin = paragraph.range.lowerBound
-            let string = prepared.text as NSString
+            let string = prepared.string
             var end = line.range.upperBound
             while !includeLineBreak, end - 1 > line.range.lowerBound, TextLayoutEngine.endsLine(string.character(at: end - 1)) {
                 end -= 1
@@ -116,7 +116,7 @@ struct LineShaper {
         }
         // Its colors are the same, as this shaper has only one palette.
         if let last = used.last, isOfLine(last), (last.colors == nil) == (colors == nil) { return last }
-        let range = direction == nil ? line.range : Self.paragraph(around: line.range, in: prepared.text as NSString)
+        let range = direction == nil ? line.range : Self.paragraph(around: line.range, in: prepared.string)
         let runColors = colors.map { colors in
             prepared.runs[StyledRun.firstIndex(endingAfter: range.lowerBound, in: prepared.runs)...]
                 .prefix { $0.range.lowerBound < range.upperBound }.map { colors.resolve($0.style.color) }
@@ -146,7 +146,7 @@ struct LineShaper {
         _ range: Range<Int>, _ direction: CTWritingDirection?, _ colors: (any TextColorResolving)?, includeStyleIndex: Bool
     ) -> NSAttributedString {
         StyledText.attributedSlice(
-            of: prepared.text as NSString, range: range, runs: prepared.runs, colors: colors,
+            of: prepared.string, range: range, runs: prepared.runs, colors: colors,
             includeStyleIndex: includeStyleIndex, baseWritingDirection: direction)
     }
 

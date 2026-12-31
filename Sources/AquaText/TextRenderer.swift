@@ -36,7 +36,7 @@ public enum TextRenderer {
         let isBlank = isBlank && !layout.lines[visibleIndices].contains(where: \.hasInlineDecorations)
 
         let prepared = layout.prepared
-        let ns = prepared.text as NSString
+        let ns = prepared.string
         let runs = prepared.runs
         var shaper = LineShaper(layout, colors: colors)
         defer { shaper.finish() }

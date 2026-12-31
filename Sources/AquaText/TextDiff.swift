@@ -24,7 +24,7 @@ public enum TextDiff {
         /// text above it around too, so there the top of its paragraph.
         func top(ofLine index: Int, _ line: TextLine) -> CGFloat {
             guard firstDiffUTF16 != .max else { return line.top }
-            let string = before.prepared.text as NSString
+            let string = before.prepared.string
             var first = index
             while first > 0, case let above = before.lines[first - 1], !above.range.isEmpty,
                 [before, after].contains(where: { $0.prepared.paragraphs[above.paragraphIndex].hasBiDiUnits }),
