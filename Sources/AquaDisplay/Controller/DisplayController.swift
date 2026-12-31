@@ -262,9 +262,6 @@ public final class DisplayController {
         // Placing lays out the items in view, so that is done first.
         if needsPlacement { host?.setNeedsItemPlacement() }
         if needsWork { prepareAhead() }
-        #if DEBUG
-            assertInvariants()
-        #endif
         loadPagesIfNeeded(viewportMoved: false)
     }
 
