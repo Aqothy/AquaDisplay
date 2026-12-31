@@ -175,8 +175,7 @@ extension DisplayController {
             && (old.key.constraint != entry.key.constraint || old.key.themeVersion != entry.key.themeVersion)
     }
 
-    /// Lays out what is near the view in the background, the nearest first, until all of it is. Items are taken in after
-    /// each frame's time of work, as each time costs the main thread some, and the reader may have gone elsewhere.
+    /// Lays out what is near the view in the background, the nearest first and a few at a time, until all of it is.
     func prepareAhead() {
         guard layoutAhead == nil, configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment, !drawsOnlyVisible,
             let viewport = host?.viewport
@@ -185,14 +184,14 @@ extension DisplayController {
         let waiting = layout.indices(overlapping: nearView)
             .filter { !isPrepared(at: $0) && !lateLayouts.contains(items[$0].id) }
             .map { (index: $0, distance: layout.frame(forItemAt: $0).verticalDistance(to: view)) }
-        let nearest = waiting.sorted { $0.distance < $1.distance }.map(\.index)
+        let nearest = waiting.sorted { $0.distance < $1.distance }.prefix(DisplayConfiguration.defaultConcurrency).map(\.index)
         guard !nearest.isEmpty else { return }
         let (placeholders, requests, context) = (placeholders(at: nearest), nearest.filter(needsLayout).map(layoutRequest), context)
-        layoutAhead = Task { [weak self, longestWait] in
+        layoutAhead = Task { [weak self] in
             let (entries, expanded) = await Task.detached(priority: .userInitiated) {
                 (
-                    concurrentMap(requests, startingWithin: longestWait) { $0.prepare() },
-                    concurrentMap(placeholders, startingWithin: longestWait) { $0.expanded(context) }
+                    concurrentMap(requests) { $0.prepare() },
+                    concurrentMap(placeholders) { $0.expanded(context) }
                 )
             }.value
             guard let self, !Task.isCancelled else { return }
