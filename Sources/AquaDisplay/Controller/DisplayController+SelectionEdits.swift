@@ -63,9 +63,7 @@ extension DisplayController {
             edit.ends = nil
             dragAnchor = ends.dragAnchor
             if ends.selection != selection {
-                let had = selection != nil
                 selection = ends.selection
-                if had != (selection != nil) { syncBackfillPause() }
                 edit.redraws = true
             }
         }

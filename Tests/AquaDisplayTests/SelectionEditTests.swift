@@ -352,7 +352,7 @@ struct SelectionEditTests {
         controller.setViewportWidth(200)
         let code = WideCodeTestItem(id: "code", code: String(repeating: "let x = 1; ", count: 20))
         controller.setItems([TextItem(id: "text", text: "plain words"), code])
-        for i in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: i).prepare()) }
+        for i in 0..<2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: i).prepare()) }
         for (id, moves) in [("text", 0.0), ("code", 25.0)] {
             let (start, end) = (TextPosition(itemID: id, offset: 5), TextPosition(itemID: id, offset: 9))
             let caret = try #require(controller.caretRect(for: start))
@@ -377,7 +377,7 @@ struct SelectionEditTests {
             configuration: DisplayConfiguration(layout: ListLayout(horizontalPadding: 30), laysOutItems: false))
         controller.setViewportWidth(190)
         controller.setItems([TextItem(id: "a", text: text), TextItem(id: "b", text: "next")])
-        for i in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: i).prepare()) }
+        for i in 0..<2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: i).prepare()) }
         let split = TextPosition(itemID: "a", offset: middle)
         let y = try #require(controller.caretRect(for: split)).midY
         for (start, end) in [
@@ -400,7 +400,7 @@ struct SelectionEditTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(130)
         controller.setItems([TextItem(id: "a", text: "Hello there friend مرحبا بالعالم الجميل مرحبا بالعالم الجميل end")])
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         let position = TextPosition(itemID: "a", offset: end)
         let y = try #require(controller.caretRect(for: position)).midY
         let bands = controller.columnSelectionRects(from: TextPosition(itemID: "a", offset: 0), to: position)
@@ -412,7 +412,7 @@ struct SelectionEditTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(400)
         controller.setItems([ColumnsTestItem(id: "a", columns: ["one שלום two", "three עולם four"], hasHitRects: true)])
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         let (start, end) = (TextPosition(itemID: "a", offset: 1), TextPosition(itemID: "a", offset: 27))
         let bands = controller.columnSelectionRects(from: start, to: end)
         let (from, to) = (try #require(controller.caretRect(for: start)), try #require(controller.caretRect(for: end)))
@@ -442,7 +442,7 @@ struct SelectionEditTests {
         for width in [70, 110, 170] as [CGFloat] {
             controller.setViewportWidth(width)
             controller.setItems([TextItem(id: "a", text: text)])
-            controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+            controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
             let content = try #require(controller.preparedEntry(forItemID: "a")?.content as? any SelectablePreparedItem)
             let lines = content.textSegments[0].layout.lines
             func line(_ offset: Int) throws -> Int {
@@ -465,7 +465,7 @@ struct SelectionEditTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(240)
         controller.setItems(["a", "b"].map { ColumnsTestItem(id: $0, columns: ["left cell that wraps", "right"], hasHitRects: true) })
-        for index in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 0..<2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         let (above, below) = (TextPosition(itemID: "a", offset: 21), TextPosition(itemID: "b", offset: 21))
         #expect(controller.positionVertically(from: above, lineOffset: 1) == below)
         #expect(controller.positionVertically(from: below, lineOffset: -1) == above)

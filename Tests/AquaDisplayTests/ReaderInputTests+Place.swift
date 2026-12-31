@@ -264,7 +264,7 @@ extension ReaderInputTests {
         let controller = rig.controller
         rig.scroll(to: 6_000)
         _ = await rig.settle()
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         #expect(controller.preparedEntry(forItemID: "r0") != nil)
         rig.releaseMemory()
         #expect(controller.preparedEntry(forItemID: "r0") == nil)
@@ -350,13 +350,6 @@ extension ReaderInputTests {
         rig.resize(to: CGSize(width: width, height: 900))
         #expect(await rig.settle() == nil)
         #expect(ready() >= 45 * 3)
-        // A small step plans nothing anew.
-        rig.scroll(to: 2_000)
-        #expect(await rig.settle() == nil)
-        let planned = rig.controller.lastScheduledTop
-        rig.scroll(to: 2_010)
-        #expect(await rig.settle() == nil)
-        #expect(rig.controller.viewportTop == 2_010 && rig.controller.lastScheduledTop == planned)
     }
 
     /// A row above that turns out much taller than its estimate doesn't push away what is shown, also in a
@@ -405,15 +398,14 @@ extension ReaderInputTests {
         #expect(await rig.settle() == nil)
         controller.updating {
             controller.setTheme("wide", version: controller.appearance.themeVersion + 1)
-            for index in stored { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+            for index in stored { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         }
         #expect(await rig.settle() == nil)
         #expect(abs(controller.layout.frame(forItemAt: 30).minY - rig.visibleRect.minY) < 1)
     }
 
-    /// Opening and jumping around a long document prepares only what is near the view, and a document at
-    /// rest does nothing. Which rows doesn't depend on the machine. How often does a little: the frame prepares
-    /// what is in view without waiting for the queue, and the queue what no frame has put in place yet.
+    /// Opening and jumping around a long document prepares only what is near the view, each row once, and a document
+    /// at rest does nothing.
     @Test
     func workStaysNearTheView() async {
         let count = CountedItem.Count()
@@ -424,7 +416,7 @@ extension ReaderInputTests {
         let limit = rowsPerScreen * 7 + 1
         func check(_ taken: [String: Int]) {
             #expect((rowsPerScreen...limit).contains(taken.count))
-            #expect(taken.values.reduce(0, +) <= limit * 3)
+            #expect(taken.values.allSatisfy { $0 == 1 })
         }
         check(taken())
         for top in [500_000, 499_000, 200_000, 990_000] as [CGFloat] {
@@ -432,7 +424,7 @@ extension ReaderInputTests {
             #expect(await rig.settle() == nil)
             check(taken())
         }
-        #expect(!rig.controller.desiredFrameUpdates)
+        #expect(!rig.controller.needsFrameUpdates)
         rig.scroll(to: 989_990)
         #expect(await rig.settle() == nil)
         #expect(taken().values.reduce(0, +) <= 2)

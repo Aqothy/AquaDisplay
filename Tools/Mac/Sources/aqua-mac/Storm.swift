@@ -171,15 +171,8 @@ import UniformTypeIdentifiers
         }
         func pending() -> [String] {
             var pending: [String] = []
-            if controller.desiredFrameUpdates {
-                pending.append(
-                    "frames (\(controller.activity), scrolling \(controller.isLiveScrolling), resizing \(controller.isLiveWidthResizing), "
-                        + "results \(controller.hasPendingInboxDrain))")
-            }
             if controller.isAwaitingInitialAlignment { pending.append("first alignment") }
-            if controller.selection == nil, controller.queue.isBackfillPaused || controller.backfill != .idle {
-                pending.append("offscreen work")
-            }
+            if controller.layoutAhead != nil || controller.rest != nil { pending.append("offscreen work") }
             let shown = layers().filter { $0.frame.intersects(visible()) }.flatMap(\.imageLayers)
             if !shown.allSatisfy({ $0.isShowingImage || $0.distance >= 0 }) { pending.append("photos") }
             return pending

@@ -11,7 +11,7 @@ import Foundation
     let codeFont = TextFont.monospaced(size: 13)
     let colors = DisplayAppearance.fallback.colors
 
-    // 1. DisplayDocumentView backfill Main-Thread CPU & settle time (ListLayout 3k)
+    // 1. DisplayDocumentView layout ahead Main-Thread CPU & settle time (ListLayout 3k)
     do {
         var wallSamples: [Double] = []
         var cpuSamples: [Double] = []
@@ -40,12 +40,7 @@ import Foundation
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             var quiet = 0
             while quiet < 3 {
-                if controller.hasPendingInboxDrain { controller.frameDidTick() }
-                var idle = false
-                if case .idle = controller.backfill {
-                    idle = controller.layoutInbox.state.withLock { $0.items.isEmpty }
-                        && !controller.hasPendingInboxDrain
-                }
+                let idle = controller.layoutAhead == nil && controller.rest == nil
                 quiet = idle ? quiet + 1 : 0
                 try? await Task.sleep(for: .milliseconds(1))
             }

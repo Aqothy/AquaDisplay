@@ -139,23 +139,10 @@
         public var colorSpace: CGColorSpace {
             DisplayRasterizer.colorSpace(isWideGamut: traitCollection.displayGamut == .P3)
         }
-        public var deliversFrameTicks: Bool { window?.windowScene != nil }
         public var isLiveScrolling: Bool { isTracking || isDecelerating }
-
-        /// Whether the user is resizing the window (iPadOS 26 and later). Read live from the
-        /// scene so the view cannot stay stuck in resize mode if a KVO notification is missed.
-        public var inLiveResize: Bool {
-            if #available(iOS 26, *) {
-                return window?.windowScene?.effectiveGeometry.isInteractivelyResizing ?? false
-            }
-            return false
-        }
-        private var lastObservedLiveResize = false
-        private var sceneGeometryObservation: NSKeyValueObservation?
 
         public override func didMoveToWindow() {
             super.didMoveToWindow()
-            observeSceneGeometry()
             guard window != nil else {
                 wasLiveScrolling = false
                 updateLink?.isEnabled = false
@@ -172,7 +159,7 @@
 
         @objc func releaseOffscreenMemory() {
             releaseSurfaces(keeping: visibleRect)
-            controller.dropFarPreparedItems(from: viewportTop, screen: bounds.height)
+            controller.dropFarPreparedItems()
         }
 
         private func releaseSurfaces(keeping visible: CGRect) {
@@ -405,6 +392,7 @@
             wasLiveScrolling = isLiveScrolling
             if previous != wasLiveScrolling { updateFrameLink() }
             guard previous, !isLiveScrolling else { return }
+            defer { controller.liveScrollDidEnd() }
             notifySelectionGeometryIfChanged()
             let settled = restingOffset(contentOffset.y)
             guard abs(settled - contentOffset.y) > 0.5 / scale else { return }
@@ -480,26 +468,6 @@
         private func discard(_ scroller: DisplayScrollableRegionScroller) {
             contentView.removeGestureRecognizer(scroller.panGestureRecognizer)
             scroller.removeFromSuperview()
-        }
-
-        // UIKit tells the scene, not its views, when a resize starts and ends; observing
-        // `effectiveGeometry` is the documented way to follow it from elsewhere (it is KVO compliant,
-        // https://developer.apple.com/documentation/uikit/uiwindowscene/effectivegeometry).
-        private func observeSceneGeometry() {
-            sceneGeometryObservation = nil
-            lastObservedLiveResize = false
-            guard #available(iOS 26, *), let scene = window?.windowScene else { return }
-            sceneGeometryObservation = scene.observe(\.effectiveGeometry, options: .initial) { [weak self] scene, _ in
-                MainActor.assumeIsolated {
-                    self?.sceneResizingDidChange(scene.effectiveGeometry.isInteractivelyResizing)
-                }
-            }
-        }
-
-        private func sceneResizingDidChange(_ resizing: Bool) {
-            guard resizing != lastObservedLiveResize else { return }
-            lastObservedLiveResize = resizing
-            if !resizing { controller.liveResizeDidEnd() }
         }
 
         private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionScroller) {

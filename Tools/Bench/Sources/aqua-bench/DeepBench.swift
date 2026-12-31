@@ -181,7 +181,7 @@ import Foundation
         }
     }
 
-    // 9. DisplayController 15k ListLayout backfill main-thread CPU (tests O(N^2/64) wave rescan)
+    // 9. DisplayController 15k layout ahead main-thread CPU
     do {
         var cpuSamples: [Double] = []
         var wallSamples: [Double] = []
@@ -203,12 +203,7 @@ import Foundation
             let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             var quiet = 0
             while quiet < 3 {
-                if c.hasPendingInboxDrain { c.frameDidTick() }
-                var idle = false
-                if case .idle = c.backfill {
-                    idle = c.layoutInbox.state.withLock { $0.items.isEmpty }
-                        && !c.hasPendingInboxDrain
-                }
+                let idle = c.layoutAhead == nil && c.rest == nil
                 quiet = idle ? quiet + 1 : 0
                 try? await Task.sleep(for: .milliseconds(1))
             }

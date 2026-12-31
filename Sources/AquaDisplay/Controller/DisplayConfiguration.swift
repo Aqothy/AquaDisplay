@@ -55,25 +55,21 @@ public struct PreparedEntry: Sendable {
 public struct DisplayConfiguration: Sendable {
     /// The width and padding of the column, which ``DisplayController/setLayout(_:)`` changes later.
     public var layout: ListLayout
-    /// Whether the controller runs its background layout queue to prepare and expand items.
+    /// Whether the controller lays out and expands items.
     ///
     /// Set to `false` only in geometry-only harnesses that push pre-measured sizes directly.
     public var laysOutItems: Bool
-    /// Maximum concurrent background layout workers (defaults to ``defaultConcurrency``).
-    public var concurrency: Int
     /// All but two cores, which stay free for the main thread and the render server, from 2 to 4.
-    public static let defaultConcurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    static let defaultConcurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
     public var scrollBehavior: ScrollBehavior
 
     public init(
         layout: ListLayout = ListLayout(),
         laysOutItems: Bool = true,
-        concurrency: Int = defaultConcurrency,
         scrollBehavior: ScrollBehavior = .default
     ) {
         self.layout = layout
         self.laysOutItems = laysOutItems
-        self.concurrency = concurrency
         self.scrollBehavior = scrollBehavior
     }
 }

@@ -106,7 +106,7 @@ struct TextItemTests {
         }
         #expect(host.isContentVisible)
         controller.updateItems([(0, grown)])
-        let req = controller.prepareRequest(forItemAt: 0)
+        let req = controller.layoutRequest(forItemAt: 0)
         if case .updated(let prev as TextItem.Prepared) = req.previous {
             #expect(prev.layout.string == initial.content.text)
         } else {

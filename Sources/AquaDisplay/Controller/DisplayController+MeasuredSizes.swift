@@ -3,14 +3,8 @@ import Foundation
 
 /// Sizes the app stored, so that a list opens again as tall as it was.
 extension DisplayController {
-    func clearMeasuredItemSizes(replacingWith replacement: [String: CGSize] = [:]) {
-        let old = measuredItemSizes
-        measuredItemSizes = replacement
-        releaseOffMain(consume old)
-    }
-
     /// Seeds previously recorded item and group sizes so offscreen items use exact heights before
-    /// background backfill runs.
+    /// they are laid out.
     ///
     /// Applied while the active ``itemWidth`` and ``DisplayAppearance/themeVersion`` match `sizes`: now,
     /// when the first viewport arrives, when the theme changes, and to items added later. An item already
@@ -29,7 +23,7 @@ extension DisplayController {
 
     func applyRememberedSizesIfMatching() {
         guard !items.isEmpty, let remembered = rememberedSizes(matching: itemWidth) else { return }
-        let hasPrepared = !preparedCache.isEmpty
+        let hasPrepared = !preparedCache.entries.isEmpty
         let hasMeasured = !measuredItemSizes.isEmpty
         let hasGroups = !remembered.groupSizes.isEmpty
         var updates: [(index: Int, size: CGSize)] = []

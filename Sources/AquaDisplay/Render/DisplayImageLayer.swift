@@ -123,7 +123,6 @@ extension DisplayImageLayer {
         }
         self.state = state
         if self.image !== image {
-            if let old = self.image { Self.retire(old) }
             self.image = image
             contents = image?.cgImage
         }
@@ -151,19 +150,5 @@ extension DisplayImageLayer {
         if case .failed = state { color = slot.failureColor ?? color }
         backgroundColor = isHidden ? nil : color.flatMap(appearance.colors.resolve)
         isOpaque = isHidden && slot.cornerRadius == 0
-    }
-
-    // Batch retired CGImages on MainActor and release them off-main on the next runloop turn,
-    // after CA::Transaction::commit() drops its own reference, preventing main-thread VM stalls.
-    private static var retiredImages: [SharedCGImage] = []
-
-    private static func retire(_ image: SharedCGImage) {
-        retiredImages.append(image)
-        guard retiredImages.count == 1 else { return }
-        Task { discardRetiredImages() }
-    }
-
-    static func discardRetiredImages() {
-        releaseOffMain(exchange(&retiredImages, with: []))
     }
 }

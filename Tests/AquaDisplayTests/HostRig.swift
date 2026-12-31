@@ -272,7 +272,7 @@ final class HostRig {
         while quiet < 4 {
             frames += 1
             if frames > 500, ContinuousClock.now > deadline { return "did not settle: \(pendingWork)" }
-            if controller.desiredFrameUpdates { controller.frameDidTick() }
+            if controller.needsFrameUpdates { controller.frameDidTick() }
             layOut()
             quiet = pendingWork.isEmpty ? quiet + 1 : 0
             try? await Task.sleep(for: .milliseconds(1))
@@ -284,11 +284,9 @@ final class HostRig {
         let c = controller
         var pending: [String] = []
         if c.isAwaitingInitialAlignment, !c.items.isEmpty, c.itemWidth > 0 { pending.append("reveal") }
-        if c.desiredFrameUpdates { pending.append("frames") }
-        if !c.layoutInbox.state.withLock({ $0.items.isEmpty && !$0.isDrainScheduled }) { pending.append("inbox") }
-        // A selection holds offscreen work back on purpose.
-        if c.selection == nil, c.backfill != .idle { pending.append("backfill \(c.backfill)") }
-        if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
+        if c.needsFrameUpdates { pending.append("frames") }
+        if c.layoutAhead != nil { pending.append("layout ahead") }
+        if c.rest != nil { pending.append("rest") }
         // Bands in view are drawn before they show; ones just outside may still be drawing.
         if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
         if !c.lateLayouts.isEmpty { pending.append("late layouts") }

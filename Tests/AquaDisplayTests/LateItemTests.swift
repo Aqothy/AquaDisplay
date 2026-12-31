@@ -9,7 +9,6 @@ struct LateItemTests {
     /// 100 rows, scrolled to one that waits at `gate`.
     private func scrolled(to gate: Gate) async throws -> (DisplayController, FakeDisplayHost) {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400)))
-        host.deliversFrameTicks = true
         let controller = DisplayController()
         controller.longestWait = 0
         controller.setItems((0..<100).map { GatedItem(id: "\($0)", gate: $0 == 50 ? gate : Gate(isOpen: true)) })

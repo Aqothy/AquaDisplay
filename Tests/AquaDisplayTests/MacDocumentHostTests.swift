@@ -124,7 +124,6 @@
                 clip.postsBoundsChangedNotifications = true
                 #expect(scrolls.count == 1)
                 #expect(!controller.follow.isFollowing)
-                #expect(controller.activity != .idle)
             }
         }
 
@@ -151,16 +150,14 @@
                 (0..<5_000).map { Counted(id: "m\($0)") { id in laidOut.withLock { $0[id, default: 0] += 1 } } })
             let (window, scrollView, document) = makeHostedView(controller: controller)
             for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
-            for _ in 0..<200 where controller.backfill != .idle { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<200 where !controller.isIdle { try await Task.sleep(for: .milliseconds(10)) }
             laidOut.withLock { $0 = [:] }
             for step in 1...30 {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: step * 2_000))
                 document.layoutSubtreeIfNeeded()
-                await controller.queue.drainMailbox()
             }
             for _ in 0..<200 {
-                await controller.queue.drainMailbox()
-                if await controller.queue.isIdle { break }
+                if controller.isIdle { break }
                 try await Task.sleep(for: .milliseconds(5))
             }
             #expect(laidOut.withLock { $0.filter { $0.value > 1 } }.isEmpty)
@@ -182,26 +179,15 @@
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: top))
                 document.layoutSubtreeIfNeeded()
             }
-            withExtendedLifetime(window) {
-                for (index, item) in controller.items.enumerated() {
-                    let key = controller.currentKey(forItemAt: index)
-                    let content = item.prepare(for: key.constraint, context: controller.context, previous: nil)
-                    controller.storePreparedItem(PreparedEntry(itemID: item.id, key: key, content: content))
-                }
-                for top in [5_500, 4_000, 2_500, 1_000] as [CGFloat] {
-                    scroll(to: top)
-                    #expect(hidden() == 0)
-                }
-                // Reading on from there.
-                scroll(to: controller.viewportTop + 100)
-                #expect(hidden() > 0)
-                // Resting there.
-                scroll(to: 5_500)
+            defer { withExtendedLifetime(window) {} }
+            for top in [5_500, 4_000, 2_500, 1_000] as [CGFloat] {
+                scroll(to: top)
                 #expect(hidden() == 0)
-                for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
-                document.layoutSubtreeIfNeeded()
-                #expect(hidden() > 0)
             }
+            // Resting there.
+            for _ in 0..<200 where !controller.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+            document.layoutSubtreeIfNeeded()
+            #expect(hidden() > 0)
         }
 
         /// A size change from outside a layout pass (a background result, a stream) moves the scroll
@@ -217,7 +203,7 @@
                 (document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
                     .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
             }
-            for _ in 0..<200 where mounted().isEmpty || controller.activity != .idle {
+            for _ in 0..<200 where mounted().isEmpty || !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try withExtendedLifetime(window) {
@@ -291,8 +277,7 @@
             let gate = Gate(isOpen: true)
             controller.replaceItems(0..<1, with: [GatedItem(id: "b", height: 60, gate: gate)])
             for _ in 0..<200 {
-                await controller.queue.drainMailbox()
-                if await controller.queue.isIdle { break }
+                if controller.isIdle { break }
                 try await Task.sleep(for: .milliseconds(5))
             }
             withExtendedLifetime(window) {
@@ -489,7 +474,7 @@
             let provider = RecordingOverlayProvider()
             let (window, scrollView, document) = makeHostedView(
                 controller: controller, size: NSSize(width: 500, height: 300))
-            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+            for _ in 0..<80 where !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             document.overlayProvider = provider
@@ -803,7 +788,7 @@
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
-            for _ in 0..<100 where controller.isAwaitingInitialAlignment {
+            for _ in 0..<100 where !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try withExtendedLifetime(window) {

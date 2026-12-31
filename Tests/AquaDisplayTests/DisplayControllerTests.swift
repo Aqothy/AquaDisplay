@@ -80,14 +80,14 @@ struct DisplayControllerTests {
             TestTextItem(id: "a", text: "v1"),
             TestTextItem(id: "b", text: "v1"),
         ]
+        controller.setViewportWidth(600)
         controller.setItems(initial)
         // Versions are never reused: unchanged content keeps its version, anything else gets a new one.
         var seen = Set(controller.itemVersions)
         let v0 = controller.itemVersions
-        let key = LayoutKey(
-            contentVersion: 0, width: 600, themeVersion: controller.appearance.themeVersion)
         controller.storePreparedItem(
-            PreparedEntry(itemID: "a", key: key, content: EmptyPreparedItem(width: 600, height: 10)))
+            PreparedEntry(
+                itemID: "a", key: controller.currentKey(forItemAt: 0), content: EmptyPreparedItem(width: 600, height: 10)))
         controller.measuredItemSizes = [
             "a": CGSize(width: 600, height: 10),
             "b": CGSize(width: 600, height: 20),
@@ -150,15 +150,14 @@ struct DisplayControllerTests {
             TestTextItem(id: "d", text: "new2"),
         ])
         #expect(controller.measuredItemSizes == ["c": CGSize(width: 600, height: 40)])
-        #expect(controller.preparedCache.isEmpty)
-        #expect(controller.preparedCache.bytes == 0)
+        #expect(controller.preparedCache.entries.isEmpty)
         let v4 = controller.itemVersions
         #expect(v4[0] != v4[1] && seen.isDisjoint(with: v4))
 
         // Clearing to empty drops everything.
         controller.setItems([])
         #expect(controller.measuredItemSizes.isEmpty)
-        #expect(controller.preparedCache.isEmpty)
+        #expect(controller.preparedCache.entries.isEmpty)
     }
 
     @Test func savedPlaceAndMeasuredSizesRoundTrip() throws {
@@ -328,7 +327,7 @@ struct DisplayControllerTests {
     }
 
     @Test func seededSizesApplyWhenTheirThemeArrives() async throws {
-        let (controller, host) = try await frameTickingController(rows: 200)
+        let (controller, host) = try await shownController(rows: 200)
         defer { controller.detach(host) }
         let last = CGSize(width: controller.itemWidth, height: 123)
         controller.seedMeasuredSizes(
@@ -347,7 +346,7 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(500)
         controller.setItems([TextItem(id: "a", text: text + "\n" + text), TextItem(id: "b", text: text)])
-        for index in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 0..<2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         let length = text.utf16.count
         let places = (0...(2 * length + 1)).map { TextPosition(itemID: "a", offset: $0) }
             + (0...length).map { TextPosition(itemID: "b", offset: $0) }
@@ -390,7 +389,7 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(600)
         controller.setItems([ColumnsTestItem(id: "a", columns: ["plain cell", "one مرحبا two\nnext"], hasHitRects: false)])
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         func place(_ offset: Int) -> TextPosition { TextPosition(itemID: "a", offset: 11 + offset) }
         func middle(_ offset: Int) throws -> CGPoint {
             let rect = try #require(controller.selectionRects(from: place(offset), to: place(offset + 1)).first)
@@ -407,7 +406,7 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(500)
         controller.setItems(["one", "", "two", "three"].enumerated().map { TextItem(id: "i\($0.offset)", text: $0.element) })
-        for index in 0..<4 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 0..<4 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         for from in 0..<4 {
             for to in 0..<4 where from != to {
                 let start = TextPosition(itemID: "i\(from)", offset: 0)
@@ -421,7 +420,7 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(500)
         controller.setItems([TextItem(id: "a", text: "words"), LinelessItem(id: "b")])
-        for index in 0..<2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 0..<2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         let bands = controller.columnSelectionRects(
             from: TextPosition(itemID: "a", offset: 0), to: TextPosition(itemID: "b", offset: 5))
         #expect(bands.contains { $0.rect.contains(controller.layout.frame(forItemAt: 1).insetBy(dx: 1, dy: 1)) })
@@ -498,14 +497,6 @@ struct DisplayControllerTests {
         final class Counter: Sendable {
             let calls = Mutex<Int>(0)
         }
-        final class FlagBox: Sendable {
-            let onMain = Mutex<Bool?>(nil)
-        }
-        final class DeinitProbe: Sendable {
-            let box: FlagBox
-            init(_ box: FlagBox) { self.box = box }
-            deinit { box.onMain.withLock { $0 = Thread.isMainThread } }
-        }
         struct TrackedItem: SelectableDisplayItem, Equatable {
             let id: String
             let text: String
@@ -521,7 +512,7 @@ struct DisplayControllerTests {
                 for constraint: DisplaySizeConstraint, context: DisplayContext,
                 previous: DisplayPreviousPrepared?
             ) -> any DisplayPreparedItem {
-                Prepared(text: text, width: constraint.width, probe: nil)
+                Prepared(text: text, width: constraint.width)
             }
             func selectableUTF16Length(context: DisplayContext) -> Int? {
                 fallbackCalls.calls.withLock { $0 += 1 }
@@ -534,7 +525,6 @@ struct DisplayControllerTests {
             struct Prepared: SelectablePreparedItem {
                 let text: String
                 let width: CGFloat
-                let probe: DeinitProbe?
                 var size: CGSize { CGSize(width: width, height: 30) }
                 var textSegments: [TextSegment] { [] }
                 var selectableString: String { text }
@@ -546,17 +536,14 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(400)
         let fallbackCalls = Counter()
-        let firstDroppedOnMain = FlagBox()
         let firstItem = TrackedItem(id: "r0", text: "hello world", fallbackCalls: fallbackCalls)
         controller.replaceItems(
             0..<0, with: [firstItem],
-            prepared: [
-                "r0": TrackedItem.Prepared(text: "hello world", width: 400, probe: DeinitProbe(firstDroppedOnMain))
-            ])
+            prepared: ["r0": TrackedItem.Prepared(text: "hello world", width: 400)])
         #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
 
         // Select inside r0, then update with `prepared:`: must stamp post-update version,
-        // read selectableString from `prepared:` (zero fallback calls), and drop old entry off-main.
+        // read selectableString from `prepared:` (zero fallback calls).
         controller.setSelection(
             DisplaySelection(
                 anchor: TextPosition(itemID: "r0", offset: 0),
@@ -565,17 +552,11 @@ struct DisplayControllerTests {
         let updatedItem = TrackedItem(id: "r0", text: "hello world!", fallbackCalls: fallbackCalls)
         controller.updateItems(
             [(0, updatedItem)],
-            prepared: ["r0": TrackedItem.Prepared(text: "hello world!", width: 400, probe: nil)])
+            prepared: ["r0": TrackedItem.Prepared(text: "hello world!", width: 400)])
         #expect(controller.preparedEntry(forItemID: "r0")?.key == controller.currentKey(forItemAt: 0))
         #expect(controller.preparedEntry(forItemID: "r0")?.key.contentVersion != versionBefore)
         #expect(fallbackCalls.calls.withLock { $0 } == 0)
         #expect(controller.selectedText() == "hello")
-
-        let deadline = ContinuousClock.now + .seconds(60)
-        while firstDroppedOnMain.onMain.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(firstDroppedOnMain.onMain.withLock { $0 } == false)
     }
 
     @Test func resizingAtTheTopKeepsTheTopPaddingVisible() {
@@ -673,7 +654,7 @@ struct DisplayControllerTests {
             configuration: DisplayConfiguration(layout: ListLayout(maxWidth: 400), laysOutItems: false))
         controller.setViewportWidth(500)
         controller.setItems((0..<3).map { TestTextItem(id: "r\($0)", text: "row \($0)") })
-        for index in 0..<3 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 0..<3 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         controller.setLayout(ListLayout(maxWidth: 400, horizontalPadding: 20))
         #expect(controller.preparedCount == 3 && controller.hasMeasuredSizes)
         controller.setLayout(ListLayout(maxWidth: 300))
@@ -684,7 +665,7 @@ struct DisplayControllerTests {
         let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
         controller.setViewportWidth(436)
         controller.setItems((0..<4).map { TestTextItem(id: "p\($0)", text: "Card \($0)") })
-        for index in 1...2 { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+        for index in 1...2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         let bands = controller.columnSelectionRects(
             from: TextPosition(itemID: "p0", offset: 0), to: TextPosition(itemID: "p3", offset: 4))
         #expect(!bands.isEmpty && bands.allSatisfy { !$0.isStart && !$0.isEnd })
@@ -873,8 +854,6 @@ struct DisplayControllerTests {
         items.append(row("end"))
         controller.setItems(items)
         controller.attach(host)
-        controller.reveal?.clockStart = .now - .seconds(5)
-        controller.alignInitialIfPossible()
         controller.scrollToItem("\(rng.int(in: 0..<13) * 3)")
         #expect(!controller.isFollowing)
 
@@ -901,9 +880,9 @@ struct DisplayControllerTests {
         #expect(controller.viewportTop == (follows && growth > 0 ? controller.endTop(viewport) : top))
     }
 
-    /// The first screen shows after a second even if its rows aren't ready. Their real heights must not move the target.
+    /// The real heights of the rows must not move the target.
     @Test(arguments: [DisplayScrollAlignment.top, .center, .bottom])
-    func aLateFirstScreenOpensAtItsItem(alignment: DisplayScrollAlignment) {
+    func theFirstScreenOpensAtItsItem(alignment: DisplayScrollAlignment) {
         for seed in 0..<20 {
             var rng = TestRNG(seed: UInt64(seed))
             let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .default))
@@ -920,8 +899,6 @@ struct DisplayControllerTests {
             let id = "\(rng.int(in: 6..<14) * 3)"
             controller.scrollToItem(id, alignment: alignment)
             controller.attach(host)
-            controller.reveal?.clockStart = .now - .seconds(5)
-            controller.alignInitialIfPossible()
             #expect(!controller.isAwaitingInitialAlignment)
             controller.ensureVisibleItemsReady(in: controller.viewRect(viewport))
             let frame = controller.index(forItemID: id).map { controller.layout.frame(forItemAt: $0) } ?? .null

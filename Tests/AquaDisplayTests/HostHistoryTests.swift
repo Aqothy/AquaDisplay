@@ -329,7 +329,7 @@ struct HostHistoryTests {
                 }
             case .frames(let count):
                 for _ in 0..<count {
-                    if controller.desiredFrameUpdates { controller.frameDidTick() }
+                    if controller.needsFrameUpdates { controller.frameDidTick() }
                     try? await Task.sleep(for: .milliseconds(1))
                 }
             case .jump(nil): controller.jumpToEnd()

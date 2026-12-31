@@ -128,7 +128,7 @@ final class DisplayImageHost {
             listedLoad(for: request).prefetchDistance = distance
         }
         preloadWindow = desired
-        releaseOffMain(exchange(&prefetched, with: prefetched.filter { desired[$0.key] != nil }))
+        prefetched = prefetched.filter { desired[$0.key] != nil }
     }
 
     /// Cancels the loads nothing wants any more, and starts those in view and the nearest few others.
@@ -166,7 +166,6 @@ final class DisplayImageHost {
         prefetch([:])
         updateLoads()
         pruneLiveImages()
-        DisplayImageLayer.discardRetiredImages()
     }
 
     func tearDown() {

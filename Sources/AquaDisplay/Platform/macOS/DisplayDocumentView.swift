@@ -153,12 +153,6 @@
         public var colorSpace: CGColorSpace {
             DisplayRasterizer.colorSpace(isWideGamut: window?.colorSpace?.cgColorSpace?.isWideGamutRGB == true)
         }
-        public var deliversFrameTicks: Bool { displayLink != nil }
-
-        public override func viewDidEndLiveResize() {
-            super.viewDidEndLiveResize()
-            controller.liveResizeDidEnd()
-        }
 
         public override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -281,7 +275,7 @@
         func releaseOffscreenMemory() {
             guard let clip else { return }
             releaseSurfaces(keeping: clip.documentVisibleRect)
-            controller.dropFarPreparedItems(from: viewportTop, screen: clip.bounds.height)
+            controller.dropFarPreparedItems()
         }
 
         private func releaseSurfaces(keeping visible: CGRect) {
@@ -299,7 +293,6 @@
 
         @objc private func liveScrollWillStart(_ notification: Notification) {
             isLiveScrolling = true
-            controller.noteActivity()
             // Works around an AppKit bug: when a click in a scroller's track is still animating
             // its page scroll as the press ends, AppKit hands `didEndLiveScroll` to the animation,
             // which never posts it, so the view would stay live-scrolling. A scroller tracks a

@@ -187,12 +187,10 @@ final class DisplayItemMounter {
         let (controller, visible, drawn) = (placement.controller, placement.visible, placement.drawn)
         let geometry = controller.layout
         var (spanTop, spanBottom) = (drawn.minY, drawn.maxY)
-        var missingLayouts: [Int] = []
         activeFrameDraws = placement.frameDraws
         placementMetrics.staleVisibleItems = 0
         placementMetrics.visibleWidthLag = 0
-        func noteUnready(_ index: Int, _ frame: CGRect) {
-            missingLayouts.append(index)
+        func noteUnready(_ frame: CGRect) {
             if frame.maxY <= visible.minY {
                 spanTop = max(spanTop, frame.maxY)
             } else if frame.minY >= visible.maxY {
@@ -205,13 +203,13 @@ final class DisplayItemMounter {
         for itemIndex in geometry.indices(overlapping: drawn) {
             let frame = geometry.frame(forItemAt: itemIndex)
             guard let entry = controller.preparedEntry(forItemAt: itemIndex) else {
-                noteUnready(itemIndex, frame)
+                noteUnready(frame)
                 continue
             }
             if controller.configuration.laysOutItems,
                 entry.key != controller.currentKey(forItemAt: itemIndex)
             {
-                noteUnready(itemIndex, frame)
+                noteUnready(frame)
             }
             if tracksPlacementMetrics, frame.intersects(visible) {
                 placementMetrics.note(entry, height: frame.height, width: controller.itemWidth)
@@ -221,7 +219,6 @@ final class DisplayItemMounter {
         activeFrameDraws = nil
         placement.frameDraws.draw()
         readySpan = spanTop <= spanBottom ? spanTop...spanBottom : nil
-        if !missingLayouts.isEmpty { controller.prefetch(missingLayouts) }
     }
 
     /// Items beside the drawn part keep their layers for when the reader turns around.
@@ -365,7 +362,7 @@ final class DisplayItemMounter {
             imageSlots.removeAll { !$0.frame.intersects(kept) }
             imageHost.show(
                 imageSlots, in: layer, appearance: placement.appearance, scale: placement.scale, visible: localVisible,
-                isResizing: controller.isResizing)
+                isResizing: controller.drawsOnlyVisible)
         }
         let origin = frame.origin
         let overlaysChanged =

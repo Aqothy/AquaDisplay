@@ -8,8 +8,6 @@ import Testing
 @testable import AquaDisplay
 
 /// Each test reproduces a bug that once reached apps, through the same calls an app or host makes.
-/// Tests that need a background result at an exact moment place it where the layout queue delivers
-/// it (the inbox, or the results held while backfill is paused) instead of racing the queue.
 @MainActor
 final class RegressionTests {
     private static let viewport = DisplayViewport(size: CGSize(width: 400, height: 300))
@@ -20,8 +18,7 @@ final class RegressionTests {
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: ListLayout(horizontalPadding: 0), laysOutItems: laysOutItems,
-                // More workers than any test holds at a gate, so the first screen still prepares.
-                concurrency: 4, scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
+                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
         controller.attach(host)
         return controller
     }
@@ -41,15 +38,8 @@ final class RegressionTests {
                 focus: TextPosition(itemID: id, offset: range.upperBound)))
     }
 
-    /// Waits for the first reveal, then ticks frames until the list is quiet, as a host does after
-    /// the app stops changing it. Until then the list pauses backfill on its own, which would hide
-    /// the selection's pause.
     private func settle(_ controller: DisplayController) async {
-        #expect(await eventually { !controller.isAwaitingInitialAlignment })
-        for _ in 0...DisplayController.quietFramesToResume where controller.activity != .idle {
-            controller.frameDidTick()
-        }
-        #expect(controller.activity == .idle)
+        #expect(await eventually { controller.isIdle })
     }
 
     // MARK: - Jumps
@@ -133,110 +123,63 @@ final class RegressionTests {
         #expect(layer?.content.size.height == 80)
     }
 
-    /// The same reuse while the old content's prepare was running: the new item's job matched the
-    /// running one and was dropped, and the old result was cached as current.
+    /// The same reuse while the old content is being laid out.
     @Test func reAddedIDDuringItsPrepareCachesTheNewContent() async {
         let controller = makeController()
         let gate = Gate()
-        controller.setItems([GatedItem(id: "x", height: 40, gate: gate)])
+        let screen = GatedItem(id: "screen", height: 400)
+        controller.setItems([screen, GatedItem(id: "x", height: 40, gate: gate)])
         #expect(await eventually { gate.runs == 1 })
-        controller.setItems([])
-        controller.setItems([GatedItem(id: "x", height: 80)])
+        controller.setItems([screen])
+        controller.setItems([screen, GatedItem(id: "x", height: 80)])
         gate.open()
         #expect(await eventually { controller.preparedEntry(forItemID: "x")?.size.height == 80 })
-        #expect(controller.layout.size(at: 0).height == 80)
+        #expect(controller.layout.size(at: 1).height == 80)
     }
 
-    // MARK: - Held background results
+    // MARK: - Expansions
 
-    /// Expansions land as splices from the last run up. One that cleared the selection used to apply
-    /// held results on the spot, and a held expansion above shifted the runs still to be spliced:
-    /// the next splice replaced items the app never removed.
+    /// An expansion can clear the selection, and moves the rows after it. The next must still replace its own.
     @Test func expansionClearingTheSelectionSplicesTheRightItems() async {
-        // The queue's own expansions wait here, so only the results placed below land.
-        let controller = makeController()
-        let gate = Gate()
-        defer { gate.open() }
-        let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"], gate: gate)
-        let mid = HeldPlaceholder(id: "mid", source: "mid", rendered: ["d", "e"], gate: gate)
+        let controller = makeController(laysOutItems: false)
+        let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"])
+        let mid = HeldPlaceholder(id: "mid", source: "mid", rendered: ["d", "e"])
         // The expansion keeps none of the source text selected below.
-        let high = HeldPlaceholder(id: "high", source: "hello world", rendered: ["world"], gate: gate)
-        let top = TestTextItem(id: "top", text: String(repeating: "first screen ", count: 200))
+        let high = HeldPlaceholder(id: "high", source: "hello world", rendered: ["world"])
         let fillers = (0..<4).map { TestTextItem(id: "f\($0)", text: "filler") }
         let gap = (0..<2).map { TestTextItem(id: "g\($0)", text: "gap") }
-        controller.setItems([top, low] + fillers + [mid] + gap + [high])
-        await settle(controller)
+        controller.setItems([low] + fillers + [mid] + gap + [high])
         select(controller, "high", 0..<5)
-        await settle(controller)
-
-        controller.deferredBackfillResults = [expansion(of: low, in: controller)]
-        let results = [expansion(of: mid, in: controller), expansion(of: high, in: controller)]
-        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
-        controller.drainInbox()
-        #expect(await eventually { controller.deferredBackfillResults.isEmpty })
-
+        controller.replace([low, mid, high].map { expansion(of: $0, in: controller) })
         let expected =
-            ["top", "low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id)
-            + ["high#0"]
+            ["low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id) + ["high#0"]
         #expect(controller.items.map(\.id) == expected)
     }
 
-    /// Showing a first screen that took too long opens what is in view. That must wait until all expansions landed.
-    @Test func expansionsLandWhileTheFirstScreenIsOverdue() {
-        let controller = makeController()
-        let gate = Gate()
-        let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"], gate: gate)
-        let high = HeldPlaceholder(id: "high", source: "high", rendered: ["d", "e"], gate: gate)
-        let fillers = (0..<30).map { TestTextItem(id: "f\($0)", text: "filler") }
-        controller.setItems([TestTextItem(id: "top", text: "top"), low] + fillers + [high])
-        controller.scrollToItem("low", alignment: .center)
-        #expect(controller.isAwaitingInitialAlignment)
-        controller.reveal?.clockStart = .now - .seconds(5)
-        let results = [expansion(of: low, in: controller), expansion(of: high, in: controller)]
-        gate.open()
-        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
-        controller.drainInbox()
-        #expect(!controller.isAwaitingInitialAlignment)
-        #expect(controller.items.map(\.id) == ["top", "low#0", "low#1", "low#2"] + fillers.map(\.id) + ["high#0", "high#1"])
-    }
-
-    private func expansion(of source: HeldPlaceholder, in controller: DisplayController) -> LayoutQueue.Result {
+    private func expansion(of source: HeldPlaceholder, in controller: DisplayController) -> Expansion {
         let index = controller.index(forItemID: source.id) ?? 0
-        return .expanded(
-            LayoutQueue.Expansion(
-                source: source, sourceVersion: controller.itemVersions[index], items: source.children, prepared: [],
-                constraint: controller.currentKey(forItemAt: index).constraint,
-                themeVersion: controller.appearance.themeVersion))
+        return Expansion(source: source, version: controller.itemVersions[index], items: source.children)
     }
 
-    /// The app may change the list when it is told of an expansion, also while sizes of other rows arrived
-    /// with it. It is told once, also when scrolling asked for the expansion twice.
+    /// The app may change the list when it is told of an expansion. It is told once, also when scrolling asked for the
+    /// expansion twice.
     @Test(arguments: [0..<0, 1..<2, 6..<9])
-    func expansionCallbacksCanChangeTheList(removed: Range<Int>) async {
-        let controller = makeController()
-        let gate = Gate()
-        defer { gate.open() }
-        let placeholder = HeldPlaceholder(id: "p", source: "p", rendered: ["a", "b"], gate: gate)
-        // The gate holds the last row, so that its own size doesn't arrive after the one below.
-        let rows = (0..<9).map { GatedItem(id: "r\($0)", height: 100, gate: $0 == 8 ? gate : Gate(isOpen: true)) }
-        controller.setItems(rows)
+    func expansionCallbacksCanChangeTheList(removed: Range<Int>) {
+        let controller = makeController(laysOutItems: false)
+        let placeholder = HeldPlaceholder(id: "p", source: "p", rendered: ["a", "b"])
+        controller.setItems((0..<9).map { GatedItem(id: "r\($0)", height: 100) })
         controller.replaceItems(5..<5, with: [placeholder])
-        await settle(controller)
         var told: [String] = []
         controller.onExpanded = { source, _ in
             told.append(source.id)
             controller.replaceItems(removed, with: removed.isEmpty ? [GatedItem(id: "header", height: 77)] : [])
         }
-        let last = controller.items.count - 1
-        let entry = PreparedEntry(
-            itemID: "r8", key: controller.currentKey(forItemAt: last), content: EmptyPreparedItem(width: 400, height: 170))
-        let results = [.prepared(entry), expansion(of: placeholder, in: controller), expansion(of: placeholder, in: controller)]
-        controller.layoutInbox.state.withLock { $0.items = results.map { ($0, false) } }
-        controller.drainInbox()
+        let expansion = expansion(of: placeholder, in: controller)
+        controller.replace([expansion])
+        controller.replace([expansion])
         #expect(told == ["p"] && controller.index(forItemID: "p#1") != nil)
         for (index, item) in controller.items.enumerated() where item is GatedItem {
-            let height: CGFloat = item.id == "r8" ? 170 : item.id == "header" ? 77 : 100
-            #expect(controller.layout.size(at: index).height == height, "\(item.id)")
+            #expect(controller.layout.size(at: index).height == (item.id == "header" ? 77 : 100), "\(item.id)")
         }
     }
 
@@ -271,10 +214,7 @@ final class RegressionTests {
             controller.viewportDidChange()
         }
         controller.setItems([Placeholder(id: "p")])
-        #expect(await eventually {
-            controller.frameDidTick()
-            return controller.preparedEntry(forItemID: "row") != nil
-        })
+        #expect(await eventually { controller.preparedEntry(forItemID: "row") != nil })
         await settle(controller)
         #expect(controller.layout.size(at: 0).height == (isTheme ? 407 : 300))
     }
@@ -312,14 +252,12 @@ final class RegressionTests {
         let controller = makeController()
         controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
         await settle(controller)
-        #expect(await eventually { controller.backfill == .idle })
         let measured = controller.snapshotMeasuredSizes()?.itemSizes
         for width in [380, 400] as [CGFloat] {
             host.viewport?.size.width = width
             controller.viewportDidChange()
         }
         await settle(controller)
-        #expect(await eventually { controller.backfill == .idle })
         #expect(controller.snapshotMeasuredSizes()?.itemSizes == measured)
     }
 
@@ -357,9 +295,8 @@ final class RegressionTests {
         #expect(controller.layout.size(at: 1).height == 123)
     }
 
-    /// An entry for content the item no longer has must not mark it measured: backfill skips
-    /// measured items, so it would never be sized.
-    @Test func storedEntryForOldContentLeavesTheItemToBackfill() {
+    /// An entry for content the item no longer has must not mark it measured.
+    @Test func storedEntryForOldContentIsDropped() {
         let controller = makeController(laysOutItems: false)
         controller.setItems([TestTextItem(id: "a", text: "old")])
         let oldKey = controller.currentKey(forItemAt: 0)
@@ -478,11 +415,10 @@ final class RegressionTests {
             place()
         }
 
-        // With frame ticks, as in the apps, a width change draws only the visible rect.
-        host.deliversFrameTicks = true
+        // A width change draws only the visible rect.
         host.viewport = DisplayViewport(size: CGSize(width: 800, height: 300))
         controller.viewportDidChange()
-        // Urgent work finishes for the messages above the viewport, outside the drawn rect.
+        // The messages above the viewport, outside the drawn rect, are laid out.
         for index in 0..<2 { store(controller, height: 300, forItemAt: index) }
         place()
 
@@ -505,7 +441,7 @@ final class RegressionTests {
         #expect(controller.appearance.themeVersion == 2)
     }
 
-    /// Content that isn't ready within the reveal timeout is shown anyway.
+    /// An app that never lets the list show gets it anyway.
     @Test func aBlockedListIsShownAfterTheTimeout() async {
         let controller = DisplayController()
         controller.revealTimeout = .milliseconds(20)
@@ -517,49 +453,6 @@ final class RegressionTests {
         #expect(await eventually(within: .seconds(60)) { host.isContentVisible })
     }
 
-    // MARK: - Layout queue
-
-    /// Items that wait when their view goes away are not prepared for it.
-    @Test func aDetachDropsTheWorkThatWaits() async {
-        let controller = DisplayController(configuration: DisplayConfiguration(concurrency: 1))
-        let gate = Gate()
-        controller.setItems((0..<5).map { GatedItem(id: "\($0)", gate: gate) })
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        controller.attach(host)
-        #expect(await eventually { gate.runs == 1 })
-        controller.detach(host)
-        await controller.queue.drainMailbox()
-        let sentinel = Gate()
-        sentinel.open()
-        controller.queue.enqueueBackfill([Self.job(GatedItem(id: "sentinel", gate: sentinel))], generation: 1)
-        await controller.queue.drainMailbox()
-        gate.open()
-        #expect(await eventually { sentinel.runs == 1 })
-        #expect(gate.runs == 1)
-    }
-
-    /// Each urgent generation starts with the controller's scheduled work, and prefetches add to it.
-    @Test func workOfOneGenerationAddsUp() async {
-        let delivered = Mutex<Set<String>>([])
-        let queue = LayoutQueue(concurrency: 1) { result, _, _, _ in
-            if case .prepared(let entry) = result { delivered.withLock { _ = $0.insert(entry.itemID) } }
-        }
-        let gate = Gate()
-        queue.enqueueUrgent([Self.job(GatedItem(id: "held", gate: gate))], generation: 1)
-        #expect(await eventually { gate.runs == 1 })
-        queue.enqueueUrgent([Self.job(GatedItem(id: "prefetched"))], generation: 2)
-        queue.enqueueUrgent([Self.job(GatedItem(id: "scheduled"))], generation: 2)
-        await queue.drainMailbox()
-        gate.open()
-        #expect(await eventually { delivered.withLock { $0 } == ["held", "prefetched", "scheduled"] })
-    }
-
-    private static func job(_ item: GatedItem, priority: Int = 0) -> LayoutQueue.Job {
-        let key = LayoutKey(contentVersion: 1, width: 400, themeVersion: 0)
-        let request = LayoutQueue.PrepareRequest(item: item, key: key, context: DisplayContext(), previous: nil)
-        return LayoutQueue.Job(id: item.id, work: .prepare(request), priority: priority)
-    }
-
     // MARK: - End-jump scheduling and zero-width recovery
 
     @Test func aJumpToTheEndSchedulesWorkThereAndStopsMomentum() async {
@@ -567,7 +460,6 @@ final class RegressionTests {
         let items = (0..<80).map { GatedItem(id: "i\($0)", height: 40) }
         controller.setItems(items)
         await settle(controller)
-        #expect(await eventually { controller.backfill == .idle })
 
         let beforePlacement = host.placementRequests
         controller.jumpToEnd()
@@ -647,27 +539,26 @@ final class RegressionTests {
         let controller = makeController()
         controller.setItems((0..<40).map { GatedItem(id: "\($0)") })
         await settle(controller)
-        host.deliversFrameTicks = true
         host.simulateReaderScroll(to: 210, controller: controller)
+        controller.setNeedsFrameUpdates(true)
         #expect(host.needsFrameUpdates)
         let replacement = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         controller.attach(replacement)
         controller.detach(host)
         #expect(controller.host === replacement && replacement.viewportTop == 210)
-        #expect(!host.needsFrameUpdates)
+        #expect(!host.needsFrameUpdates && replacement.needsFrameUpdates)
     }
 
     @Test func wideningFromZeroItemWidthAfterRevealInvalidatesStaleSizes() async {
         let paddedHost = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 350)))
         let controller = DisplayController(
             configuration: DisplayConfiguration(
-                layout: ListLayout(horizontalPadding: 20), laysOutItems: true, concurrency: 4,
+                layout: ListLayout(horizontalPadding: 20), laysOutItems: true,
                 scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
         controller.attach(paddedHost)
         let items = (0..<40).map { WrappingItem(id: "w\($0)") }
         controller.setItems(items)
-        #expect(await eventually { !controller.isAwaitingInitialAlignment })
-        #expect(await eventually { controller.backfill == .idle })
+        await settle(controller)
         let initialWidth = controller.itemWidth
         #expect(initialWidth == 360)
 
@@ -679,32 +570,9 @@ final class RegressionTests {
         paddedHost.viewport = DisplayViewport(size: CGSize(width: 240, height: 350))
         controller.viewportDidChange()
         #expect(controller.itemWidth == 200)
-        // Visible item w0 (0..<1200) is re-prepared immediately, and offscreen keptBand item w1 (1200..<2400) via backfill.
+        // Visible item w0 (0..<1200) is re-prepared immediately, and item w1 (1200..<2400) in the background.
         #expect(controller.preparedEntry(forItemID: "w0")?.key.width == 200)
         #expect(await eventually { controller.preparedEntry(forItemID: "w1")?.key.width == 200 })
-    }
-
-    @Test func urgentCompletionDuringPausedBackfillStillCompletesBackfillOnResume() async {
-        let controller = makeController()
-        let items = (0..<20).map { TestTextItem(id: "b\($0)", text: "Row \($0)") }
-        controller.setItems(items)
-        await settle(controller)
-        #expect(await eventually { controller.backfill == .idle })
-
-        // Pause backfill with a selection while simulating an urgent completion that carries
-        // `finishedBackfillGeneration` with empty deferred results.
-        select(controller, "b0", 0..<3)
-        controller.backfill = .running
-        let gen = controller.backfillGeneration
-        controller.layoutInbox.state.withLock { s in
-            s.finishedBackfillGeneration = gen
-        }
-        controller.drainInbox()
-        #expect(controller.backfill == .running)
-
-        // Clearing selection unpauses backfill and must drain the stranded completion.
-        controller.setSelection(nil)
-        #expect(await eventually { controller.backfill == .idle })
     }
 
     @Test func aThemeThatChangesLengthsMovesTextPositions() {
@@ -724,7 +592,7 @@ final class RegressionTests {
         controller.setItems(["a", "b", "c"].map(ThemedText.init))
         controller.attach(host)
         for index in controller.items.indices {
-            controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare())
+            controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare())
         }
         #expect(controller.selectableLength(ofItemAt: 0) == 12)
         #expect(controller.links(inItemAt: 0).first?.url.absoluteString == "https://example.com/1")
@@ -773,10 +641,10 @@ final class RegressionTests {
             [GatedItem(id: "a", height: actual), GatedItem(id: "b", height: 400)],
             measuredSizes: ["a": CGSize(width: 400, height: 100), "gone": .zero])
         controller.attach(host)
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 1).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 1).prepare())
         host.simulateReaderScroll(to: 50, controller: controller)
         #expect(controller.savedPlace()?.anchorID == "a")
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         #expect(controller.viewportTop == top)
         #expect(controller.checkInvariants(checkFullIndex: true).isEmpty)
     }
@@ -793,7 +661,7 @@ final class RegressionTests {
         ])
         controller.attach(host)
         for index in controller.items.indices {
-            controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare())
+            controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare())
         }
         #expect(!controller.isAwaitingInitialAlignment)
 
@@ -801,7 +669,7 @@ final class RegressionTests {
         host.setViewportTop(700)
         controller.viewportDidChange()
         controller.setTheme(90, version: 2)
-        if evictsCache { controller.dropFarPreparedItems(from: 900, screen: 10) }
+        if evictsCache { controller.preparedCache = PreparedCache() }
         controller.ensureVisibleItemsReady(in: CGRect(x: 0, y: 700, width: 400, height: 200))
         #expect(controller.measuredItemSizes["bot"] != nil)
         #expect(controller.measuredItemSizes["top"] == nil)
@@ -828,7 +696,6 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
     let id: String
     let source: String
     let rendered: [String]
-    let gate: Gate
 
     var children: [any DisplayItem] {
         rendered.enumerated().map { TestTextItem(id: "\(id)#\($0.offset)", text: $0.element, groupID: id) }
@@ -836,7 +703,7 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
 
     func isContentEqual(to other: any DisplayItem) -> Bool {
         guard let other = other as? Self else { return false }
-        return other.id == id && other.source == source && other.rendered == rendered && other.gate === gate
+        return other.id == id && other.source == source && other.rendered == rendered
     }
 
     func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
@@ -849,10 +716,7 @@ private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
         EmptyPreparedItem(width: constraint.width, height: 40)
     }
 
-    func expand(context: DisplayContext) -> [any DisplayItem] {
-        gate.pass()
-        return children
-    }
+    func expand(context: DisplayContext) -> [any DisplayItem] { children }
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
     func selectableText(context: DisplayContext) -> String? { source }

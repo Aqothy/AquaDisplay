@@ -21,11 +21,6 @@ import Foundation
             }
             guard violations.isEmpty else { return violations }
 
-            // PreparedCache byte accounting and ownership.
-            let expectedBytes = preparedCache.entries.values.reduce(0) { $0 + $1.cost }
-            if expectedBytes != preparedCache.bytes {
-                violations.append("preparedCache.bytes \(preparedCache.bytes) != \(expectedBytes)")
-            }
             for (id, entry) in preparedCache.entries {
                 if entry.itemID != id {
                     violations.append("preparedCache[\(id)] stores entry for \(entry.itemID)")
@@ -58,21 +53,6 @@ import Foundation
                         )
                     }
                 }
-            }
-
-            // Backfill lifecycle invariants.
-            if isAwaitingInitialAlignment, backfill != .idle {
-                violations.append("backfill is \(backfill) while isAwaitingInitialAlignment is true")
-            }
-            if !configuration.laysOutItems, backfill != .idle {
-                violations.append("backfill is \(backfill) while configuration.laysOutItems is false")
-            }
-
-            // Frame-update sync invariant when attached.
-            if host != nil, lastRequestedFrameUpdates != desiredFrameUpdates {
-                violations.append(
-                    "lastRequestedFrameUpdates (\(lastRequestedFrameUpdates)) != desiredFrameUpdates (\(desiredFrameUpdates))"
-                )
             }
 
             if checkFullIndex || count <= 512 {

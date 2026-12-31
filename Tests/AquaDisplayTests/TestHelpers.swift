@@ -70,12 +70,15 @@ extension DisplayAppearance {
     }
 }
 
+extension DisplayController {
+    /// Whether all there is to lay out near the view is.
+    var isIdle: Bool { layoutAhead == nil && rest == nil && lateLayouts.isEmpty && !isAwaitingInitialAlignment }
+}
+
 @MainActor
 final class FakeDisplayHost: DisplayViewportHost {
     var viewport: DisplayViewport?
-    var inLiveResize = false
     var isLiveScrolling = false
-    var deliversFrameTicks = false
     var viewportTop: CGFloat = 0
     var scale: CGFloat = 2
     var documentHeight: CGFloat = 0

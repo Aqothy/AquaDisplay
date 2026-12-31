@@ -17,45 +17,25 @@ extension DisplayController {
             adjusting { host.setDocumentHeight(layout.totalHeight) }
             if let viewport = host.viewport { viewportBecameAvailable(viewport) }
             alignInitialIfPossible()
-            setBackfillPaused(shouldPauseBackfill)
-            if !isAwaitingInitialAlignment { scheduleBackfill() }
+            requestWork()
             requestPlacement()
-            updateFrameUpdates()
+            host.setNeedsFrameUpdates(needsFrameUpdates)
         }
     }
 
-    /// Unbinds `host`, notifies ``onDetach``, trims far offscreen prepared items, and cancels
-    /// queued background work.
+    /// Unbinds `host`, notifies ``onDetach``, and drops the layouts of items far from the view.
     public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
         baselineTop = viewportTop
         onDetach?(isAwaitingInitialAlignment ? nil : savedPlace())
-        let stale = deferredBackfillResults
-        deferredBackfillResults = []
-        let pendingInbox = layoutInbox.state.withLock { s -> [LayoutQueue.Result] in
-            let dropped = s.items.map(\.result)
-            s.items.removeAll()
-            s.isDrainScheduled = false
-            s.finishedBackfillGeneration = nil
-            return dropped
-        }
-        releaseOffMain(consume stale)
-        releaseOffMain(consume pendingInbox)
-        dropFarPreparedItems(
-            from: baselineTop, screen: host.viewport?.visibleHeight ?? Self.fallbackScreenHeight)
-        reveal?.timeoutTask?.cancel()
-        reveal?.timeoutTask = nil
-        reveal?.clockStart = nil
-        backfill = .idle
-        activity = .idle
+        dropFarPreparedItems()
+        reveal?.timeout?.cancel()
+        reveal?.timeout = nil
         resetLiveScrollCredit()
-        liveResizeChangedWidth = false
-        hasPendingInboxDrain = false
-        setBackfillPaused(false)
-        urgentGeneration &+= 1
-        backfillGeneration &+= 1
-        let (uGen, bGen) = (urgentGeneration, backfillGeneration)
-        queue.enqueueCancelAll(urgentGeneration: uGen, backfillGeneration: bGen)
+        layoutAhead?.cancel()
+        layoutAhead = nil
+        rest?.cancel()
+        rest = nil
         host.setNeedsFrameUpdates(false)
         if self.host === host { self.host = nil }
     }
@@ -163,7 +143,6 @@ extension DisplayController {
                 baselineTop = host?.viewportTop ?? 0
                 updateEndVisibility()
             }
-            if !isAwaitingInitialAlignment, backfill == .needsRebuild { scheduleBackfill() }
             viewportDidMove()
         }
     }
@@ -240,26 +219,27 @@ extension DisplayController {
             // In the last point of the last item, the end of a view of any height.
             baselineTop = max(0, layout.totalHeight - 1)
             if !isAwaitingInitialAlignment { unseenJump = .end }
-            updateFrameUpdates()
             return
         }
         host.stopDeceleration()
         if isAwaitingInitialAlignment {
             move(to: endTop(viewport))
-            scheduleWork()
             alignInitialIfPossible()
         } else {
-            // The real heights of the items there decide where the end is, and can bring others into view.
-            var height: CGFloat
-            repeat {
-                height = layout.totalHeight
-                move(to: endTop(viewport))
-                ensureVisibleItemsReady(in: viewRect(viewport))
-            } while layout.totalHeight != height
+            arriveAtEnd(viewport)
             requestPlacement()
             viewportDidMove()
         }
-        updateFrameUpdates()
+    }
+
+    /// Goes to the end. The real heights of the items there decide where that is, and can bring others into view.
+    private func arriveAtEnd(_ viewport: DisplayViewport) {
+        var height: CGFloat
+        repeat {
+            height = layout.totalHeight
+            move(to: endTop(viewport))
+            ensureVisibleItemsReady(in: viewRect(viewport))
+        } while layout.totalHeight != height
     }
 
     /// Scrolls so that the item with `id` is aligned in the viewport according to `alignment` (as
@@ -284,20 +264,17 @@ extension DisplayController {
             if !isAwaitingInitialAlignment {
                 unseenJump = .item(id, alignment: alignment, offset: offset)
             }
-            updateFrameUpdates()
             return
         }
         host.stopDeceleration()
         arrive(at: place, alignment: alignment, viewport)
         if isAwaitingInitialAlignment {
-            scheduleWork()
             alignInitialIfPossible()
         } else {
             follow.note(isEndVisible ? .reachedEnd : .awayFromEnd)
             requestPlacement()
             viewportDidMove()
         }
-        updateFrameUpdates()
     }
 
     /// Goes to `place` and prepares what is in view there, until that no longer moves it.
@@ -443,23 +420,40 @@ extension DisplayController {
         follow.noteEndVisible(visible)
     }
 
+    /// Shows the first screen, laid out, unless the app holds it back.
     func alignInitialIfPossible() {
         // An update ends first: opening placeholders here would move the items that it still has to change.
         guard updateDepth == 0, let reveal, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
-        guard isInitialScreenReady(viewport) else { return startRevealClockIfNeeded() }
+        if !reveal.isDue, isInitialAlignmentBlocked?(reveal.pendingRestore) == true {
+            guard reveal.timeout == nil else { return }
+            self.reveal?.timeout = Task { [weak self, revealTimeout] in
+                try? await Task.sleep(for: revealTimeout)
+                guard !Task.isCancelled else { return }
+                self?.reveal?.isDue = true
+                self?.alignInitialIfPossible()
+            }
+            return
+        }
         let target = initialTargetTop(viewport)
-        reveal.timeoutTask?.cancel()
+        reveal.timeout?.cancel()
         self.reveal = nil
-        move(to: target.top)
         if target.restored, let place = reveal.pendingRestore {
-            // After the timeout, what is in view may not be ready.
             arrive(at: place, alignment: reveal.pendingAlignment, viewport)
             if !isEndVisible { follow.note(.awayFromEnd) }
+        } else if target.top > 0 {
+            arriveAtEnd(viewport)
+        } else {
+            move(to: 0)
+            ensureVisibleItemsReady(in: viewRect(viewport))
+            if isFollowingEnd { arriveAtEnd(viewport) }
         }
         host.setContentVisible(true)
         requestPlacement()
-        displayDidShow()
+        requestWork()
+        onDidShow?()
+        onVisibleItemsReady?()
+        loadPagesIfNeeded(viewportMoved: true)
     }
 }

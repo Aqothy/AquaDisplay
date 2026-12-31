@@ -165,7 +165,7 @@ public enum DisplayPreviousPrepared: Sendable {
 ///
 /// Conform to `DisplayItem` (and optionally ``SelectableDisplayItem``, ``AccessibleDisplayItem``,
 /// or ``ExpandableDisplayItem``) to define custom rows or cards. ``prepare(for:context:previous:)``
-/// runs off the main thread on ``DisplayController``'s layout queue and must not touch UIKit or
+/// runs on any thread and must not touch UIKit or
 /// AppKit view state.
 public protocol DisplayItem: Sendable {
     /// Stable identifier unique among items currently in the controller.

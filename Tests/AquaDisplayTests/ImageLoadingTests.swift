@@ -232,9 +232,7 @@ struct ImageLoadingTests {
         list.place()
         let before = ahead
         #expect(!before.isEmpty)
-        list.host.deliversFrameTicks = true
         if resizes {
-            list.host.inLiveResize = true
             list.host.viewport = DisplayViewport(size: CGSize(width: 140, height: 300))
             list.controller.viewportDidChange()
             list.place()
@@ -245,9 +243,7 @@ struct ImageLoadingTests {
             list.place(at: 5000)
         }
         #expect(ahead == before)
-        list.host.inLiveResize = false
-        list.controller.liveResizeDidEnd()
-        while list.controller.drawsOnlyVisible { list.controller.frameDidTick() }
+        try await TestImageHelpers.waitUntil { !list.controller.drawsOnlyVisible }
         list.place(at: list.host.viewportTop)
         #expect(!ahead.isEmpty && ahead != before)
     }
@@ -263,7 +259,6 @@ struct ImageLoadingTests {
             Cached(try TestImageHelpers.makeSolidImage(width: 20, height: 20)))
         for row in stride(from: 0, to: 600, by: 3) {
             list.place(at: CGFloat(row) * 100)
-            DisplayImageLayer.discardRetiredImages()
             // They are let go of on another thread, which can be late on a busy machine.
             try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
                 list.mounter.imageHost.liveImages.values.count { $0.image != nil } < 100

@@ -7,8 +7,7 @@ public import Foundation
 #endif
 
 extension DisplayController {
-    /// Updates ``selection``, pauses offscreen backfill while a selection is active, and notifies
-    /// the host to redraw selection highlights. An offset past either end of an item's text is
+    /// Updates ``selection``, and notifies the host to redraw selection highlights. An offset past either end of an item's text is
     /// clamped to that end.
     ///
     /// Starting a selection of a non-empty range on a ``ScrollBehavior/bottomPinned`` controller
@@ -30,7 +29,6 @@ extension DisplayController {
             resetLiveScrollCredit()
         }
         host?.setNeedsSelectionDisplay()
-        if (old != nil) != (selection != nil) { syncBackfillPause() }
     }
 
     /// `selection` within its items' text as it is now, on whole characters.

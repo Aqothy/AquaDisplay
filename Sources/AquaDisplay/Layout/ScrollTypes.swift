@@ -54,19 +54,10 @@ public protocol DisplayViewportHost: AnyObject {
     func selectedTextDidChange()
     /// Cancels any active scroll deceleration before starting a programmatic jump.
     func stopDeceleration()
-    /// Whether the user is resizing the window, as `NSView.inLiveResize` and, from iPadOS 26,
-    /// `UIWindowScene.Geometry.isInteractivelyResizing` report. Offscreen work waits until the host
-    /// calls ``DisplayController/liveResizeDidEnd()``.
-    var inLiveResize: Bool { get }
     /// Whether the user is in an active OS scroll gesture or momentum deceleration, such as
-    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. Offscreen work
-    /// waits until the first display frame after this turns false; hosts that don't deliver frame
-    /// ticks call ``DisplayController/liveScrollDidEnd()`` instead.
+    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. The host calls
+    /// ``DisplayController/liveScrollDidEnd()`` when this turns false.
     var isLiveScrolling: Bool { get }
-    /// Whether the host calls ``DisplayController/frameDidTick()`` on each display frame while
-    /// ``setNeedsFrameUpdates(_:)`` is `true`. Hosts that deliver display ticks let offscreen work
-    /// yield while the viewport or content changes and resume on quiet frames without timers.
-    var deliversFrameTicks: Bool { get }
 }
 
 extension DisplayViewportHost {
@@ -75,9 +66,7 @@ extension DisplayViewportHost {
     public func selectedTextWillChange() {}
     public func selectedTextDidChange() {}
     public func stopDeceleration() {}
-    public var inLiveResize: Bool { false }
     public var isLiveScrolling: Bool { false }
-    public var deliversFrameTicks: Bool { false }
 }
 
 /// Scroll-anchoring and live-follow policy for a ``DisplayController``.
