@@ -509,15 +509,21 @@ struct TextDiffAndRenderOracleTests {
                 let expected = runs.flatMap { run -> [(font: CTFont, glyph: CGGlyph, x: CGFloat)] in
                     let count = CTRunGetGlyphCount(run)
                     var (glyphs, positions) = ([CGGlyph](repeating: 0, count: count), [CGPoint](repeating: .zero, count: count))
+                    var indices = [CFIndex](repeating: 0, count: count)
                     CTRunGetGlyphs(run, CFRange(), &glyphs)
                     CTRunGetPositions(run, CFRange(), &positions)
+                    CTRunGetStringIndices(run, CFRange(), &indices)
                     guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return [] }
-                    return zip(glyphs, positions).map { (unsafeDowncast(font as AnyObject, to: CTFont.self), $0, line.x + $1.x) }
+                    let ctFont = unsafeDowncast(font as AnyObject, to: CTFont.self)
+                    return (0..<count).compactMap { i in
+                        let unit = layout.prepared.string.character(at: line.range.lowerBound + indices[i])
+                        guard unit > 0x20 else { return nil }
+                        return (ctFont, glyphs[i], line.x + positions[i].x)
+                    }
                 }
                 let ours = letters.runs.flatMap { run in zip(run.glyphs, run.positions).map { (run.font, $0, $1.x) } }
-                let end = expected.count - (TextLayoutEngine.endsLine(layout.prepared.string.character(at: line.range.upperBound - 1)) ? 1 : 0)
                 let text = "\(layout.prepared.string.substring(with: NSRange(line.range)).debugDescription) \(letters.runs.map(\.font))"
-                try #require(ours.count == end, "\(text)")
+                try #require(ours.count == expected.count, "\(text)")
                 let other = zip(ours, expected).first { !CFEqual($0.0, $1.font) || $0.1 != $1.glyph || abs($0.2 - $1.x) > 1e-6 }
                 #expect(other == nil, "\(text)")
                 drawn += 1

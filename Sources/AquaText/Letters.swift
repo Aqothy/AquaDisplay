@@ -43,8 +43,10 @@ struct Letters {
                 if TextLayoutEngine.endsLine(unit) { continue }
                 let width = pairs[unit, offset < end ? units[offset] : after]
                 if width.isNaN { return nil }
-                run.glyphs.append(glyphs[Int(unit)])
-                run.positions.append(CGPoint(x: x, y: -line.baseline))
+                if unit > 0x20 {
+                    run.glyphs.append(glyphs[Int(unit)])
+                    run.positions.append(CGPoint(x: x, y: -line.baseline))
+                }
                 x += width
             }
             run.width = x - run.x
@@ -58,7 +60,7 @@ struct Letters {
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
         for run in runs {
-            guard let color = colors.resolve(run.style.color) else { continue }
+            guard !run.glyphs.isEmpty, let color = colors.resolve(run.style.color) else { continue }
             context.setFillColor(color)
             context.setBlendMode(isBlank && !TextRenderer.hasColorGlyphs(run.font) ? .copy : .normal)
             CTFontDrawGlyphs(run.font, run.glyphs, run.positions, run.glyphs.count, context)
