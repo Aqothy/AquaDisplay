@@ -31,14 +31,12 @@ struct LineShaper {
     private static let idle = Mutex(Idle())
 
     private let prepared: PreparedText
-    private let layoutWidth: CGFloat
     private let colors: (any TextColorResolving)?
     private var used: [Paragraph] = []
 
     /// Call ``finish()`` once the lines are drawn.
     init(_ layout: TextLayout, colors: (any TextColorResolving)? = nil) {
         prepared = layout.prepared
-        layoutWidth = layout.availableWidth
         self.colors = colors
     }
 
@@ -71,13 +69,6 @@ struct LineShaper {
         let hasBiDiUnits =
             prepared.paragraphs.indices.contains(line.paragraphIndex) && prepared.paragraphs[line.paragraphIndex].hasBiDiUnits
         let direction: CTWritingDirection? = hasBiDiUnits ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil
-        if line.isTruncated {
-            let cut = TextLayoutEngine.truncatedCTLine(
-                for: prepared, range: line.range,
-                availableWidth: TextLayoutEngine.lineAvailableWidth(for: line, in: prepared, layoutWidth: layoutWidth),
-                baseWritingDirection: direction, colors: self.colors, includeStyleIndex: includeStyleIndex)
-            return (cut.line, cut.origin)
-        }
         var (ctLine, origin): (CTLine, Int)
         if !line.range.isEmpty,
             let paragraph = paragraph(of: line, direction, colors, includeStyleIndex: includeStyleIndex)
@@ -93,9 +84,6 @@ struct LineShaper {
         } else {
             origin = line.range.lowerBound
             ctLine = CTLineCreateWithAttributedString(slice(line.range, nil, colors, includeStyleIndex: includeStyleIndex))
-        }
-        if line.isJustified, line.width > 0 {
-            ctLine = CTLineCreateJustifiedLine(ctLine, 1.0, Double(line.width)) ?? ctLine
         }
         return (ctLine, origin)
     }

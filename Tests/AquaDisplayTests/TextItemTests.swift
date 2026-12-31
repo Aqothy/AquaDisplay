@@ -129,22 +129,22 @@ struct TextItemTests {
         #expect(hangingPrepared.layout.lines[1].x == 24)
     }
 
-    @Test func textItemSupportsSelectionAccessibilityAndTruncation() throws {
+    @Test func textItemSupportsSelectionAccessibilityAndClipping() throws {
         let ctx = DisplayContext(appearance: .testAppearance)
-        let truncatedItem = TextItem(
+        let cardItem = TextItem(
             id: "card-1",
-            text: String(repeating: "Card caption with truncation ", count: 6),
+            text: String(repeating: "Card caption that is long ", count: 6),
             alignment: .center,
-            options: TextLayoutOptions(lineSpacing: 2, maximumNumberOfLines: 2),
+            options: TextLayoutOptions(lineSpacing: 2),
             insets: DisplayEdgeInsets(all: 10),
             backgroundColor: .tertiary,
             cornerRadius: 8,
             accessibilityLabel: "Custom card label")
 
-        #expect(truncatedItem.selectableUTF16Length(context: ctx) == truncatedItem.content.length)
-        #expect(truncatedItem.selectableText(context: ctx) == truncatedItem.content.text)
+        #expect(cardItem.selectableUTF16Length(context: ctx) == cardItem.content.length)
+        #expect(cardItem.selectableText(context: ctx) == cardItem.content.text)
         #expect(
-            truncatedItem.accessibilityDescriptor(context: ctx)
+            cardItem.accessibilityDescriptor(context: ctx)
                 == DisplayAccessibilityDescriptor(label: "Custom card label"))
 
         let nonSelectable = TextItem(
@@ -161,11 +161,10 @@ struct TextItemTests {
         #expect(emptyPrepared.paintedBounds(in: emptyPrepared.size) == .zero)
 
         let cardPrepared = try #require(
-            truncatedItem.prepare(
+            cardItem.prepare(
                 for: DisplaySizeConstraint(width: 180, maxHeight: 40), context: ctx, previous: nil)
                 as? TextItem.Prepared)
-        #expect(cardPrepared.layout.isTruncated)
-        #expect(cardPrepared.layout.lines.count == 2)
+        #expect(cardPrepared.layout.size.height > 40)
         #expect(cardPrepared.size.height <= 40)
         // Review regression (Finding 4): selection rects never bleed below maxHeight.
         let clippedRects = cardPrepared.selectionRects(for: 0..<cardPrepared.selectableLength)
@@ -173,7 +172,6 @@ struct TextItemTests {
         for rect in clippedRects {
             #expect(rect.maxY <= cardPrepared.size.height + 0.01)
         }
-
     }
 
     /// Accents above the first line and marks below the last fit in what the item says it paints.
@@ -211,7 +209,7 @@ struct TextItemTests {
         #expect(CGFloat(try #require(inked.first)) >= bounds.minY)
         #expect(CGFloat(try #require(inked.last)) < bounds.maxY)
         // Italics lean out of their line at both ends, and backgrounds are wider than their text.
-        let background = TextRunStyle(backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 20, vertical: 0))
+        let background = TextRunStyle(backgroundColor: .primary)
         for (name, style) in [("TimesNewRomanPS-ItalicMT", TextRunStyle()), ("Zapfino", TextRunStyle()), ("Helvetica", background)] {
             let styled = StyledText("fj of", font: TextFont(font: CTFontCreateWithName(name as CFString, size, nil)), style: style)
             let item = TextItem(id: "b", styledText: styled, insets: DisplayEdgeInsets(all: 100))

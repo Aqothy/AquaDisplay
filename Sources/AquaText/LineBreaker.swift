@@ -26,9 +26,7 @@ struct LineBreaker {
     private var tokenizer: CFStringTokenizer?
     private var paragraphIndex = 0
     private var direction: (range: Range<Int>, isRTL: Bool)?
-    private var isFull = false
     private(set) var lines: [TextLine]
-    private(set) var isTruncated = false
     /// The most of any line.
     private(set) var overhang: GlyphOverhang
 
@@ -62,7 +60,7 @@ struct LineBreaker {
     /// Adds all lines that there are after ``lines``.
     mutating func addLines() {
         var (start, length) = (lines.last?.range.upperBound ?? 0, Self.pieceLength)
-        while start < prepared.length, !isFull {
+        while start < prepared.length {
             while paragraph.range.upperBound <= start { paragraphIndex += 1 }
             if !paragraph.hasBiDiUnits, let line = lineOfLetters(from: start) {
                 add(start..<line.end, line.size, isRTL: false)
@@ -103,7 +101,7 @@ struct LineBreaker {
                     continue
                 }
             }
-            for lineEnd in ends where !isFull {
+            for lineEnd in ends {
                 let line = CTTypesetterCreateLine(typesetter, CFRange(location: start - context, length: lineEnd - start))
                 add(start..<lineEnd, LineSize(of: line, isRTL: isRTL ?? false), isRTL: isRTL ?? false)
                 start = lineEnd
@@ -210,9 +208,7 @@ struct LineBreaker {
         var runIndex = StyledRun.firstIndex(endingAfter: offset, in: runs)
         while offset < range.upperBound {
             let table = tables[tableIndices[runIndex]]
-            guard let pairs = table.pairs, runs[runIndex].style.tracking == 0,
-                runs[runIndex].style.baselineOffset == 0
-            else { return nil }
+            guard let pairs = table.pairs else { return nil }
             let (runEnd, afterRun) = (runs[runIndex].range.upperBound, unitAfterRun(runIndex))
             let end = min(range.upperBound, runEnd)
             var hasLetters = false
@@ -318,30 +314,10 @@ struct LineBreaker {
     }
 
     private mutating func add(_ range: Range<Int>, _ size: LineSize, isRTL: Bool) {
-        var (range, size) = (range, size)
         let styled = paragraph.styled
-        let (isFirst, isFinite) = (range.lowerBound == paragraph.range.lowerBound, TextLayoutEngine.hasFiniteWidth(width))
-        let (indent, room) = (indent(at: range.lowerBound), isFinite ? room(at: range.lowerBound) : width)
-        var isCut = false
-        if lines.count + 1 == options.maximumNumberOfLines {
-            isFull = true
-            isCut = range.upperBound < prepared.length || !options.wraps && isFinite && size.width > room
-        }
-        if isCut {
-            let line: CTLine
-            let shown = size.width > room ? Int(CGFloat(range.count) * room / size.width) : range.count
-            (line, range) = truncatedLine(from: range.lowerBound, showing: shown, room: room, isRTL: isRTL)
-            let metrics = size.metrics
-            size = LineSize(of: line, isRTL: isRTL)
-            if size.metrics == .zero { size.metrics = metrics }
-            isTruncated = true
-        }
-        let isJustified =
-            styled.alignment == .justified && isFinite && !isCut && !endsLine(range.upperBound)
-            && range.upperBound < paragraph.range.upperBound && size.width > 0 && size.width < room
-        let width = isJustified ? room : size.width
+        let isFirst = range.lowerBound == paragraph.range.lowerBound
         let x = TextLayoutEngine.lineOriginX(
-            indent: indent, lineWidth: width, availableWidth: self.width,
+            indent: indent(at: range.lowerBound), lineWidth: size.width, availableWidth: width,
             isRTL: isRTL && options.wraps && options.alignsRTLToWidth, wraps: options.wraps, alignment: styled.alignment)
 
         let gap = lines.isEmpty ? 0 : (options.fixedLineHeight == nil ? options.lineSpacing : 0) + (isFirst ? styled.spacingBefore : 0)
@@ -357,34 +333,13 @@ struct LineBreaker {
             sides: max(-painted.minX, painted.maxX - size.width))
         // For long lines of code. Lines that wrap are short.
         let columnWidth =
-            options.wraps || isCut ? 0 : size.columnWidth ?? addUp(range, room: .infinity)?.line.size.columnWidth ?? 0
+            options.wraps ? 0 : size.columnWidth ?? addUp(range, room: .infinity)?.line.size.columnWidth ?? 0
         lines.append(
             TextLine(
-                top: top, baseline: baseline, height: height, x: x, width: width, range: range,
+                top: top, baseline: baseline, height: height, x: x, width: size.width, range: range,
                 paragraphIndex: paragraphIndex, gapAbove: gap, isParagraphStart: isFirst,
-                endsWithNewline: !isCut && endsLine(range.upperBound), hasInlineDecorations: paragraph.hasInlineDecorations,
-                columnWidth: columnWidth, bidiIsRTL: isRTL, isTruncated: isCut, isJustified: isJustified))
-    }
-
-    /// The text line from `start` cut to `room`, where about `count` characters fit. More than twice as many are only shaped
-    /// if the line isn't full.
-    private func truncatedLine(
-        from start: Int, showing count: Int, room: CGFloat, isRTL: Bool
-    ) -> (line: CTLine, range: Range<Int>) {
-        let limit = paragraph.range.upperBound
-        var length = 2 * max(1, count)
-        while true {
-            var end = start
-            while end < min(limit, start + length), !TextLayoutEngine.endsLine(string.character(at: end)) { end += 1 }
-            let isWhole = end == limit || TextLayoutEngine.endsLine(string.character(at: end))
-            if !isWhole { end = max(start + 1, TextLayoutEngine.clusterRange(in: string, at: end).location) }
-            let (line, _, isFilled) = TextLayoutEngine.truncatedCTLine(
-                for: prepared, range: start..<end, availableWidth: room,
-                baseWritingDirection: paragraph.hasBiDiUnits ? (isRTL ? .rightToLeft : .leftToRight) : nil, colors: nil,
-                includeStyleIndex: false)
-            if isFilled || isWhole { return (line, start..<end) }
-            length *= 2
-        }
+                endsWithNewline: endsLine(range.upperBound), hasInlineDecorations: paragraph.hasInlineDecorations,
+                columnWidth: columnWidth, bidiIsRTL: isRTL))
     }
 
     static func visibleWidth(of line: CTLine, isRTL: Bool = false) -> Double {
@@ -404,11 +359,6 @@ struct LineBreaker {
             var d: CGFloat = 0
             var l: CGFloat = 0
             _ = CTRunGetTypographicBounds(run, CFRange(), &a, &d, &l)
-            let shift = TextLayoutEngine.baselineOffset(of: run)
-            if shift != 0 {
-                a = max(0, a + shift)
-                d = max(0, d - shift)
-            }
             metrics.formMax(LineFontMetrics(ascent: Float(a), descent: Float(d), leading: Float(l)))
         }
         return metrics

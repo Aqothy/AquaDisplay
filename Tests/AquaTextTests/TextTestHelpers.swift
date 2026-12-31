@@ -159,7 +159,7 @@ enum TextTestRender {
 extension TextLayout {
     /// `line` as Core Text sets it, with `colors` in the text itself.
     func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil) -> CTLine {
-        guard let colors, !line.isTruncated, !line.range.isEmpty else {
+        guard let colors, !line.range.isEmpty else {
             var shaper = LineShaper(self, colors: colors)
             return shaper.shape(line, includeStyleIndex: line.hasInlineDecorations).line
         }
@@ -169,9 +169,8 @@ extension TextLayout {
         let text = StyledText.attributedSlice(
             of: string, range: range, runs: prepared.runs, colors: colors, includeStyleIndex: line.hasInlineDecorations,
             baseWritingDirection: hasBiDi ? (line.bidiIsRTL ? .rightToLeft : .leftToRight) : nil)
-        let shaped = CTTypesetterCreateLine(
+        return CTTypesetterCreateLine(
             CTTypesetterCreateWithAttributedString(text),
             CFRange(location: line.range.lowerBound - range.lowerBound, length: line.range.count))
-        return line.isJustified ? CTLineCreateJustifiedLine(shaped, 1, line.width) ?? shaped : shaped
     }
 }

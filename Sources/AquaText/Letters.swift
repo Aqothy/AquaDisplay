@@ -18,14 +18,13 @@ struct Letters {
 
     /// `range` of `line`, which starts at `x`. Returns `nil` if only Core Text can tell how it is drawn.
     init?(_ range: Range<Int>, of line: TextLine, x: CGFloat, in prepared: PreparedText) {
-        guard !range.isEmpty, !line.isTruncated, !line.isJustified, !line.bidiIsRTL else { return nil }
+        guard !range.isEmpty, !line.bidiIsRTL else { return nil }
         let units = prepared.string.units(in: range)
         var (x, offset, index) = (x, 0, StyledRun.firstIndex(endingAfter: range.lowerBound, in: prepared.runs))
         var table = FontTable.table(for: prepared.runs[index].font)
         while offset < units.count {
             let styled = prepared.runs[index]
-            guard let pairs = table.pairs, let glyphs = table.letterGlyphs, styled.style.attachment == nil,
-                styled.style.tracking == 0, styled.style.baselineOffset == 0
+            guard let pairs = table.pairs, let glyphs = table.letterGlyphs, styled.style.attachment == nil
             else { return nil }
             let end = min(units.count, styled.range.upperBound - range.lowerBound)
             index += 1

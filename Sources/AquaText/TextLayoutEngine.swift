@@ -2,8 +2,7 @@ public import CoreGraphics
 import CoreText
 package import Foundation
 
-/// Configuration controlling wrapping, line height, direction alignment, and truncation in
-/// ``PreparedText`` and ``TextLayoutEngine``.
+/// How ``PreparedText`` sets its lines.
 public struct TextLayoutOptions: Equatable, Sendable {
     /// Extra vertical space inserted between consecutive lines of the same paragraph, in points.
     ///
@@ -18,31 +17,14 @@ public struct TextLayoutOptions: Equatable, Sendable {
     /// Whether right-to-left paragraphs using ``TextAlignment/natural`` right-align within the
     /// available column width.
     public var alignsRTLToWidth: Bool
-    /// Maximum number of visual lines to emit, or `0` for unlimited lines.
-    ///
-    /// When positive and the text exceeds this limit, the final visible line is tail-truncated
-    /// using ``truncationToken``, and ``TextLayout/isTruncated`` is set to `true`.
-    public var maximumNumberOfLines: Int
-    /// Suffix inserted when truncating the final line under ``maximumNumberOfLines``.
-    ///
-    /// Defaults to the horizontal ellipsis (`"\u{2026}"`). Pass `""` to clip without a marker.
-    public var truncationToken: String
 
-    /// Creates layout options. Negative `maximumNumberOfLines` values are clamped to `0`.
     public init(
-        lineSpacing: CGFloat = 0,
-        wraps: Bool = true,
-        fixedLineHeight: CGFloat? = nil,
-        alignsRTLToWidth: Bool = true,
-        maximumNumberOfLines: Int = 0,
-        truncationToken: String = "\u{2026}"
+        lineSpacing: CGFloat = 0, wraps: Bool = true, fixedLineHeight: CGFloat? = nil, alignsRTLToWidth: Bool = true
     ) {
         self.lineSpacing = lineSpacing
         self.wraps = wraps
         self.fixedLineHeight = fixedLineHeight
         self.alignsRTLToWidth = alignsRTLToWidth
-        self.maximumNumberOfLines = max(0, maximumNumberOfLines)
-        self.truncationToken = truncationToken
     }
 }
 
@@ -57,7 +39,7 @@ public enum TextLayoutEngine {
     /// - Parameters:
     ///   - text: The attributed text to lay out.
     ///   - width: Maximum column width in points.
-    ///   - options: Wrapping, spacing, line limit, and truncation options.
+    ///   - options: Wrapping and spacing.
     ///   - previous: Optional prior ``PreparedText`` to reuse unchanged leading paragraphs during
     ///     streaming updates.
     public static func layout(
@@ -169,7 +151,7 @@ public enum TextLayoutEngine {
         let room = availableWidth - indent - lineWidth
         let shift = wraps ? room : max(0, room)
         return switch alignment {
-        case .natural, .justified: isRTL ? indent + shift : indent
+        case .natural: isRTL ? indent + shift : indent
         case .leading: indent
         case .center: indent + shift / 2
         case .trailing: indent + shift
@@ -183,150 +165,6 @@ public enum TextLayoutEngine {
         guard isRTL else { return lineX }
         let totalW = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
         return lineX - CGFloat(CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW))
-    }
-
-    /// Explicit baseline shift (`kCTBaselineOffsetAttributeName`) on `run`, ignoring GPOS mark
-    /// attachment offsets.
-    @inline(__always)
-    static func baselineOffset(of run: CTRun) -> CGFloat {
-        let attrs = CTRunGetAttributes(run) as NSDictionary
-        guard let num = attrs[kCTBaselineOffsetAttributeName as String] as? NSNumber else { return 0 }
-        return CGFloat(num.doubleValue)
-    }
-
-    static func lineAvailableWidth(
-        for line: TextLine, in prepared: PreparedText, layoutWidth: CGFloat
-    ) -> CGFloat {
-        guard hasFiniteWidth(layoutWidth) else { return layoutWidth }
-        let para = prepared.paragraphs[line.paragraphIndex]
-        let indent = line.isParagraphStart ? para.styled.firstLineIndent : para.styled.headIndent
-        return max(1, layoutWidth - indent)
-    }
-
-    private static let clearColor = CGColor(gray: 0, alpha: 0)
-
-    /// The text in `range` cut to `availableWidth` with a token at its end, whose indices count from `origin`. It is
-    /// filled if the text alone is wider than that, so more text wouldn't change it.
-    static func truncatedCTLine(
-        for prepared: PreparedText,
-        range: Range<Int>,
-        availableWidth: CGFloat,
-        baseWritingDirection: CTWritingDirection?,
-        colors: (any TextColorResolving)?,
-        includeStyleIndex: Bool
-    ) -> (line: CTLine, origin: Int, isFilled: Bool) {
-        let ns = prepared.string
-        let runs = prepared.runs
-        let tokenString = prepared.options.truncationToken
-
-        func makeToken(samplingAt offset: Int) -> (NSAttributedString, CTLine)? {
-            guard !tokenString.isEmpty, let sampleRun = run(at: offset, in: runs) else {
-                return nil
-            }
-            let attr = makeTokenAttributedString(
-                tokenString, run: sampleRun, colors: colors,
-                baseWritingDirection: baseWritingDirection)
-            return (attr, CTLineCreateWithAttributedString(attr))
-        }
-
-        // Core Text adds baseLine's trailing whitespace to CTLineCreateTruncatedLine's width budget,
-        // and hard-break truncation also trims trailing spaces before appending the token.
-        var trimmedEnd = range.upperBound
-        while trimmedEnd > range.lowerBound {
-            let u = ns.character(at: trimmedEnd - 1)
-            if FontTable.isTrailingWhitespace(u) || FontTable.isTrailingIgnorable(u) {
-                trimmedEnd -= 1
-            } else {
-                break
-            }
-        }
-        let trimmedRange = range.lowerBound..<trimmedEnd
-        // The text before the line decides its order where text runs in both directions.
-        let origin = baseWritingDirection == nil ? range.lowerBound : LineShaper.paragraph(around: range, in: ns).lowerBound
-        let lead = range.lowerBound - origin
-        func makeLine(_ attributed: NSAttributedString) -> CTLine {
-            guard lead > 0 else { return CTLineCreateWithAttributedString(attributed) }
-            return CTTypesetterCreateLine(
-                CTTypesetterCreateWithAttributedString(attributed), CFRange(location: lead, length: attributed.length - lead))
-        }
-        let baseAttr = StyledText.attributedSlice(
-            of: ns, range: origin..<trimmedEnd, runs: runs, colors: colors,
-            includeStyleIndex: includeStyleIndex, baseWritingDirection: baseWritingDirection)
-        let baseLine = makeLine(baseAttr)
-
-        let isRTL = baseWritingDirection == .rightToLeft
-        let finiteLimit = hasFiniteWidth(availableWidth)
-        if finiteLimit, LineBreaker.visibleWidth(of: baseLine, isRTL: isRTL) > Double(availableWidth) {
-            let sampleOffset: Int
-            if let first = run(at: trimmedRange.lowerBound, in: runs),
-                first.range.upperBound >= trimmedRange.upperBound
-            {
-                sampleOffset = trimmedRange.lowerBound
-            } else {
-                let cut = CTLineGetStringIndexForPosition(
-                    baseLine, CGPoint(x: max(0, availableWidth), y: 0))
-                sampleOffset = min(max(trimmedRange.lowerBound, origin + cut - 1), max(trimmedRange.lowerBound, trimmedEnd - 1))
-            }
-            let tokenLine = makeToken(samplingAt: sampleOffset)?.1
-            let line =
-                CTLineCreateTruncatedLine(baseLine, Double(availableWidth), .end, tokenLine)
-                ?? tokenLine ?? baseLine
-            return (line, origin, true)
-        }
-
-        // Hard-break truncation: the line fits on its own, so append the token.
-        let sampleOffset = trimmedEnd > range.lowerBound ? trimmedEnd - 1 : range.lowerBound
-        guard let (tokenAttr, tokenLine) = makeToken(samplingAt: sampleOffset) else {
-            return (baseLine, origin, false)
-        }
-        let combined = NSMutableAttributedString(attributedString: baseAttr)
-        combined.append(tokenAttr)
-        let combinedLine = makeLine(combined)
-        if finiteLimit, LineBreaker.visibleWidth(of: combinedLine, isRTL: isRTL) > Double(availableWidth) {
-            let line = CTLineCreateTruncatedLine(combinedLine, Double(availableWidth), .end, tokenLine)
-            return (line ?? tokenLine, origin, false)
-        }
-        return (combinedLine, origin, false)
-    }
-
-    private static func run(at offset: Int, in runs: [StyledRun]) -> StyledRun? {
-        guard !runs.isEmpty else { return nil }
-        let low = StyledRun.firstIndex(endingAfter: offset, in: runs)
-        return low < runs.count ? runs[low] : runs.last
-    }
-
-    private static func makeTokenAttributedString(
-        _ token: String,
-        run: StyledRun,
-        colors: (any TextColorResolving)?,
-        baseWritingDirection: CTWritingDirection?
-    ) -> NSAttributedString {
-        guard let attributed = CFAttributedStringCreateMutable(nil, token.utf16.count) else {
-            return NSAttributedString(string: token)
-        }
-        let cfToken = token as CFString
-        let cfRange = CFRange(location: 0, length: CFStringGetLength(cfToken))
-        CFAttributedStringBeginEditing(attributed)
-        CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfToken)
-        CFAttributedStringSetAttribute(attributed, cfRange, kCTFontAttributeName, run.font.font)
-        if let colors {
-            let cgColor = colors.resolve(run.style.color) ?? clearColor
-            CFAttributedStringSetAttribute(
-                attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
-        }
-        if run.style.baselineOffset != 0 {
-            CFAttributedStringSetAttribute(
-                attributed, cfRange, kCTBaselineOffsetAttributeName,
-                NSNumber(value: Double(run.style.baselineOffset)))
-        }
-        if let pStyle = StyledText.paragraphStyle(
-            tabInterval: 0, baseWritingDirection: baseWritingDirection)
-        {
-            CFAttributedStringSetAttribute(
-                attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
-        }
-        CFAttributedStringEndEditing(attributed)
-        return attributed as NSAttributedString
     }
 
     static func needsCoreTextCarets(_ run: CTRun) -> Bool {

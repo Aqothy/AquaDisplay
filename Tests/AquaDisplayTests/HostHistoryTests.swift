@@ -109,7 +109,7 @@ struct HostHistoryTests {
             case .card:
                 return TextItem(
                     id: name, text: text(4 + id % 12 + revision),
-                    options: TextLayoutOptions(maximumNumberOfLines: 3), insets: DisplayEdgeInsets(all: 10),
+                    insets: DisplayEdgeInsets(all: 10),
                     backgroundColor: .secondary, cornerRadius: CGFloat(4 + revision % 3))
             case .code:
                 let line = "let value\(revision) = compute(\(id)); " + String(repeating: "x", count: 40 + id % 90)
@@ -155,7 +155,7 @@ struct HostHistoryTests {
                 }
                 return TextItem(
                     id: name, styledText: styled,
-                    options: TextLayoutOptions(maximumNumberOfLines: id.isMultiple(of: 4) ? 3 : 0), insets: DisplayEdgeInsets(all: 5))
+                    insets: DisplayEdgeInsets(all: 5))
             }
         }
     }

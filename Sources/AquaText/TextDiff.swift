@@ -6,8 +6,7 @@ public enum TextDiff {
     /// Returns the height in points from the top of `before` and `after` whose rendered pixels are
     /// guaranteed to be identical.
     ///
-    /// Returns `.infinity` when every line is the same, whatever a line limit hides. Otherwise ends
-    /// above everything the first differing line can paint, including accents past its top. So it is
+    /// Returns `.infinity` when every line is the same. Otherwise ends above everything the first differing line can paint, including accents past its top. So it is
     /// negative when those can rise into what is above the text.
     public static func unchangedHeight(_ before: TextLayout, _ after: TextLayout) -> CGFloat {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
@@ -36,11 +35,7 @@ public enum TextDiff {
         for index in 0..<shared {
             let old = before.lines[index]
             let new = after.lines[index]
-            // An empty line's ellipsis looks like the character after it.
-            let drawnEnd = old.range.upperBound + (old.isTruncated && old.range.isEmpty ? 1 : 0)
-            // A line that is cut shows as much as fits.
-            let isCutAlike = !old.isTruncated || before.availableWidth == after.availableWidth
-            guard old == new, isCutAlike, drawnEnd <= firstDiffUTF16 else {
+            guard old == new, old.range.upperBound <= firstDiffUTF16 else {
                 return top(ofLine: index, old.top < new.top ? old : new) - overhang
             }
         }

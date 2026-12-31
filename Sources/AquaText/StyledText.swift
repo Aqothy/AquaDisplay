@@ -232,15 +232,11 @@ public struct StyledText: Equatable, Sendable {
                 let runFont = run.font.font
                 let runColor = colors != nil ? run.style.color : .primary
                 let runTab = run.tabInterval
-                let runTracking = run.style.tracking
-                let runBaselineOffset = run.style.baselineOffset
                 while idx < runs.count, runs[idx].range.lowerBound == segHi,
                     runs[idx].range.lowerBound < range.upperBound
                 {
                     let next = runs[idx]
                     guard run.style.attachment == nil, next.style.attachment == nil, next.tabInterval == runTab,
-                        next.style.tracking == runTracking,
-                        next.style.baselineOffset == runBaselineOffset,
                         colors == nil || next.style.color == runColor,
                         next.font.font === runFont || CFEqual(next.font.font, runFont)
                     else { break }
@@ -258,16 +254,6 @@ public struct StyledText: Equatable, Sendable {
             } else {
                 CFAttributedStringSetAttribute(
                     attributed, cfRange, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
-            }
-            if run.style.tracking != 0 {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTTrackingAttributeName,
-                    NSNumber(value: Double(run.style.tracking)))
-            }
-            if run.style.baselineOffset != 0 {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTBaselineOffsetAttributeName,
-                    NSNumber(value: Double(run.style.baselineOffset)))
             }
             if let delegate = run.style.attachment?.runDelegate {
                 CFAttributedStringSetAttribute(attributed, cfRange, kCTRunDelegateAttributeName, delegate)

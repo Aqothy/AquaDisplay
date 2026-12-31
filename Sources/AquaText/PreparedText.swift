@@ -33,7 +33,7 @@ public final class PreparedText: Sendable {
         /// UTF-16 range of this paragraph in ``PreparedText/text``.
         public let range: Range<Int>
         let hasInlineDecorations: Bool
-        /// The most that a background in it reaches out of its text.
+        /// How far the backgrounds in it reach out of its text.
         let backgroundInsets: CGSize
         let hasBiDiUnits: Bool
     }
@@ -71,7 +71,7 @@ public final class PreparedText: Sendable {
     ///
     /// - Parameters:
     ///   - styled: The attributed text to lay out.
-    ///   - options: Wrapping, line spacing, line limit, and truncation options.
+    ///   - options: Wrapping and spacing.
     ///   - previous: The text before it changed.
     public init(
         _ styled: StyledText, options: TextLayoutOptions = TextLayoutOptions(),
@@ -93,17 +93,10 @@ public final class PreparedText: Sendable {
             guard !range.isEmpty else { continue }
             while run < runs.count, runs[run].range.upperBound <= range.lowerBound { run += 1 }
             let own = runs[run...].prefix { $0.range.lowerBound < range.upperBound }
-            let hasInlineDecorations = own.contains { run in
-                let style = run.style
-                return style.backgroundColor != nil || style.isUnderlined || style.isStruck || style.linkIndex != nil
-                    || style.attachment != nil
-            }
-            let insets = own.lazy.filter { $0.style.backgroundColor != nil }.map(\.style.backgroundInsets)
             paragraphs.append(
                 Paragraph(
-                    styled: paragraph, range: range, hasInlineDecorations: hasInlineDecorations,
-                    backgroundInsets: CGSize(
-                        width: insets.map(\.horizontal).max() ?? 0, height: insets.map(\.vertical).max() ?? 0),
+                    styled: paragraph, range: range, hasInlineDecorations: own.contains(where: \.style.isDecorated),
+                    backgroundInsets: own.contains { $0.style.backgroundColor != nil } ? TextRunStyle.backgroundInsets : .zero,
                     hasBiDiUnits: !units.isEmpty && units[range].contains(where: TextLayoutEngine.isBiDiCodeUnit)))
         }
         self.paragraphs = paragraphs
@@ -120,8 +113,8 @@ public final class PreparedText: Sendable {
         let same = zip(self.paragraphs, paragraphs).prefix { $0.styled == $1.styled }.count
         let end = min(changed, [self.paragraphs, paragraphs].compactMap { $0.dropFirst(same).first?.range.lowerBound }.min() ?? .max)
         // A line's direction can depend on all text up to the next paragraph separator, and a line feed that arrives
-        // belongs to the return before it. The last line that the options allow is cut if text arrives.
-        let count = last.lines.prefix(options.maximumNumberOfLines > 0 ? options.maximumNumberOfLines - 1 : .max).lastIndex {
+        // belongs to the return before it.
+        let count = last.lines.lastIndex {
             $0.range.upperBound < end && !$0.range.isEmpty
                 && TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: $0.range.upperBound - 1))
         }
@@ -163,7 +156,6 @@ public final class PreparedText: Sendable {
         return TextLayout(
             prepared: self, availableWidth: width,
             size: CGSize(width: ceil(lines.lazy.map { $0.x + $0.width }.max() ?? 0), height: ceil(lines.last?.bottom ?? 0)),
-            minX: lines.lazy.map(\.x).min() ?? 0, lines: lines, isTruncated: breaker.isTruncated,
-            overhang: breaker.overhang)
+            minX: lines.lazy.map(\.x).min() ?? 0, lines: lines, overhang: breaker.overhang)
     }
 }

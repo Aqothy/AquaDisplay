@@ -80,19 +80,6 @@ public struct TextFont: Hashable, @unchecked Sendable {
     }
 }
 
-/// Symmetric horizontal and vertical padding in points, used for inline background fills.
-public struct TextEdgeInsets: Hashable, Sendable {
-    public var horizontal: CGFloat
-    public var vertical: CGFloat
-
-    public init(horizontal: CGFloat = 0, vertical: CGFloat = 0) {
-        self.horizontal = horizontal
-        self.vertical = vertical
-    }
-
-    public static let zero = TextEdgeInsets()
-}
-
 /// Horizontal alignment applied to each line within a paragraph.
 public enum TextAlignment: Equatable, Hashable, Sendable {
     /// Aligns left for left-to-right paragraphs and right for right-to-left paragraphs when
@@ -102,119 +89,36 @@ public enum TextAlignment: Equatable, Hashable, Sendable {
     case leading
     case center
     case trailing
-    /// Stretches wrapped non-final lines across the full available width.
-    ///
-    /// Hard-break lines and the final line of a paragraph fall back to natural alignment.
-    case justified
 }
 
-/// Visual and typographic attributes for a ``StyledRun``.
-public struct TextRunStyle: Hashable, Sendable, CustomDebugStringConvertible {
-    private static let defaultBackgroundCornerRadius: CGFloat = 4
-    private static let defaultBackgroundInsets = TextEdgeInsets(horizontal: 3, vertical: 1)
-
-    private struct Extras: Hashable, Sendable {
-        var backgroundColor: TextColor?
-        var backgroundCornerRadius: CGFloat = TextRunStyle.defaultBackgroundCornerRadius
-        var backgroundInsets = TextRunStyle.defaultBackgroundInsets
-        var linkIndex: Int?
-        var tracking: CGFloat = 0
-        var baselineOffset: CGFloat = 0
-        var attachment: TextAttachment?
-
-        static let `default` = Extras()
-    }
-
-    // Boxes rare decoration/shaping attributes to keep `StyledRun` small.
-    private final class Box: Hashable, Sendable {
-        let value: Extras
-        init(_ value: Extras) { self.value = value }
-        static func == (lhs: Box, rhs: Box) -> Bool { lhs === rhs || lhs.value == rhs.value }
-        func hash(into hasher: inout Hasher) { hasher.combine(value) }
-    }
+/// How a ``StyledRun`` looks.
+public struct TextRunStyle: Hashable, Sendable {
+    /// How far a background reaches out of its text.
+    static let backgroundInsets = CGSize(width: 3, height: 1)
 
     public var color: TextColor
+    public var backgroundColor: TextColor?
+    public var backgroundCornerRadius: CGFloat
     public var isUnderlined: Bool
     public var isStruck: Bool
-    private var extras: Box?
-
-    public var backgroundColor: TextColor? {
-        get { extras?.value.backgroundColor }
-        set { updateExtras { $0.backgroundColor = newValue } }
-    }
-
-    public var backgroundCornerRadius: CGFloat {
-        get { extras?.value.backgroundCornerRadius ?? Self.defaultBackgroundCornerRadius }
-        set { updateExtras { $0.backgroundCornerRadius = newValue } }
-    }
-
-    public var backgroundInsets: TextEdgeInsets {
-        get { extras?.value.backgroundInsets ?? Self.defaultBackgroundInsets }
-        set { updateExtras { $0.backgroundInsets = newValue } }
-    }
-
     /// Index into ``StyledText/links``, or `nil` if the run is not a link.
-    public var linkIndex: Int? {
-        get { extras?.value.linkIndex }
-        set { updateExtras { $0.linkIndex = newValue } }
-    }
-
-    /// Additional inter-character spacing in points (`kCTTrackingAttributeName`).
-    ///
-    /// Leaving this at `0` keeps ASCII prose on the fast glyph-width path.
-    public var tracking: CGFloat {
-        get { extras?.value.tracking ?? 0 }
-        set { updateExtras { $0.tracking = newValue } }
-    }
-
-    /// Vertical offset from the line baseline in points (`kCTBaselineOffsetAttributeName`).
-    ///
-    /// Positive values raise the run upward. Leaving this at `0` keeps ASCII prose on the fast
-    /// glyph-width path.
-    public var baselineOffset: CGFloat {
-        get { extras?.value.baselineOffset ?? 0 }
-        set { updateExtras { $0.baselineOffset = newValue } }
-    }
-
+    public var linkIndex: Int?
     /// What the run leaves room for, which ``StyledText/append(_:font:style:)`` sets.
-    public internal(set) var attachment: TextAttachment? {
-        get { extras?.value.attachment }
-        set { updateExtras { $0.attachment = newValue } }
-    }
+    public internal(set) var attachment: TextAttachment?
 
     public init(
-        color: TextColor = .primary,
-        backgroundColor: TextColor? = nil,
-        backgroundCornerRadius: CGFloat = 4,
-        backgroundInsets: TextEdgeInsets = TextEdgeInsets(horizontal: 3, vertical: 1),
-        isUnderlined: Bool = false,
-        isStruck: Bool = false,
-        linkIndex: Int? = nil,
-        tracking: CGFloat = 0,
-        baselineOffset: CGFloat = 0
+        color: TextColor = .primary, backgroundColor: TextColor? = nil, backgroundCornerRadius: CGFloat = 4,
+        isUnderlined: Bool = false, isStruck: Bool = false, linkIndex: Int? = nil
     ) {
         self.color = color
+        self.backgroundColor = backgroundColor
+        self.backgroundCornerRadius = backgroundCornerRadius
         self.isUnderlined = isUnderlined
         self.isStruck = isStruck
-        let candidate = Extras(
-            backgroundColor: backgroundColor,
-            backgroundCornerRadius: backgroundCornerRadius,
-            backgroundInsets: backgroundInsets,
-            linkIndex: linkIndex,
-            tracking: tracking,
-            baselineOffset: baselineOffset)
-        self.extras = candidate == .default ? nil : Box(candidate)
+        self.linkIndex = linkIndex
     }
 
-    private mutating func updateExtras(_ mutate: (inout Extras) -> Void) {
-        var next = extras?.value ?? .default
-        mutate(&next)
-        extras = next == .default ? nil : Box(next)
-    }
-
-    public var debugDescription: String {
-        "AquaText.TextRunStyle(color: \(String(reflecting: color)), backgroundColor: \(String(reflecting: backgroundColor)), backgroundCornerRadius: \(backgroundCornerRadius), backgroundInsets: \(String(reflecting: backgroundInsets)), isUnderlined: \(isUnderlined), isStruck: \(isStruck), linkIndex: \(String(reflecting: linkIndex)), tracking: \(tracking), baselineOffset: \(baselineOffset), attachment: \(String(reflecting: attachment)))"
-    }
+    var isDecorated: Bool { backgroundColor != nil || isUnderlined || isStruck || linkIndex != nil || attachment != nil }
 }
 
 /// A resolved inline decoration rectangle in a ``TextLayout``'s top-down coordinate space.
@@ -299,8 +203,6 @@ public struct TextLine: Equatable, Sendable {
     private static let newlineFlag: UInt8 = 2
     private static let inlineDecorationsFlag: UInt8 = 4
     private static let rtlFlag: UInt8 = 8
-    private static let truncatedFlag: UInt8 = 16
-    private static let justifiedFlag: UInt8 = 32
 
     public var height: CGFloat { CGFloat(packedHeight) }
     /// Vertical gap inserted above this line (paragraph spacing or line spacing), in points.
@@ -314,8 +216,6 @@ public struct TextLine: Equatable, Sendable {
     // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
     /// Resolved base writing direction for this line (`true` for right-to-left).
     var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
-    public var isTruncated: Bool { flags & Self.truncatedFlag != 0 }
-    var isJustified: Bool { flags & Self.justifiedFlag != 0 }
 
     init(
         top: CGFloat,
@@ -330,9 +230,7 @@ public struct TextLine: Equatable, Sendable {
         endsWithNewline: Bool,
         hasInlineDecorations: Bool = false,
         columnWidth: CGFloat = 0,
-        bidiIsRTL: Bool = false,
-        isTruncated: Bool = false,
-        isJustified: Bool = false
+        bidiIsRTL: Bool = false
     ) {
         self.top = top
         self.baseline = baseline
@@ -349,8 +247,6 @@ public struct TextLine: Equatable, Sendable {
             | (endsWithNewline ? Self.newlineFlag : 0)
             | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0)
             | (bidiIsRTL ? Self.rtlFlag : 0)
-            | (isTruncated ? Self.truncatedFlag : 0)
-            | (isJustified ? Self.justifiedFlag : 0)
     }
 
     public var bottom: CGFloat { top + height }

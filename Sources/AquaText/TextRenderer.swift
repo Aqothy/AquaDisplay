@@ -151,15 +151,11 @@ public enum TextRenderer {
             else { continue }
             let style = runs[styleIdx].style
             if let attachment = style.attachment {
-                let (size, isRTL) = (attachment.size, CTRunGetStatus(run).contains(.rightToLeft))
+                let size = attachment.size
                 attachments.append(
                     PlacedTextAttachment(
                         attachment: attachment,
-                        // Tracking adds space after it.
-                        frame: CGRect(
-                            x: isRTL ? runX - size.width : start,
-                            y: baseline - style.baselineOffset + attachment.descent - size.height,
-                            width: size.width, height: size.height),
+                        frame: CGRect(origin: CGPoint(x: start, y: baseline + attachment.descent - size.height), size: size),
                         offset: runs[styleIdx].range.lowerBound))
             }
             guard style.backgroundColor != nil || style.isUnderlined || style.isStruck else {
@@ -171,9 +167,8 @@ public enum TextRenderer {
                 continue
             }
             let ctFont = unsafeDowncast(fontValue, to: CTFont.self)
-            let runBaseline = baseline - style.baselineOffset
             appendDecorations(
-                of: style, font: ctFont, ascent: ascent, descent: descent, x: start, width: runWidth, baseline: runBaseline,
+                of: style, font: ctFont, ascent: ascent, descent: descent, x: start, width: runWidth, baseline: baseline,
                 into: &out)
         }
     }
@@ -184,13 +179,11 @@ public enum TextRenderer {
         baseline: CGFloat, into out: inout [TextDecoration]
     ) {
         if let bgColor = style.backgroundColor {
-            let insets = style.backgroundInsets
             out.append(
                 TextDecoration(
                     kind: .background(cornerRadius: style.backgroundCornerRadius),
-                    rect: CGRect(
-                        x: x - insets.horizontal, y: baseline - ascent - insets.vertical,
-                        width: width + insets.horizontal * 2, height: ascent + descent + insets.vertical * 2),
+                    rect: CGRect(x: x, y: baseline - ascent, width: width, height: ascent + descent)
+                        .insetBy(dx: -TextRunStyle.backgroundInsets.width, dy: -TextRunStyle.backgroundInsets.height),
                     color: bgColor))
         }
         let thickness = max(1, CTFontGetUnderlineThickness(font))

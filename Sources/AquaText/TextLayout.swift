@@ -95,20 +95,18 @@ public struct TextLayout: Sendable {
     /// Where the leftmost of ``lines`` starts.
     package let minX: CGFloat
     public let lines: [TextLine]
-    public let isTruncated: Bool
     /// The most any line's glyphs can leave their line.
     package let overhang: GlyphOverhang
 
     init(
         prepared: PreparedText, availableWidth: CGFloat, size: CGSize, minX: CGFloat = 0, lines: [TextLine],
-        isTruncated: Bool = false, overhang: GlyphOverhang = GlyphOverhang()
+        overhang: GlyphOverhang = GlyphOverhang()
     ) {
         self.prepared = prepared
         self.availableWidth = availableWidth
         self.size = size
         self.minX = minX
         self.lines = lines
-        self.isTruncated = isTruncated
         self.overhang = overhang
     }
 
@@ -123,18 +121,12 @@ public struct TextLayout: Sendable {
 
     /// Refits this layout to a new column width without re-measuring ``prepared``.
     ///
-    /// Returns `self` unchanged if `width == availableWidth`. Non-wrapping, non-truncated layouts
-    /// with `.natural` or `.leading` alignment reuse the existing ``lines`` array directly.
+    /// Returns `self` unchanged if `width == availableWidth`. Lines that don't wrap and begin at the left stay as they are.
     public func resized(toWidth width: CGFloat) -> TextLayout {
         if width == availableWidth { return self }
-        if !prepared.options.wraps && prepared.options.maximumNumberOfLines == 0
-            && prepared.paragraphs.allSatisfy({
-                $0.styled.alignment == .natural || $0.styled.alignment == .leading
-            })
-        {
+        if !prepared.options.wraps, prepared.paragraphs.allSatisfy({ [.natural, .leading].contains($0.styled.alignment) }) {
             return TextLayout(
-                prepared: prepared, availableWidth: width, size: size, minX: minX, lines: lines,
-                isTruncated: isTruncated, overhang: overhang)
+                prepared: prepared, availableWidth: width, size: size, minX: minX, lines: lines, overhang: overhang)
         }
         return prepared.fit(width: width)
     }
@@ -249,7 +241,7 @@ public struct TextLayout: Sendable {
         return (decorations, attachments)
     }
 
-    /// The attachments that show, in the order of the text, and where they are. One that a line limit hides isn't among them.
+    /// The attachments in the order of the text, and where they are.
     public var attachments: [PlacedTextAttachment] {
         guard lines.contains(where: \.hasInlineDecorations) else { return [] }
         var lastLine: Int?
@@ -545,10 +537,7 @@ extension TextLayout {
         }
         let (c0, c1) = (shaped.caretOffsets[from], shaped.caretOffsets[to])
         let minX = from == 0 ? min(min(c0, c1), line.x) : min(c0, c1)
-        let truncatedTailX =
-            (line.isTruncated && range.upperBound > line.range.upperBound)
-            ? max(max(c0, c1), line.x + line.width) : max(c0, c1)
-        let maxX = truncatedTailX + padRight
+        let maxX = max(c0, c1) + padRight
         rects.append(
             CGRect(x: minX - padLeft, y: line.top, width: max(0, maxX - minX + padLeft), height: bottom - line.top))
     }

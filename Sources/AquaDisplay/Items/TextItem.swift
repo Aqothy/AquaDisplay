@@ -120,10 +120,7 @@ public struct TextItem: SelectableDisplayItem, AccessibleDisplayItem, Equatable,
             ? max(1, constraint.width - insets.leading - insets.trailing) : .infinity
         let font = content.runs.first?.font ?? .system()
         let lineHeight = options.fixedLineHeight ?? (font.lineHeight + options.lineSpacing)
-        var estimatedLines = max(0, content.length - 1) / content.lineLength(width: textWidth) + 1
-        if options.maximumNumberOfLines > 0 {
-            estimatedLines = min(estimatedLines, options.maximumNumberOfLines)
-        }
+        let estimatedLines = max(0, content.length - 1) / content.lineLength(width: textWidth) + 1
         let rawHeight = max(
             1, ceil(insets.top + CGFloat(estimatedLines) * lineHeight + insets.bottom))
         let height = constraint.maxHeight.map { min(rawHeight, max(1, $0)) } ?? rawHeight

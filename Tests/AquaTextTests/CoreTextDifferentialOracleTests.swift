@@ -33,7 +33,6 @@ struct CoreTextDifferentialOracleTests {
     private static func randomStyled(
         _ rng: inout TextTestRNG,
         includeLineEndings: Bool,
-        allowCustomShaping: Bool,
         allowDecorations: Bool
     ) -> StyledText {
         var styled = StyledText()
@@ -48,23 +47,17 @@ struct CoreTextDifferentialOracleTests {
                 piece += rng.pick(lineEndings)
             }
             let font = rng.pick(oracleFonts)
-            let tracking: CGFloat = allowCustomShaping && rng.int(in: 0..<10) == 0 ? 0.5 : 0
-            let baselineOffset: CGFloat =
-                allowCustomShaping && rng.int(in: 0..<10) == 0 ? (rng.int(in: 0..<2) == 0 ? 4 : -3) : 0
             let underlined = allowDecorations && rng.int(in: 0..<6) == 0
             let struck = allowDecorations && rng.int(in: 0..<8) == 0
             let bg: TextColor? = allowDecorations && rng.int(in: 0..<8) == 0 ? .secondary : nil
             if rng.int(in: 0..<8) == 0 {
                 let size = CGSize(width: rng.int(in: 0..<120), height: rng.int(in: 0..<50))
                 styled.append(
-                    TextAttachment(size: size, descent: CGFloat(rng.int(in: -8..<20))), font: font,
-                    style: TextRunStyle(tracking: tracking, baselineOffset: baselineOffset))
+                    TextAttachment(size: size, descent: CGFloat(rng.int(in: -8..<20))), font: font)
             }
             styled.append(
                 piece, font: font,
-                style: TextRunStyle(
-                    backgroundColor: bg, isUnderlined: underlined, isStruck: struck,
-                    tracking: tracking, baselineOffset: baselineOffset))
+                style: TextRunStyle(backgroundColor: bg, isUnderlined: underlined, isStruck: struck))
         }
         return styled
     }
@@ -93,40 +86,33 @@ struct CoreTextDifferentialOracleTests {
     }
 
     @Test(arguments: 0..<4)
-    func fullGeometryAlignmentTruncationAndResizeOracle(seed: UInt64) {
+    func fullGeometryAlignmentAndResizeOracle(seed: UInt64) {
         var rng = TextTestRNG(seed: 0x0AAC_1000 ^ seed)
         let widths: [CGFloat] = [85, 160, 310, 540]
-        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
+        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing]
         let iterations = 16 * fuzzScale
 
         for _ in 0..<iterations {
             var styled = Self.randomStyled(
-                &rng, includeLineEndings: true, allowCustomShaping: true, allowDecorations: false)
+                &rng, includeLineEndings: true, allowDecorations: false)
             let alignment = rng.pick(alignments)
             styled.paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
             let wraps = rng.int(in: 0..<5) != 0
-            let maxLines = rng.int(in: 0..<4) == 0 ? rng.int(in: 1..<4) : 0
             let options = TextLayoutOptions(
                 lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2,
-                wraps: wraps,
-                maximumNumberOfLines: maxLines)
+                wraps: wraps)
             let prepared = PreparedText(styled, options: options)
 
             for width in widths {
                 let layout = prepared.fit(width: width)
-                let ctx = "seed=\(seed) w=\(width) wraps=\(wraps) maxLines=\(maxLines) align=\(alignment) text=\(styled.text.debugDescription)"
+                let ctx = "seed=\(seed) w=\(width) wraps=\(wraps) align=\(alignment) text=\(styled.text.debugDescription)"
 
                 // 1. Structural & bounds invariants.
-                if maxLines > 0 {
-                    #expect(layout.lines.count <= maxLines, "\(ctx)")
-                }
                 var cursor = 0
                 var prevTop: CGFloat = -1
                 for (li, line) in layout.lines.enumerated() {
                     #expect(line.range.lowerBound == cursor, "\(ctx) line \(li)")
-                    if !line.isTruncated {
-                        #expect(line.range.upperBound > line.range.lowerBound, "\(ctx) line \(li)")
-                    }
+                    #expect(line.range.upperBound > line.range.lowerBound, "\(ctx) line \(li)")
                     #expect(line.height > 0 && line.height.isFinite, "\(ctx) line \(li)")
                     #expect(line.width >= 0 && line.width.isFinite, "\(ctx) line \(li)")
                     #expect(line.x.isFinite, "\(ctx) line \(li)")
@@ -134,28 +120,21 @@ struct CoreTextDifferentialOracleTests {
                     prevTop = line.top
                     cursor = line.range.upperBound
 
-                    // Truncated line must never overflow availableWidth (catches trailing-space budget bug).
-                    if line.isTruncated {
-                        let msg = "truncated overflow \(line.width) > \(width): \(ctx)"
-                        #expect(line.width <= width + 0.75, "\(msg)")
-                    }
                     // Alignment x-origin invariant against current line's bidiIsRTL.
-                    if wraps, !line.isJustified, line.width <= width {
+                    if wraps, line.width <= width {
                         let expectedX: CGFloat =
                             switch alignment {
                             case .leading: 0
                             case .trailing: max(0, width - line.width)
                             case .center: max(0, (width - line.width) / 2)
-                            case .natural, .justified: line.bidiIsRTL ? max(0, width - line.width) : 0
+                            case .natural: line.bidiIsRTL ? max(0, width - line.width) : 0
                             }
                         let msg = "x=\(line.x) expected=\(expectedX) rtl=\(line.bidiIsRTL) \(ctx)"
                         #expect(abs(line.x - expectedX) <= 0.1, "\(msg)")
                     }
                 }
-                if !layout.isTruncated {
-                    let msg = "coverage gap \(cursor) != \(styled.length): \(ctx)"
-                    #expect(cursor == styled.length, "\(msg)")
-                }
+                let gap = "coverage gap \(cursor) != \(styled.length): \(ctx)"
+                #expect(cursor == styled.length, "\(gap)")
 
                 // 2. resized(toWidth:) must match fresh fit(width:) bit-for-bit.
                 let altWidth = rng.pick(widths)
@@ -259,8 +238,7 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
-    /// Core Text doesn't kern where the font, its size, or the tracking changes, in any paragraph and on any
-    /// of its lines.
+    /// Core Text doesn't kern where the font or its size changes, in any paragraph and on any of its lines.
     @Test(arguments: ["Arial", "Times New Roman", ""], [" ", "\t", " é "])
     func kerningStopsWhereTheShapeChanges(family: String, separator: String) throws {
         func font(_ size: CGFloat) -> TextFont {
@@ -268,8 +246,7 @@ struct CoreTextDifferentialOracleTests {
         }
         let shapes: [(TextFont, TextRunStyle)] = [
             (font(15), TextRunStyle()), (font(19), TextRunStyle()), (font(15), TextRunStyle()),
-            (font(15), TextRunStyle(color: .secondary)), (font(15), TextRunStyle(tracking: 2)),
-            (font(15), TextRunStyle(color: .secondary, tracking: 2)), (font(15), TextRunStyle(baselineOffset: 3)),
+            (font(15), TextRunStyle(color: .secondary)), (font(19), TextRunStyle(color: .secondary)),
         ]
         // Every run ends in the middle of a pair. A colon between digits is raised, but not beside other text.
         let lines = [
@@ -404,28 +381,6 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
-    /// However little of it shows, or however much.
-    @Test func linesAreCutLikeCoreTextCutsThemWhole() throws {
-        let font = TextTestFonts.body
-        for unit in ["i", "word ", "日本", "a" + String(repeating: "\u{301}", count: 60), "ab" + String(repeating: "\u{200B}", count: 20)] {
-            let text = String(repeating: unit, count: 6_000 / unit.utf16.count) + "x"
-            let attributes: [NSAttributedString.Key: Any] = [.init(kCTFontAttributeName as String): font.font]
-            let whole = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-            let token = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
-            for wraps in [true, false] {
-                let prepared = PreparedText(StyledText(text + "\nmore", font: font), options: .init(wraps: wraps, maximumNumberOfLines: 1))
-                for width in [40, 300, 3_000] as [CGFloat] {
-                    let cut = CTLineCreateTruncatedLine(whole, Double(width), .end, token) ?? whole
-                    let isCut = CTLineGetTypographicBounds(whole, nil, nil, nil) > Double(width)
-                    let expected = CTLineGetTypographicBounds(isCut ? cut : whole, nil, nil, nil) + (isCut ? 0 : CTLineGetTypographicBounds(token, nil, nil, nil))
-                    #expect(abs(prepared.fit(width: width).lines[0].width - expected) < 0.05, "\(unit) \(wraps) \(width)")
-                }
-                let line = prepared.fit(width: TextLayoutEngine.unboundedWidth).lines[0]
-                #expect(line.range.count == text.utf16.count, "\(unit) \(wraps)")
-            }
-        }
-    }
-
     /// Measured words are remembered for their font, which a word in two fonts has not.
     @Test func aWordInTwoFontsIsNotRemembered() {
         let (small, large) = (TextFont.system(size: 13), TextFont.system(size: 31))
@@ -499,7 +454,7 @@ struct CoreTextDifferentialOracleTests {
             // Focus on single-paragraph and multi-paragraph non-custom-shaping lines where Core Text
             // CTTypesetter gives an exact ground truth for range, visible width, and line height.
             let styled = Self.randomStyled(
-                &rng, includeLineEndings: true, allowCustomShaping: false, allowDecorations: false)
+                &rng, includeLineEndings: true, allowDecorations: false)
             let wraps = rng.int(in: 0..<3) != 0
             let prepared = PreparedText(styled, options: TextLayoutOptions(wraps: wraps))
             let ns = styled.text as NSString
@@ -618,54 +573,6 @@ struct CoreTextDifferentialOracleTests {
             }
         }
 
-        // 1b. Justified LTR link hit-testing must match rendered underline bounds (not stretched inter-word space).
-        var justified = StyledText()
-        let jLink = justified.link(url)
-        justified.append("Hello ", font: TextTestFonts.body)
-        justified.append("world", font: TextTestFonts.body, style: TextRunStyle(isUnderlined: true, linkIndex: jLink))
-        justified.append(" alpha beta gamma delta epsilon zeta eta theta iota", font: TextTestFonts.body)
-        justified.paragraphs = [StyledParagraph(start: 0, alignment: .justified)]
-        let jLayout = PreparedText(justified).fit(width: 240)
-        #expect(jLayout.lines.count >= 2)
-        let jLine0 = jLayout.lines[0]
-        let jUnderlines = jLayout.decorations(forLineAt: 0).filter { $0.kind == .underline }
-        #expect(jUnderlines.count == 1)
-        let jRect = jUnderlines[0].rect
-        let jMidY = jLine0.top + jLine0.height / 2
-        #expect(jLayout.link(at: CGPoint(x: jRect.midX, y: jMidY)) == url)
-        #expect(jLayout.link(at: CGPoint(x: jRect.minX - 2, y: jMidY)) == nil)
-        #expect(jLayout.link(at: CGPoint(x: jRect.maxX + 2, y: jMidY)) == nil)
-
-        // 1c. Truncation with >1 UTF-16 unit per point (dense zero-width spaces) must not drop visible text.
-        let zwspPrefix = String(repeating: "\u{200B}", count: 140)
-        let zwspLayout = TextLayoutEngine.layout(
-            StyledText(zwspPrefix + "Hello world\nLine 2", font: TextTestFonts.body),
-            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 1))
-        #expect(zwspLayout.isTruncated)
-        #expect(zwspLayout.lines.count == 1)
-        #expect(zwspLayout.lines[0].width > 50 && zwspLayout.lines[0].width <= 130.75)
-        // Also on a line that isn't its paragraph's first.
-        let joined = "Hello there wide x" + String(repeating: "\u{2060}", count: 140) + "Hello world and more"
-        let second = TextLayoutEngine.layout(
-            StyledText("One\n" + joined, font: TextTestFonts.body),
-            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 3)
-        ).lines
-        #expect(second.count == 3 && second[2].range.lowerBound == 21 && second[2].isTruncated)
-        #expect(second[2].width > 50 && second[2].width <= 130.75)
-        let mixed = zwspPrefix + "שלום"
-        let mixedLine = TextLayoutEngine.layout(
-            StyledText(mixed + "\nLine 2", font: TextTestFonts.body),
-            width: 130, options: TextLayoutOptions(maximumNumberOfLines: 1)
-        ).lines[0]
-        #expect(mixedLine.range == 0..<mixed.utf16.count && mixedLine.width > 20)
-        for text in ["\nLine 2", "\nשלום"] {
-            let line = TextLayoutEngine.layout(
-                StyledText(text, font: TextTestFonts.body), width: 130,
-                options: TextLayoutOptions(maximumNumberOfLines: 1)
-            ).lines[0]
-            #expect(line.range == 0..<0 && line.isTruncated)
-        }
-
         // 2. Code mode tabInterval <= 0 resolves to single-character advance identically across ASCII & non-ASCII.
         for tabInterval in [CGFloat(-8), 0, TextTestFonts.codeTabInterval] {
             let codeSamples = [
@@ -692,17 +599,14 @@ struct CoreTextDifferentialOracleTests {
             }
         }
 
-        // 3. Random pixel parity against direct CTLineDraw across scripts, CRLF, alignment, and truncation.
+        // 3. Random pixel parity against direct CTLineDraw across scripts, CRLF, and alignment.
         let pixelCases = 4 * fuzzScale
         for _ in 0..<pixelCases {
             var styled = Self.randomStyled(
-                &rng, includeLineEndings: true, allowCustomShaping: false, allowDecorations: false)
+                &rng, includeLineEndings: true, allowDecorations: false)
             let alignment = rng.pick([TextAlignment.natural, .leading, .center, .trailing])
             styled.paragraphs = [StyledParagraph(start: 0, alignment: alignment)]
-            let maxLines = rng.int(in: 0..<3) == 0 ? 2 : 0
-            let layout = PreparedText(
-                styled, options: TextLayoutOptions(maximumNumberOfLines: maxLines)
-            ).fit(width: 240)
+            let layout = PreparedText(styled).fit(width: 240)
             guard !layout.lines.isEmpty, layout.size.width > 0, layout.size.height > 0 else { continue }
             let scale = 2
             let w = Int(ceil(max(240, layout.size.width)) + 16) * scale
