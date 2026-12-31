@@ -120,19 +120,15 @@ final class DisplayImageHost {
     /// Cancels the loads nothing wants any more, and starts those in view and the nearest few others.
     func updateLoads() {
         guard let provider else { return }
-        var offscreenCount = loads.values.count { $0.task != nil && $0.priority != .visible }
-        var waiting: [(load: DisplayImageLoad, distance: CGFloat)] = []
-        for load in loads.values {
-            if let distance = load.distance {
-                // Mostly none out of view can start, and then this is quicker than sorting them.
-                if load.task == nil, distance < 0 || offscreenCount < Self.maxConcurrentOffscreenLoads {
-                    waiting.append((load, distance))
-                }
-            } else {
-                load.task?.cancel()
-                loads[load.request] = nil
-            }
+        for load in loads.values where load.distance == nil {
+            load.task?.cancel()
+            loads[load.request] = nil
         }
+        var offscreenCount = loads.values.count { $0.task != nil && $0.priority != .visible }
+        // Mostly none out of view can start, and then this is quicker than sorting them.
+        var waiting = loads.values.filter {
+            $0.task == nil && ($0.priority == .visible || offscreenCount < Self.maxConcurrentOffscreenLoads)
+        }.compactMap { load in load.distance.map { (load: load, distance: $0) } }
         waiting.sort { $0.distance < $1.distance }
         for (load, distance) in waiting {
             if distance >= 0 {

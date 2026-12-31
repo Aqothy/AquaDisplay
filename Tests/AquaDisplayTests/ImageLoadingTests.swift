@@ -245,6 +245,16 @@ struct ImageLoadingTests {
         #expect(!ahead.isEmpty && ahead != before)
     }
 
+    /// The loads that a jump cancels leave room for those ahead of where it lands.
+    @Test func aJumpStartsOtherLoadsAhead() async throws {
+        let list = try await List([Album(id: "a", keys: (0..<60).map { DisplayImageKey("\($0)") })], HeldProvider())
+        for top in [0, 3_000] as [CGFloat] {
+            list.place(at: top)
+            let ahead = list.mounter.imageHost.loads.values.filter { $0.task != nil && $0.priority != .visible }
+            #expect(ahead.count == DisplayImageHost.maxConcurrentOffscreenLoads)
+        }
+    }
+
     /// An image that failed out of view is tried again in view.
     @Test func failedImagesAreTriedAgainInView() async throws {
         let provider = HeldProvider()
