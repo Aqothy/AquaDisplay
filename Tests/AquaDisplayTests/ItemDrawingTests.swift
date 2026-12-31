@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import IOSurface
 import QuartzCore
+import Synchronization
 import Testing
 
 @testable import AquaDisplay
@@ -349,6 +350,54 @@ struct ItemDrawingTests {
         place(at: 1_100)
         #expect(regionTop == 450 && overlays.subviews.map(\.frame.minY) == [450])
         #expect(recorder.configured == ["copy"])
+    }
+
+    /// The view of wide code may have shown another item before, of another size and scrolled to another place.
+    @Test func wideCodeIsDrawnOnceWhereverTheReaderLeftIt() async throws {
+        final class Drawn: Sendable { let parts = Mutex<[String]>([]) }
+        struct Wide: DisplayItem, ScrollableRegionPreparedItem {
+            struct Code: DisplayPreparedItem {
+                let id: String, size: CGSize, drawn: Drawn
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
+                    drawn.parts.withLock { $0.append("\(id) \(clip)") }
+                }
+            }
+            let id: String, code: Code
+            var size: CGSize { CGSize(width: 400, height: code.size.height) }
+            var scrollableRegion: DisplayScrollableRegion? {
+                DisplayScrollableRegion(
+                    content: code, frame: CGRect(origin: .zero, size: size), contentWidth: code.size.width)
+            }
+            func isContentEqual(to other: any DisplayItem) -> Bool { id == other.id }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize { size }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem { self }
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
+        }
+        let (drawn, controller) = (Drawn(), DisplayController())
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 400)))
+        controller.setItems(
+            (0..<60).map { index in
+                let size = CGSize(width: 1_200 + CGFloat(index % 7) * 100, height: 80 + CGFloat(index % 5) * 30)
+                return Wide(id: "\(index)", code: Wide.Code(id: "\(index)", size: size, drawn: drawn))
+            })
+        for index in 0..<60 { controller.scrollableRegionOffsets["\(index)"] = CGFloat(index % 4) * 150 }
+        controller.attach(host)
+        let mounter = DisplayItemMounter(container: CALayer())
+        for step in 0..<12 {
+            let visible = CGRect(x: 0, y: CGFloat(step * 5 % 12) * 500, width: 400, height: 400)
+            controller.ensureVisibleItemsReady(in: visible)
+            drawn.parts.withLock { $0 = [] }
+            mounter.place(
+                controller, visible: visible, documentWidth: 400, appearance: .testAppearance, scale: 2, showsContent: true)
+            // Those out of view are drawn later.
+            let parts = drawn.parts.withLock { $0 }
+            #expect(!parts.isEmpty && Set(parts).count == parts.count)
+            let inView = Set(controller.layout.indices(overlapping: visible).map(String.init))
+            #expect(parts.allSatisfy { part in inView.contains { part.hasPrefix($0 + " ") } }, "\(step)")
+            for (id, view) in mounter.regionHost.views { #expect(view.scrollX == controller.scrollableRegionOffsets[id]) }
+        }
     }
 
     @Test func visualRevisionUpdateRefreshesOverlaysUnderSameLayoutKey() {

@@ -46,16 +46,15 @@
             if gestureRecognizer === panGestureRecognizer {
                 let now = panGestureRecognizer.location(in: self)
                 let moved = panGestureRecognizer.translation(in: self)
-                guard bounds.contains(CGPoint(x: now.x - moved.x, y: now.y - moved.y)) else {
-                    return false
-                }
+                guard !isHidden, bounds.contains(CGPoint(x: now.x - moved.x, y: now.y - moved.y)) else { return false }
             }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !isSettingOffset else { return }
             tiles.draw(columns: visibleColumns)
-            if !isSettingOffset { onReaderScroll(scrollX) }
+            onReaderScroll(scrollX)
         }
 
         /// Shows the reader's offset `x`, or as near to it as fits.
@@ -64,7 +63,8 @@
             let clamped = min(max(0, x), max(0, contentSize.width - bounds.width))
             guard abs(contentOffset.x - clamped) > ScrollableRegionTiles.minimumScrollChange else { return }
             isSettingOffset = true
-            contentOffset = CGPoint(x: clamped, y: contentOffset.y)
+            // Unlike `contentOffset`, this stops a fling.
+            setContentOffset(CGPoint(x: clamped, y: contentOffset.y), animated: false)
             isSettingOffset = false
         }
 

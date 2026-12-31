@@ -53,8 +53,9 @@
         }
 
         @objc private func horizontalClipDidScroll() {
+            guard !isSettingOffset else { return }
             tiles.draw(columns: visibleColumns)
-            if !isSettingOffset { onReaderScroll(scrollX) }
+            onReaderScroll(scrollX)
         }
 
         /// Shows the reader's offset `x`, or as near to it as fits.
