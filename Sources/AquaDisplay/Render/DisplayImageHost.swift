@@ -19,6 +19,18 @@ final class DisplayImageLoad {
     var priority: DisplayImagePriority { (distance ?? 0) < 0 ? .visible : .prefetch }
 }
 
+/// Decoding keeps a thread busy, and Swift's tasks share only a few, which streamed text needs too.
+private final class DisplayImageExecutor: TaskExecutor {
+    static let shared = DisplayImageExecutor()
+    private let queue = DispatchQueue(label: "AquaDisplay.images", attributes: .concurrent)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let isInView = job.priority.rawValue >= TaskPriority.userInitiated.rawValue
+        let job = UnownedJob(job)
+        queue.async(qos: isInView ? .userInitiated : .utility) { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+}
+
 /// Finds the images for the slots near the view: shown ones, those in the provider's cache, or loaded ones.
 @MainActor
 final class DisplayImageHost {
@@ -140,7 +152,9 @@ final class DisplayImageHost {
 
     private func start(_ load: DisplayImageLoad, provider: any DisplayImageProvider) {
         let (request, priority) = (load.request, load.priority)
-        load.task = Task.detached(priority: priority == .visible ? .userInitiated : .utility) { [weak self, weak load] in
+        load.task = Task.detached(
+            executorPreference: DisplayImageExecutor.shared, priority: priority == .visible ? .userInitiated : .utility
+        ) { [weak self, weak load] in
             // A fling can pass an image before a thread is free for it.
             guard !Task.isCancelled else { return }
             let image = await provider.loadImage(for: request, priority: priority)
