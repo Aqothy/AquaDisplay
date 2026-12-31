@@ -622,14 +622,14 @@
                 child.onScrollToVisible = element.onScrollToVisible
                 child.onPress = { [weak self, id = item.id] in
                     guard let self else { return }
-                    let rects = controller.textRects(link.range, inItem: id, scrollX: regionScrollX)
+                    let rects = controller.textRects(link.range, inItem: id)
                     openLink(link.url, at: rects.first.map { CGPoint(x: $0.midX, y: $0.midY) })
                 }
             }
         }
 
         private func screenFrame(ofText range: Range<Int>, inItem id: String) -> NSRect? {
-            let rects = controller.textRects(range, inItem: id, scrollX: regionScrollX)
+            let rects = controller.textRects(range, inItem: id)
             guard let window, !rects.isEmpty else { return nil }
             return window.convertToScreen(convert(rects.reduce(.null) { $0.union($1) }, to: nil))
         }

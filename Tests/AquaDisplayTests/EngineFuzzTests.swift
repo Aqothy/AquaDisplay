@@ -195,7 +195,7 @@ struct EngineFuzzTests {
 
             if ordered.0 != ordered.1 {
                 let colRects = controller.columnSelectionRects(
-                    from: ordered.0, to: ordered.1, scrollX: { _ in 0 })
+                    from: ordered.0, to: ordered.1)
                 #expect(!colRects.isEmpty)
                 #expect(colRects.filter(\.isStart).count <= 1)
                 #expect(colRects.filter(\.isEnd).count <= 1)

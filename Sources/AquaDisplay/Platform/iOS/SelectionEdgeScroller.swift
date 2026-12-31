@@ -31,7 +31,7 @@
             guard gesture.state == .began, let ends = list.controller.orderedSelectionEnds else { return }
             let finger = gesture.location(in: list.contentView)
             func distance(_ end: TextPosition, isLineEnd: Bool) -> CGFloat {
-                list.controller.caretRect(for: end, isLineEnd: isLineEnd, scrollX: list.contentView.scrollX)
+                list.controller.caretRect(for: end, isLineEnd: isLineEnd)
                     .map { hypot($0.midX - finger.x, $0.midY - finger.y) } ?? .infinity
             }
             // The handle under the finger moves. The other end stays on its characters while text is streamed in.
@@ -52,7 +52,7 @@
             // Also when that didn't scroll: a list that follows its end moves the text by itself.
             guard
                 let focus = list.controller.textPosition(
-                    atDocumentPoint: gesture.location(in: list.contentView), scrollX: list.contentView.scrollX),
+                    atDocumentPoint: gesture.location(in: list.contentView)),
                 focus != fixed
             else { return }
             list.controller.setSelection(DisplaySelection(anchor: fixed, focus: focus))

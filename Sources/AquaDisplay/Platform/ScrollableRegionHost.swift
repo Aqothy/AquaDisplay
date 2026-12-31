@@ -15,8 +15,6 @@ final class ScrollableRegionHost {
 
     init(container: DisplayPlatformView) { self.container = container }
 
-    func scrollX(ofItem id: String) -> CGFloat { views[id]?.scrollX ?? 0 }
-
     func show(_ region: DisplayScrollableRegion, of entry: PreparedEntry, at origin: CGPoint, _ placement: Placement) {
         let id = entry.itemID
         let view = views[id] ?? spare.popLast() ?? DisplayScrollableRegionView(frame: .zero)

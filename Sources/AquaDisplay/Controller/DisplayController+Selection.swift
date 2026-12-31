@@ -57,29 +57,20 @@ extension DisplayController {
     ///
     /// If `point` lands on a non-selectable item or whitespace, snaps to the end of the nearest
     /// selectable item above it, or the start of the nearest selectable item below it.
-    ///
-    /// - Parameters:
-    ///   - point: Hit point in document coordinates.
-    ///   - scrollX: Closure returning the current horizontal scroll offset of a nested
-    ///     ``DisplayScrollableRegion`` by item ID.
-    public func textPosition(
-        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> TextPosition? {
-        nearestPosition(to: point, scrollX: scrollX) { $0.textOffset(closestTo: $1) }
+    public func textPosition(atDocumentPoint point: CGPoint) -> TextPosition? {
+        nearestPosition(to: point) { $0.textOffset(closestTo: $1) }
     }
 
-    /// The position of the character drawn at `point`, or nearest to it. ``textPosition(atDocumentPoint:scrollX:)``
+    /// The position of the character drawn at `point`, or nearest to it. ``textPosition(atDocumentPoint:)``
     /// is after the character on its far half.
-    func characterPosition(atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }) -> TextPosition? {
-        nearestPosition(to: point, scrollX: scrollX) { $0.characterOffset(at: $1) }
+    func characterPosition(atDocumentPoint point: CGPoint) -> TextPosition? {
+        nearestPosition(to: point) { $0.characterOffset(at: $1) }
     }
 
-    private func nearestPosition(
-        to point: CGPoint, scrollX: (String) -> CGFloat, offset: (any SelectablePreparedItem, CGPoint) -> Int?
-    ) -> TextPosition? {
+    private func nearestPosition(to point: CGPoint, offset: (any SelectablePreparedItem, CGPoint) -> Int?) -> TextPosition? {
         guard let index = layout.indexClosest(to: point) else { return nil }
         if isSelectable(at: index),
-            let pos = position(inItemAt: index, point: point, scrollX: scrollX, offset: offset)
+            let pos = position(inItemAt: index, point: point, offset: offset)
         {
             return pos
         }
@@ -95,61 +86,51 @@ extension DisplayController {
         return nil
     }
 
-    func localPoint(
-        for point: CGPoint, inItemAt index: Int, entry: PreparedEntry,
-        scrollX: (String) -> CGFloat, strict: Bool
-    ) -> CGPoint? {
+    func localPoint(for point: CGPoint, inItemAt index: Int, entry: PreparedEntry, strict: Bool) -> CGPoint? {
         let frame = layout.frame(forItemAt: index)
         var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
         if let region = entry.scrollableRegion,
             local.y >= region.frame.minY, local.y <= region.frame.maxY
         {
             if strict, local.x < region.frame.minX || local.x > region.frame.maxX { return nil }
-            local.x += scrollX(items[index].id)
+            local.x += scrollX(of: region, inItem: entry.itemID)
         }
         return local
     }
 
     private func position(
-        inItemAt index: Int, point: CGPoint, scrollX: (String) -> CGFloat,
+        inItemAt index: Int, point: CGPoint,
         offset: (any SelectablePreparedItem, CGPoint) -> Int? = { $0.textOffset(closestTo: $1) }
     ) -> TextPosition? {
         guard let entry = preparedCache[items[index].id],
             let s = entry.content as? any SelectablePreparedItem,
-            let local = localPoint(
-                for: point, inItemAt: index, entry: entry, scrollX: scrollX, strict: false),
+            let local = localPoint(for: point, inItemAt: index, entry: entry, strict: false),
             let offset = offset(s, local)
         else { return nil }
         return TextPosition(itemID: items[index].id, offset: offset)
     }
 
     /// The text of the item at `point`, and `point` in its coordinates.
-    func textItem(
-        at point: CGPoint, scrollX: (String) -> CGFloat
-    ) -> (index: Int, content: any SelectablePreparedItem, point: CGPoint)? {
+    func textItem(at point: CGPoint) -> (index: Int, content: any SelectablePreparedItem, point: CGPoint)? {
         guard let index = layout.index(at: point), let entry = preparedCache[items[index].id],
             let content = entry.content as? any SelectablePreparedItem,
-            let local = localPoint(for: point, inItemAt: index, entry: entry, scrollX: scrollX, strict: true)
+            let local = localPoint(for: point, inItemAt: index, entry: entry, strict: true)
         else { return nil }
         return (index, content, local)
     }
 
     /// Returns a ``TextPosition`` only when `point` falls directly over selectable glyphs or a
     /// segment's explicit `hitRect`, or `nil` in margins and non-selectable items.
-    func strictTextPosition(
-        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> TextPosition? {
-        guard let hit = textItem(at: point, scrollX: scrollX), isSelectable(at: hit.index),
+    func strictTextPosition(atDocumentPoint point: CGPoint) -> TextPosition? {
+        guard let hit = textItem(at: point), isSelectable(at: hit.index),
             let offset = hit.content.strictTextOffset(at: hit.point)
         else { return nil }
         return TextPosition(itemID: items[hit.index].id, offset: offset)
     }
 
     /// Returns the link URL at `point` in document coordinates, or `nil` if no link covers `point`.
-    public func link(
-        atDocumentPoint point: CGPoint, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> URL? {
-        textItem(at: point, scrollX: scrollX).flatMap { $0.content.link(at: $0.point) }
+    public func link(atDocumentPoint point: CGPoint) -> URL? {
+        textItem(at: point).flatMap { $0.content.link(at: $0.point) }
     }
 
     /// Returns the item ID and item-local point at `point` in document coordinates, or `nil` if
@@ -398,10 +379,8 @@ extension DisplayController {
     }
 
     /// `position` moved up or down by lines at the same `x`. Past the first or last line, it is where the text starts or ends.
-    func positionVertically(
-        from position: TextPosition, lineOffset: Int, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> TextPosition? {
-        guard let start = caretRect(for: position, scrollX: scrollX) else { return nil }
+    func positionVertically(from position: TextPosition, lineOffset: Int) -> TextPosition? {
+        guard let start = caretRect(for: position) else { return nil }
         let isUp = lineOffset < 0
         var (moved, line) = (position, start)
         for _ in 0..<abs(lineOffset) {
@@ -420,11 +399,11 @@ extension DisplayController {
                 if let length, preparedCache[id] == nil { return TextPosition(itemID: id, offset: isUp ? length : 0) }
                 guard
                     let hit = length == 0
-                        ? TextPosition(itemID: id, offset: 0) : textPosition(atDocumentPoint: point, scrollX: scrollX)
+                        ? TextPosition(itemID: id, offset: 0) : textPosition(atDocumentPoint: point)
                 else { continue }
-                if let caret = caretRect(for: hit, scrollX: scrollX), caret.minY < y, y < caret.maxY {
+                if let caret = caretRect(for: hit), caret.minY < y, y < caret.maxY {
                     (moved, line) = (hit, caret)
-                } else if let caret = caretRect(for: hit, isLineEnd: true, scrollX: scrollX), caret.minY < y, y < caret.maxY {
+                } else if let caret = caretRect(for: hit, isLineEnd: true), caret.minY < y, y < caret.maxY {
                     // The end of a wrapped line is the start of the next one, where its caret would be drawn.
                     (moved, line) = (self.position(from: hit, offset: -1) ?? hit, caret)
                 }
@@ -462,9 +441,7 @@ extension DisplayController {
 
     /// Returns per-line selection highlight rectangles in document coordinates between ordered
     /// positions `start` and `end`, clipped to any nested ``DisplayScrollableRegion`` viewports.
-    public func selectionRects(
-        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> [CGRect] {
+    public func selectionRects(from start: TextPosition, to end: TextPosition) -> [CGRect] {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
         else { return [] }
@@ -472,18 +449,13 @@ extension DisplayController {
         let endBound = (index: last, offset: end.offset)
         var result: [CGRect] = []
         for i in first...last where isSelectable(at: i) {
-            result.append(
-                contentsOf: selectionRects(
-                    inItemAt: i, start: startBound, end: endBound, scrollX: scrollX))
+            result += selectionRects(inItemAt: i, start: startBound, end: endBound)
         }
         return result
     }
 
-    func selectionRects(
-        inItemAt index: Int, start: (index: Int, offset: Int), end: (index: Int, offset: Int),
-        scrollX: (String) -> CGFloat
-    ) -> [CGRect] {
-        guard let (content, dx, region) = selectableContent(ofItemAt: index, scrollX: scrollX),
+    func selectionRects(inItemAt index: Int, start: (index: Int, offset: Int), end: (index: Int, offset: Int)) -> [CGRect] {
+        guard let (content, dx, region) = selectableContent(ofItemAt: index),
             let len = selectableLength(ofItemAt: index)
         else { return [] }
         let (from, to) = (
@@ -504,16 +476,14 @@ extension DisplayController {
         return result
     }
 
-    func hasSelectionRect(
-        near point: CGPoint, tolerance: CGFloat = 2, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> Bool {
+    func hasSelectionRect(near point: CGPoint, tolerance: CGFloat = 2) -> Bool {
         guard let ends = orderedSelection(), ends.start != ends.end else { return false }
         let probe = CGRect(
             x: point.x - tolerance, y: point.y - tolerance,
             width: tolerance * 2, height: tolerance * 2)
         for i in layout.indices(overlapping: probe)
         where i >= ends.start.index && i <= ends.end.index && isSelectable(at: i) {
-            if selectionRects(inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX)
+            if selectionRects(inItemAt: i, start: ends.start, end: ends.end)
                 .contains(where: { $0.insetBy(dx: -tolerance, dy: -tolerance).contains(point) })
             {
                 return true
@@ -526,15 +496,13 @@ extension DisplayController {
     /// empty array when no selection is active.
     ///
     /// Pass `fullWidth: true` for coalesced column bands (used by iOS selection geometry).
-    public func currentSelectionRects(
-        scrollX: (String) -> CGFloat = { _ in 0 }, fullWidth: Bool = false
-    ) -> [CGRect] {
+    public func currentSelectionRects(fullWidth: Bool = false) -> [CGRect] {
         guard let sel = selection, !sel.isEmpty, let anchorFirst = isBefore(sel.anchor, sel.focus)
         else { return [] }
         let (start, end) = anchorFirst ? (sel.anchor, sel.focus) : (sel.focus, sel.anchor)
         return fullWidth
-            ? columnSelectionRects(from: start, to: end, scrollX: scrollX).map(\.rect)
-            : selectionRects(from: start, to: end, scrollX: scrollX)
+            ? columnSelectionRects(from: start, to: end).map(\.rect)
+            : selectionRects(from: start, to: end)
     }
 
     /// Returns the caret rectangle in document coordinates for `position`, or `nil` if the item is
@@ -542,11 +510,9 @@ extension DisplayController {
     ///
     /// Where a line wraps, its end and the start of the next line are the same position. The caret is
     /// at the start of the next line, or with `isLineEnd` at the end of the line that wraps.
-    public func caretRect(
-        for position: TextPosition, isLineEnd: Bool = false, scrollX: (String) -> CGFloat = { _ in 0 }
-    ) -> CGRect? {
+    public func caretRect(for position: TextPosition, isLineEnd: Bool = false) -> CGRect? {
         guard let i = itemIndex.index(for: position.itemID),
-            let (content, dx, _) = selectableContent(ofItemAt: i, scrollX: scrollX)
+            let (content, dx, _) = selectableContent(ofItemAt: i)
         else { return nil }
         if isLineEnd, let end = content.lineEnd(at: position.offset) {
             return end.caret.offsetBy(dx: dx, dy: layout.frame(forItemAt: i).minY)
@@ -554,9 +520,7 @@ extension DisplayController {
         return caretRect(at: position.offset, ofItemAt: i, in: content, dx: dx)
     }
 
-    func caretRect(
-        at offset: Int, ofItemAt index: Int, in content: any SelectablePreparedItem, dx: CGFloat
-    ) -> CGRect? {
+    func caretRect(at offset: Int, ofItemAt index: Int, in content: any SelectablePreparedItem, dx: CGFloat) -> CGRect? {
         let frame = layout.frame(forItemAt: index)
         guard let local = content.caretRect(for: offset) else {
             return selectableLength(ofItemAt: index) == 0
@@ -567,18 +531,18 @@ extension DisplayController {
 
     /// The prepared text of a selectable item, where its x-coordinates start in the document, and the
     /// region it scrolls in, if any.
-    func selectableContent(
-        ofItemAt index: Int, scrollX: (String) -> CGFloat
-    ) -> (content: any SelectablePreparedItem, dx: CGFloat, region: CGRect?)? {
+    func selectableContent(ofItemAt index: Int) -> (content: any SelectablePreparedItem, dx: CGFloat, region: CGRect?)? {
         guard isSelectable(at: index), let entry = preparedCache[items[index].id],
             let content = entry.content as? any SelectablePreparedItem
         else { return nil }
         let frame = layout.frame(forItemAt: index)
-        let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion?.frame
-        return (
-            content, frame.minX - (region != nil ? scrollX(entry.itemID) : 0),
-            region?.offsetBy(dx: frame.minX, dy: frame.minY)
-        )
+        guard let region = entry.scrollableRegion else { return (content, frame.minX, nil) }
+        return (content, frame.minX - scrollX(of: region, inItem: entry.itemID), region.frame.offsetBy(dx: frame.minX, dy: frame.minY))
+    }
+
+    /// How far the reader scrolled `region`, as far as it goes at this width.
+    private func scrollX(of region: DisplayScrollableRegion, inItem id: String) -> CGFloat {
+        min(max(0, scrollableRegionOffsets[id] ?? 0), max(0, region.contentWidth - region.frame.width))
     }
 
     func isBefore(_ a: TextPosition, _ b: TextPosition) -> Bool? {
@@ -678,9 +642,7 @@ extension DisplayController {
         return selectableText(of: item, at: index, context: context)
     }
 
-    private func selectableText(
-        of item: any SelectableDisplayItem, at index: Int, context: DisplayContext
-    ) -> String? {
+    private func selectableText(of item: any SelectableDisplayItem, at index: Int, context: DisplayContext) -> String? {
         currentSelectablePrepared(id: item.id, at: index)?.selectableString ?? item.selectableText(context: context)
     }
 

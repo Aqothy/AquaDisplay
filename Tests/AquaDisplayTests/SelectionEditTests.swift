@@ -356,16 +356,17 @@ struct SelectionEditTests {
         for (id, moves) in [("text", 0.0), ("code", 25.0)] {
             let (start, end) = (TextPosition(itemID: id, offset: 5), TextPosition(itemID: id, offset: 9))
             let caret = try #require(controller.caretRect(for: start))
-            let scrolled = try #require(controller.caretRect(for: start, scrollX: { _ in 25 }))
+            controller.scrollableRegionOffsets[id] = 25
+            let scrolled = try #require(controller.caretRect(for: start))
             #expect(scrolled == caret.offsetBy(dx: -moves, dy: 0))
             let point = CGPoint(x: scrolled.minX + 1, y: scrolled.midY)
-            #expect(controller.textPosition(atDocumentPoint: point, scrollX: { _ in 25 }) == start)
-            let highlight = try #require(controller.columnSelectionRects(from: start, to: end, scrollX: { _ in 25 }).first)
+            #expect(controller.textPosition(atDocumentPoint: point) == start)
+            let highlight = try #require(controller.columnSelectionRects(from: start, to: end).first)
             #expect(abs(highlight.rect.minX - scrolled.minX) < 0.01)
         }
         // Text scrolled out of the block is not highlighted beside it.
         let all = controller.selectionRects(
-            from: TextPosition(itemID: "code", offset: 0), to: TextPosition(itemID: "code", offset: 200), scrollX: { _ in 25 })
+            from: TextPosition(itemID: "code", offset: 0), to: TextPosition(itemID: "code", offset: 200))
         #expect(!all.isEmpty && all.allSatisfy { $0.minX >= 0 && $0.maxX <= 200 })
     }
 

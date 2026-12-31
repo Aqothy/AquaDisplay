@@ -56,7 +56,6 @@
     final class DisplayTextInputView: UIView, UITextInput {
         weak var controller: DisplayController?
         weak var overlaysView: UIView?
-        var scrollX: (String) -> CGFloat = { _ in 0 }
         var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         var onTapItem: ((String, CGPoint) -> Bool)?
         var onOpenLink: ((URL, CGPoint) -> Void)?
@@ -155,7 +154,7 @@
             case .up, .down:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
-                    from: start, lineOffset: direction == .up ? -offset : offset, scrollX: scrollX
+                    from: start, lineOffset: direction == .up ? -offset : offset
                 ).map { DisplayTextPosition($0) }
             @unknown default:
                 return self.position(from: position, offset: offset)
@@ -227,26 +226,26 @@
         func firstRect(for range: UITextRange) -> CGRect {
             guard let range = range as? DisplayTextRange, let controller else { return .null }
             return controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, scrollX: scrollX, firstOnly: true
+                from: range.from.position, to: range.to.position, firstOnly: true
             ).first?.rect
-                ?? controller.caretRect(for: range.from.position, scrollX: scrollX)
+                ?? controller.caretRect(for: range.from.position)
                 ?? .null
         }
 
         func caretRect(for position: UITextPosition) -> CGRect {
             guard let position = position as? DisplayTextPosition else { return .null }
-            return controller?.caretRect(for: position.position, isLineEnd: position.isLineEnd, scrollX: scrollX) ?? .null
+            return controller?.caretRect(for: position.position, isLineEnd: position.isLineEnd) ?? .null
         }
 
         func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
             guard let range = range as? DisplayTextRange, let controller else { return [] }
-            return controller.columnSelectionRects(from: range.from.position, to: range.to.position, scrollX: scrollX)
+            return controller.columnSelectionRects(from: range.from.position, to: range.to.position)
                 .map(DisplaySelectionRect.init)
         }
 
         func closestPosition(to point: CGPoint) -> UITextPosition? {
-            guard let controller, let position = controller.textPosition(atDocumentPoint: point, scrollX: scrollX) else { return nil }
-            let caret = controller.caretRect(for: position, scrollX: scrollX)
+            guard let controller, let position = controller.textPosition(atDocumentPoint: point) else { return nil }
+            let caret = controller.caretRect(for: position)
             return DisplayTextPosition(position, isLineEnd: caret.map { point.y < $0.minY } ?? false)
         }
 
@@ -268,7 +267,7 @@
         }
 
         func characterRange(at point: CGPoint) -> UITextRange? {
-            guard let controller, let position = controller.characterPosition(atDocumentPoint: point, scrollX: scrollX),
+            guard let controller, let position = controller.characterPosition(atDocumentPoint: point),
                 let cluster = controller.characterRange(around: position)
             else { return nil }
             return DisplayTextRange(from: cluster.anchor, to: cluster.focus)
@@ -490,7 +489,7 @@
                     old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
                     ?? DisplayAccessibilityRow(accessibilityContainer: self)
                 row.url = link.url
-                let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
+                let rects = controller.textRects(link.range, inItem: item.id)
                 let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
                 row.accessibilityFrameInContainerSpace = frame
                 row.accessibilityLabel = link.text

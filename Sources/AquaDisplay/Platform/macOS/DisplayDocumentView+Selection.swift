@@ -144,7 +144,7 @@
                         controller.setSelection(nil)
                         let point = convert(event.locationInWindow, from: nil)
                         if let url = controller.link(
-                            atDocumentPoint: point, scrollX: regionScrollX)
+                            atDocumentPoint: point)
                         {
                             openURL(url)
                         }
@@ -201,8 +201,8 @@
 
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            let linkURL = controller.link(atDocumentPoint: point, scrollX: regionScrollX)
-            let isOnText = controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil
+            let linkURL = controller.link(atDocumentPoint: point)
+            let isOnText = controller.strictTextPosition(atDocumentPoint: point) != nil
             if isOnText, !isSelected(at: point) {
                 controller.setSelection(wordRange(at: point))
             }
@@ -257,13 +257,13 @@
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil,
+            if controller.strictTextPosition(atDocumentPoint: point) != nil,
                 !isSelected(at: point), let word = wordRange(at: point)
             {
                 let text = controller.text(from: word.anchor, to: word.focus)
                 guard !text.isEmpty else { return }
                 let anchor =
-                    controller.selectionRects(from: word.anchor, to: word.focus, scrollX: regionScrollX)
+                    controller.selectionRects(from: word.anchor, to: word.focus)
                     .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
                 showDefinition(for: NSAttributedString(string: text), at: anchor)
                 return
@@ -336,12 +336,12 @@
 
         private func updateCursor(at point: CGPoint) {
             // The address of a link, as a text view shows it. AppKit asks for a new tool tip only once the last was removed. One the app has set stays.
-            let address = controller.link(atDocumentPoint: point, scrollX: regionScrollX)?.absoluteString
+            let address = controller.link(atDocumentPoint: point)?.absoluteString
             if toolTip == nil || toolTip == linkToolTip, toolTip != address {
                 linkToolTip = toolTip == nil ? address : nil
                 toolTip = linkToolTip
             }
-            let isOnText = controller.textItem(at: point, scrollX: regionScrollX).map {
+            let isOnText = controller.textItem(at: point).map {
                 controller.isSelectable(at: $0.index) && $0.content.containsSelectablePoint($0.point)
             }
             (address != nil ? NSCursor.pointingHand : isOnText == true ? .iBeam : .arrow).set()
@@ -387,16 +387,12 @@
 
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
-        func regionScrollX(_ itemID: String) -> CGFloat {
-            mounter.regionHost.scrollX(ofItem: itemID)
-        }
-
         private func textPosition(at point: CGPoint) -> TextPosition? {
-            controller.textPosition(atDocumentPoint: point, scrollX: regionScrollX)
+            controller.textPosition(atDocumentPoint: point)
         }
 
         private func characterPosition(at point: CGPoint) -> TextPosition? {
-            controller.characterPosition(atDocumentPoint: point, scrollX: regionScrollX)
+            controller.characterPosition(atDocumentPoint: point)
         }
 
         private func wordRange(at point: CGPoint) -> DisplaySelection? {
@@ -415,13 +411,13 @@
         }
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {
-            controller.hasSelectionRect(near: point, scrollX: regionScrollX)
+            controller.hasSelectionRect(near: point)
         }
     }
 
     extension DisplayDocumentView: @MainActor NSViewContentSelectionInfo {
         public var selectionAnchorRect: NSRect {
-            controller.currentSelectionRects(scrollX: regionScrollX).first ?? .null
+            controller.currentSelectionRects().first ?? .null
         }
     }
 

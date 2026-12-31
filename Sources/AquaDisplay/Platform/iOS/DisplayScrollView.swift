@@ -79,7 +79,6 @@
             contentView.overlaysView = overlaysView
             tapDelegate.overlaysView = overlaysView
             contentView.onOpenLink = { [weak self] in self?.openLink($0, at: $1) }
-            contentView.scrollX = mounter.regionHost.scrollX
             alwaysBounceVertical = true
             showsHorizontalScrollIndicator = false
             keyboardDismissMode = .interactive
@@ -324,8 +323,7 @@
         }
 
         private func currentSelectionRects() -> [CGRect] {
-            controller.currentSelectionRects(
-                scrollX: mounter.regionHost.scrollX, fullWidth: true)
+            controller.currentSelectionRects(fullWidth: true)
         }
 
         private func notifySelectionGeometryIfChanged() {
@@ -468,9 +466,9 @@
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
-            let link = controller.link(atDocumentPoint: point, scrollX: mounter.regionHost.scrollX)
+            let link = controller.link(atDocumentPoint: point)
             // UIKit shows or hides the menu there.
-            if link == nil, controller.hasSelectionRect(near: point, scrollX: mounter.regionHost.scrollX) { return }
+            if link == nil, controller.hasSelectionRect(near: point) { return }
             if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
             {
