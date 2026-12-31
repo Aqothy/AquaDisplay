@@ -43,19 +43,19 @@ extension ReaderInputTests {
                 let index = try #require(controller.index(forItemID: a.itemID))
                 for granularity in [UITextGranularity.word, .sentence] {
                     for direction in [UITextDirection.storage(.forward), .storage(.backward)] {
-                        let unit = input.rangeEnclosingPosition(from, with: granularity, inDirection: direction)
+                        let unit = input.tokenizer.rangeEnclosingPosition(from, with: granularity, inDirection: direction)
                         if let unit = unit as? DisplayTextRange {
                             #expect(unit.from.position.itemID == a.itemID && unit.to.position.itemID == a.itemID)
                             #expect(input.compare(unit.from, to: from) != .orderedDescending)
                             #expect(input.compare(unit.to, to: from) != .orderedAscending)
                         }
-                        let edge = input.position(from: from, toBoundary: granularity, inDirection: direction)
+                        let edge = input.tokenizer.position(from: from, toBoundary: granularity, inDirection: direction)
                         if let edge = edge as? DisplayTextPosition { #expect(edge.position.itemID == a.itemID) }
                         // At the item's own end in this direction, a word or sentence always stops.
                         let isBackward = direction == .storage(.backward)
                         if a.offset == (isBackward ? 0 : controller.selectableLength(ofItemAt: index)) {
-                            #expect(input.isPosition(from, atBoundary: granularity, inDirection: direction))
-                            #expect(!input.isPosition(from, withinTextUnit: granularity, inDirection: direction))
+                            #expect(input.tokenizer.isPosition(from, atBoundary: granularity, inDirection: direction))
+                            #expect(!input.tokenizer.isPosition(from, withinTextUnit: granularity, inDirection: direction))
                         }
                     }
                 }

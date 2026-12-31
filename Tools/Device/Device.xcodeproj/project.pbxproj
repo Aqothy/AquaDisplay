@@ -25,7 +25,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		A1000000000000000000003C /* A link to the text tests' copy */ = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (HardText.swift, ); target = A10000000000000000000031; };
+		A1000000000000000000003C /* Links to the text tests' copies */ = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (AppleText.swift, HardText.swift, ); target = A10000000000000000000031; };
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
