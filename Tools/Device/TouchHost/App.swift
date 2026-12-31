@@ -427,8 +427,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        window = UIWindow(windowScene: scene)
-        window?.rootViewController = ListController(mode: UserDefaults.standard.string(forKey: "mode") ?? "plain")
+        window = Window(windowScene: scene)
+        let mode = UserDefaults.standard.string(forKey: "mode") ?? "plain"
+        window?.rootViewController = ["text", "apple"].contains(mode) ? TextController(mode: mode) : ListController(mode: mode)
         window?.makeKeyAndVisible()
     }
 }

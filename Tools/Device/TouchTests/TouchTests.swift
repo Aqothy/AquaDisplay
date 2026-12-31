@@ -196,6 +196,91 @@ import XCTest
         XCTAssertEqual(state("following"), "true")
     }
 
+    /// The same random touches select, scroll, and show the menu as in Apple's own text view. SEED repeats a run.
+    func testTouchesDoWhatAppleDoes() {
+        let seed = ProcessInfo.processInfo.environment["SEED"].flatMap(UInt64.init) ?? .random(in: 0..<1_000_000)
+        var (random, touches) = (seed, [Touch]())
+        open("text")
+        let ours = (0..<10).map { _ in
+            let touch = randomTouch(&random)
+            touches.append(touch)
+            return look(after: touch)
+        }
+        open("apple")
+        for (touch, ours) in zip(touches, ours) {
+            let apples = look(after: touch)
+            XCTAssertEqual(ours.shown, apples.shown, "SEED=\(seed) \(touch)")
+            XCTAssertEqual(ours.top, apples.top, accuracy: 7, "SEED=\(seed) \(touch)")
+            // A drag can begin to scroll a frame later. From there on the same touches are on other words.
+            if ours.top != apples.top { break }
+        }
+    }
+
+    private struct Touch {
+        var taps = 0
+        var duration: TimeInterval = 0
+        let start: CGPoint
+        var end: CGPoint?
+    }
+
+    private func open(_ mode: String) {
+        app.launchArguments = ["-mode", mode]
+        app.launch()
+        wait(for: "ready=true")
+    }
+
+    private func numbers(_ key: String) -> [Double] { state(key).split(separator: ",").compactMap { Double($0) } }
+
+    private func randomTouch(_ random: inout UInt64) -> Touch {
+        let copy = app.menuItems["Copy"]
+        let menu = copy.exists ? copy.frame.insetBy(dx: 0, dy: -30) : .null
+        func isFree(_ point: CGPoint) -> Bool {
+            (200...700).contains(point.y) && (menu.isNull || !(menu.minY...menu.maxY).contains(point.y))
+        }
+        func points(_ key: String) -> [CGPoint] {
+            let numbers = numbers(key)
+            return stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
+        }
+        func pick(_ count: Int) -> Int {
+            random = random &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(random >> 33) % count
+        }
+        let places = points("places").filter(isFree)
+        let (start, end) = (places[pick(places.count)], places[pick(places.count)])
+        let handles = points("handles")
+        switch pick(8) {
+        case 0: return Touch(taps: 1, start: start)
+        case 1: return Touch(taps: 2, start: start)
+        case 2: return Touch(duration: 0.8, start: start)
+        case 3: return Touch(duration: 0.8, start: start, end: end)
+        case 4...6 where !handles.isEmpty:
+            // UIKit does it a few points apart in its own view once a handle passes the other one, and hides the menu there if
+            // the handle stays where it was.
+            let isLast = pick(2) == 1
+            var handle = handles[isLast ? 1 : 0]
+            let ends = places.filter { abs($0.y - handle.y) > 80 && (isLast ? $0.y > handles[0].y : $0.y < handles[1].y) }
+            handle.y += isLast ? 14 : -14
+            if isFree(handle), !ends.isEmpty { return Touch(duration: 0.1, start: handle, end: ends[pick(ends.count)]) }
+        default: break
+        }
+        return Touch(start: start, end: end)
+    }
+
+    private func look(after touch: Touch) -> (shown: String, top: Double) {
+        func at(_ point: CGPoint) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+        }
+        if let end = touch.end {
+            at(touch.start).press(forDuration: touch.duration, thenDragTo: at(end), withVelocity: .slow, thenHoldForDuration: 0.2)
+        } else if touch.taps == 0 {
+            at(touch.start).press(forDuration: touch.duration)
+        } else {
+            touch.taps == 1 ? at(touch.start).tap() : at(touch.start).doubleTap()
+        }
+        wait(for: "ready=true")
+        return ("selected \(state("selected")), menu \(app.menuItems["Copy"].exists)", numbers("top")[0])
+    }
+
     func testFlingsDropNoFrames() {
         show("scroll")
         for _ in 0..<8 { app.swipeUp(velocity: .fast) }

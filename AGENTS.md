@@ -11,4 +11,4 @@
 - `make bench` before removing or rewriting a fast path.
 - Prefer a simulator to the connected iPhone, which someone uses. Only it can show late frames and memory, and one run is enough: a test that needs a second run is a bug.
 
-Accessibility must be what Apple's own views give, on both platforms, as UI tests and agents drive apps through it too. What a row shows, it must also tell VoiceOver: compare with `NSTextField` or `UILabel` in a test. After a change to rows, overlays, scrolling, or what they tell it, run `make voiceover` and `make mac`, which use the real VoiceOver.
+Accessibility must be what Apple's own views give, on both platforms, as UI tests and agents drive apps through it too. What a row shows, it must also tell VoiceOver: compare with `NSTextField` or `UILabel` in a test. After a change to rows, overlays, scrolling, or what they tell it, run `make voiceover` and `make mac`, which use the real VoiceOver. After a change to gestures or selection on iOS, run `make touches`.
