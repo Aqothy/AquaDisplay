@@ -69,11 +69,36 @@ final class FontTable: @unchecked Sendable {
         var tables: [CacheKey: [FontTable]] = [:]
     }
 
-    /// The characters of a word, then zeros. Eight bytes at once are quicker to hash.
-    typealias Word = SIMD4<UInt64>
-    static let maxWordLength = 16
-    /// At most 1 MB for each font.
-    private static let maxWords = 8_192
+    /// How Core Text sets a few characters among those around them.
+    struct Piece {
+        let range: Range<Int>
+        /// How much wider the line gets by each of them, and by those around them.
+        let advances: [CGFloat]
+        let metrics: LineFontMetrics
+        /// From where the first of them starts on the baseline.
+        let ink: CGRect
+        let isInOneFont: Bool
+
+        /// Of the characters in `range` of `text`.
+        init(_ range: Range<Int>, of text: NSAttributedString) {
+            self.range = range
+            let line = CTLineCreateWithAttributedString(text)
+            var advances = [CGFloat](repeating: 0, count: text.length)
+            FontTable.forEachGlyph(of: line) { index, _, advance in advances[index] += advance }
+            self.advances = advances
+            metrics = LineBreaker.metrics(of: line, in: range)
+            ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                .offsetBy(dx: -advances[..<range.lowerBound].reduce(0, +), dy: 0)
+            isInOneFont = CFArrayGetCount(CTLineGetGlyphRuns(line)) == 1
+        }
+    }
+
+    /// Characters, then zeros. Eight bytes at once are quicker to hash.
+    typealias Key = SIMD4<UInt64>
+    static let maxKeyLength = 16
+    static let maxPieceLength = 64
+    /// About 1 MB for each font at most.
+    private static let maxPieces = 4_096
     private static let maxCachedFonts = 128
     private static let cache = Mutex(CacheState())
     private static let printableASCII: Range<UInt16> = 0x20..<0x7F
@@ -87,18 +112,21 @@ final class FontTable: @unchecked Sendable {
     /// What any of them paints, from where it starts on the baseline.
     let letterInk: CGRect
     let pairs: Pairs?
-    private let words = Mutex<[Word: LineSize]>([:])
+    private let pieces = Mutex<[Key: Piece]>([:])
 
-    /// What Core Text measures for `word`, kept as most words come again.
-    func size(of word: Word, measure: () -> LineSize) -> LineSize {
-        if let size = words.withLock({ $0[word] }) { return size }
-        let size = measure()
-        words.withLock { words in
-            if words.count == Self.maxWords { words.removeAll(keepingCapacity: true) }
-            words[word] = size
+    /// What Core Text measures for `key`, kept as most come again.
+    func piece(_ key: Key, measure: () -> Piece) -> Piece {
+        if let piece = pieces.withLock({ $0[key] }) { return piece }
+        let piece = measure()
+        pieces.withLock { pieces in
+            if pieces.count == Self.maxPieces { pieces.removeAll(keepingCapacity: true) }
+            pieces[key] = piece
         }
-        return size
+        return piece
     }
+
+    /// Whether the width of a character only depends on the next one. A line break has none.
+    func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0] != nil || TextLayoutEngine.endsLine(unit) }
 
     static func table(for font: TextFont) -> FontTable { table(for: font.font) }
 
@@ -133,25 +161,33 @@ final class FontTable: @unchecked Sendable {
         letterWidths = [CGFloat](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + advances.map(\.width) + [0]
         let first = advances[0].width
         columnWidth = hasAll && first > 0 && advances.allSatisfy { abs($0.width - first) <= 0.01 } ? first : 0
-        pairs = hasAll && columnWidth == 0 ? Self.measurePairs(of: font, glyphs) : nil
+        pairs = !hasAll ? nil : columnWidth > 0 ? Pairs(columnWidth) : Self.measurePairs(of: font, glyphs, advances.map(\.width))
     }
 
     /// How wide Core Text sets each ASCII character before each other one. Every pair is measured once, as Core Text looks
     /// through all the kerning of the system's font for each letter.
     struct Pairs {
-        private var widths = [CGFloat](repeating: 0, count: (printableASCII.count + 1) * printableASCII.count)
-        /// Characters whose width depends on the ones on both sides. The system's font raises a colon between digits.
-        var dependsOnBoth = [Bool](repeating: false, count: Int(printableASCII.upperBound))
+        private var widths: [CGFloat]
 
-        /// Before a line break if `next` is 0x1F, as some fonts kern that too.
-        subscript(letter: Int, next: Int) -> CGFloat {
-            get { widths[(next - 0x1F) * printableASCII.count + letter - 0x20] }
-            set { widths[(next - 0x1F) * printableASCII.count + letter - 0x20] = newValue }
+        init(_ width: CGFloat = 0) { widths = Array(repeating: width, count: (printableASCII.count + 2) * printableASCII.count) }
+
+        /// `next` is 0 for none. Returns `nil` if the width also depends on other characters.
+        subscript(letter: UInt16, next: UInt16) -> CGFloat? {
+            guard printableASCII.contains(letter), next < printableASCII.upperBound else { return nil }
+            let width = widths[Self.index(letter, next)]
+            return width.isNaN ? nil : width
+        }
+
+        mutating func set(_ letter: UInt16, _ next: UInt16, _ width: CGFloat) { widths[Self.index(letter, next)] = width }
+
+        /// Some fonts kern letters before a line break too, for which there is one column.
+        private static func index(_ letter: UInt16, _ next: UInt16) -> Int {
+            (next == 0 ? 0 : max(Int(next), 0x1F) - 0x1E) * printableASCII.count + Int(letter) - 0x20
         }
     }
 
     /// `nil` if the font draws some of them together, as "fi".
-    private static func measurePairs(of font: CTFont, _ glyphs: [CGGlyph]) -> Pairs? {
+    private static func measurePairs(of font: CTFont, _ glyphs: [CGGlyph], _ widths: [CGFloat]) -> Pairs? {
         // A return keeps a pair apart from the next. Each line stays below the length from which Core Text sets text in parts.
         var pairs = Pairs()
         let ascii = Array(printableASCII)
@@ -161,13 +197,20 @@ final class FontTable: @unchecked Sendable {
             let (advances, isOther) = set(units, font, glyphs)
             if isOther.contains(true) { return nil }
             for index in stride(from: 0, to: units.count, by: 3) {
-                pairs[Int(units[index]), Int(units[index + 1])] = advances[index]
-                pairs[Int(units[index + 1]), 0x1F] = advances[index + 1]
+                pairs.set(units[index], units[index + 1], advances[index])
+                pairs.set(units[index + 1], 0x0D, advances[index + 1])
             }
         }
+        for (letter, width) in zip(ascii, widths) { pairs.set(letter, 0, width) }
+        // The system's font raises a colon between digits, so its width depends on both sides, and theirs on it.
         var units: [UInt16] = []
         for a in "0Aa".utf16 { for b in ascii { for c in "0Aa".utf16 { units += [a, b, c, 0x0D] } } }
-        for (unit, isOther) in zip(units, set(units, font, glyphs).isOther) where isOther { pairs.dependsOnBoth[Int(unit)] = true }
+        for (unit, isOther) in zip(units, set(units, font, glyphs).isOther) where isOther {
+            for other in [0, 0x0D] + ascii {
+                pairs.set(unit, other, .nan)
+                if other >= 0x20 { pairs.set(other, unit, .nan) }
+            }
+        }
         return pairs
     }
 
@@ -179,21 +222,26 @@ final class FontTable: @unchecked Sendable {
             NSAttributedString(
                 string: String(decoding: units, as: UTF16.self),
                 attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
-        var (widths, isOther) = ([CGFloat](repeating: 0, count: units.count), units.map { $0 >= 0x20 })
+        var (advances, isOther) = ([CGFloat](repeating: 0, count: units.count), units.map { $0 >= 0x20 })
+        forEachGlyph(of: line) { index, glyph, advance in
+            guard units[index] >= 0x20 else { return }
+            advances[index] += advance
+            isOther[index] = glyph != glyphs[Int(units[index] - 0x20)]
+        }
+        return (advances, isOther)
+    }
+
+    private static func forEachGlyph(of line: CTLine, _ body: (_ index: Int, _ glyph: CGGlyph, _ advance: CGFloat) -> Void) {
         for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
             let count = CTRunGetGlyphCount(run)
             var advances = [CGSize](repeating: .zero, count: count)
             var indices = [CFIndex](repeating: 0, count: count)
-            var set = [CGGlyph](repeating: 0, count: count)
+            var glyphs = [CGGlyph](repeating: 0, count: count)
             CTRunGetAdvances(run, CFRange(), &advances)
             CTRunGetStringIndices(run, CFRange(), &indices)
-            CTRunGetGlyphs(run, CFRange(), &set)
-            for (glyph, index) in indices.enumerated() where units[index] >= 0x20 {
-                widths[index] += advances[glyph].width
-                isOther[index] = set[glyph] != glyphs[Int(units[index] - 0x20)]
-            }
+            CTRunGetGlyphs(run, CFRange(), &glyphs)
+            for glyph in 0..<count { body(indices[glyph], glyphs[glyph], advances[glyph].width) }
         }
-        return (widths, isOther)
     }
 
     @inline(__always)

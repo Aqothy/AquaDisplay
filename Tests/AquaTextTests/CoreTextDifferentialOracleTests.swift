@@ -441,14 +441,15 @@ struct CoreTextDifferentialOracleTests {
         #expect(abs(CTLineGetTypographicBounds(line, nil, nil, nil) - plain) < 0.05)
     }
 
-    /// Text as models write it, whose words are mostly added up: Core Text ends each line there too and sets it as wide.
+    /// Text as models write it, whose letters are mostly added up: Core Text ends each line there too and sets it as large.
     @Test(arguments: 0..<UInt64(4))
-    func linesOfAddedUpWordsAreThoseOfCoreText(seed: UInt64) {
+    func linesOfAddedUpLettersAreThoseOfCoreText(seed: UInt64) {
         var rng = TextTestRNG(seed: seed)
         let words = [
             "the", "features.", "To", "AVATAR", "Yes,", "offline", "model-backed", "**Auto-approve**", "12:45", "v2:3", "}", "}", "})", "]", "{",
             "[", "\"name\":", "\"!go\",", "(./tools/permissions.md),", "https://example.com/a?b=c", "it’s", "“curly”—dash", "café", "…", "--flag",
             "a/b", "$5", "100%", "=", "// note", "aB3x9Q_kaB3x9Q_kaB3x9Q_kaB3x9Q_k", " ", "XML", "code", "server", "first",
+            "T:AV", "TA”—AVATAR", "x → y", "👍", "👩🏽‍💻🚀", "Привет,", "日本語。", "한국어", "กู้", "हिन्दी",
         ]
         let fonts =
             [13, 15, 28].map { TextFont.system(size: $0) }
@@ -467,19 +468,22 @@ struct CoreTextDifferentialOracleTests {
             for _ in 0..<4 {
                 let width = CGFloat(rng.int(in: 40..<500))
                 let lines = prepared.fit(width: width).lines
-                var expected: [(range: Range<Int>, width: Double)] = []
+                var expected: [(range: Range<Int>, line: CTLine)] = []
                 for (range, typesetter) in paragraphs {
                     var start = 0
                     while start < range.count {
                         let length = CTTypesetterSuggestLineBreak(typesetter, start, width)
                         let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: length))
-                        expected.append((range.lowerBound + start..<range.lowerBound + start + length, LineBreaker.visibleWidth(of: line)))
+                        expected.append((range.lowerBound + start..<range.lowerBound + start + length, line))
                         start += length
                     }
                 }
                 #expect(lines.map(\.range) == expected.map(\.range), "width \(width), \(text.text.debugDescription)")
                 for (line, expected) in zip(lines, expected) where line.range == expected.range {
-                    #expect(abs(line.width - expected.width) < 0.02, "\(string.substring(with: NSRange(line.range)).debugDescription), width \(width)")
+                    let isAsLarge =
+                        abs(line.width - LineBreaker.visibleWidth(of: expected.line)) < 0.02
+                        && line.height == LineBreaker.metrics(of: expected.line).lineHeight
+                    #expect(isAsLarge, "\(string.substring(with: NSRange(line.range)).debugDescription), width \(width)")
                 }
             }
         }
