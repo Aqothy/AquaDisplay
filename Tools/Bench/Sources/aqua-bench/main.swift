@@ -164,16 +164,6 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
         measure("prepare+layout 6000-char unbroken run", iterations: 20) {
             sink &+= TextLayoutEngine.layout(unbroken, width: 400).lines.count
         }
-        let attributed = NSMutableAttributedString()
-        for n in 0..<400 {
-            var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.red]
-            if n % 3 == 0 { attributes[.backgroundColor] = NSColor.yellow }
-            if n % 5 == 0 { attributes[.link] = URL(string: "https://example.com/\(n)")! }
-            attributed.append(NSAttributedString(string: "word\(n) 👍🏽 ", attributes: attributes))
-        }
-        measure("StyledText(attributedString:) 400 runs", iterations: 200) {
-            sink &+= StyledText(attributedString: attributed, defaultFont: .system()).runs.count
-        }
         let base = StyledText(paragraph + String(repeating: " café 👍🏽 naïve", count: 300), font: .system())
         let grown = StyledText(paragraph + String(repeating: " café 👍🏽 naïve", count: 300) + " more", font: .system())
         let before = TextLayoutEngine.layout(base, width: 500)

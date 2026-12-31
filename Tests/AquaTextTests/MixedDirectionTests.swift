@@ -120,7 +120,7 @@ struct MixedDirectionTests {
             let native = view.selectionRects(for: try #require(view.selectedTextRange)).map(\.rect).filter { $0.width > 0 }
         #endif
         #expect(!native.isEmpty && gaps(native) < 0.5)
-        let rects = TextLayoutEngine.layout(StyledText(attributedString: text, defaultFont: .system()), width: Self.width)
+        let rects = TextLayoutEngine.layout(StyledText(text, font: .system()), width: Self.width)
             .selectionRects(for: selected.location..<NSMaxRange(selected))
         #expect(rects.count > 4 && gaps(rects) == 0)
     }

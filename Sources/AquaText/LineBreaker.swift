@@ -178,7 +178,7 @@ struct LineBreaker {
         // A word wider than the line is parted between any two letters.
         if end == start { return units[line.end - 1] < 0x7F && units[line.end] < 0x7F ? line : nil }
         end = adjusted(end, from: start, limit: limit)
-        return end == word.start ? word : addUp(start..<end, room: .infinity).map { (end, $0.line.size) }
+        return end == word.start ? (end, word.size) : addUp(start..<end, room: .infinity).map { (end, $0.line.size) }
     }
 
     /// Where the line from `start` ends if the character at `offset` doesn't fit: after it if that is a space, or else at the

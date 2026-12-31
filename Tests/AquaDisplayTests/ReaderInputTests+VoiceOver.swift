@@ -76,7 +76,7 @@ extension ReaderInputTests {
         }
         let rig = await Self.makeRig(
             texts.enumerated().map {
-                TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+                TextItem(id: "\($0)", styledText: StyledText($1, font: .system(size: 14)))
             })
         defer { rig.detach() }
         var opened: [URL] = []
@@ -138,7 +138,7 @@ extension ReaderInputTests {
             rig.controller.setItems(
                 [GatedItem(id: "top", height: 300)]
                     + texts.enumerated().map {
-                        TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+                        TextItem(id: "\($0)", styledText: StyledText($1, font: .system(size: 14)))
                     })
         }
         // Below the view, and in it, where rows are prepared at once.
@@ -413,7 +413,7 @@ extension ReaderInputTests {
         @Test
         func voiceOverFindsTheLinkThatItIsOn() async throws {
             let text = NSAttributedString(string: "link", attributes: [.link: "https://example.com"])
-            let styled = StyledText(attributedString: text, defaultFont: .system(size: 14))
+            let styled = StyledText(text, font: .system(size: 14))
             func rows(_ range: Range<Int>) -> [TextItem] { range.map { TextItem(id: "r\($0)", styledText: styled) } }
             let rig = await Self.makeRig(rows(0..<4))
             defer { rig.detach() }
@@ -508,9 +508,7 @@ extension ReaderInputTests {
         /// Backward too, from any row or link, and a row that is only one link opens it.
         @Test
         func theLinkRotorGoesBothWays() async throws {
-            let link = StyledText(
-                attributedString: NSAttributedString(string: "go", attributes: [.link: "https://a.b"]),
-                defaultFont: .system())
+            let link = StyledText(NSAttributedString(string: "go", attributes: [.link: "https://a.b"]), font: .system())
             let rig = await Self.makeRig([
                 TextItem(id: "0", text: "none"), TextItem(id: "1", styledText: link), TextItem(id: "2", text: "none"),
                 TextItem(id: "3", styledText: link),

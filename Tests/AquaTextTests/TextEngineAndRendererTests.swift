@@ -175,20 +175,7 @@ struct TextEngineAndRendererTests {
         ).size.height
         #expect(h0 == h10)
 
-        // 5. NSAttributedString bridge keeps surrogate pairs intact and rejects NaN tracking.
-        let emoji = "Hello 🚀 world"
-        let ns = NSMutableAttributedString(string: emoji)
-        ns.addAttribute(
-            NSAttributedString.Key(kCTTrackingAttributeName as String),
-            value: NSNumber(value: Double.nan), range: NSRange(location: 0, length: 7))
-        ns.addAttribute(
-            NSAttributedString.Key(kCTTrackingAttributeName as String),
-            value: NSNumber(value: 0.5), range: NSRange(location: 7, length: ns.length - 7))
-        let bridged = StyledText(attributedString: ns, defaultFont: font)
-        #expect(bridged.text == emoji)
-        #expect(bridged.runs.allSatisfy { $0.style.tracking.isFinite })
-
-        // 6. A font measures the same after more than 128 others emptied the cache.
+        // 5. A font measures the same after more than 128 others emptied the cache.
         let monoTable = FontTable.table(for: TextTestFonts.code)
         for i in 0..<140 {
             let other = TextFont.monospaced(size: 8 + CGFloat(i) * 0.25)

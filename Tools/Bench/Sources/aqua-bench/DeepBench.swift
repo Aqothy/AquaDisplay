@@ -125,7 +125,7 @@ import Foundation
         }
     }
 
-    // 7. StyledText.setTabInterval, TextDiff 5k runs, StyledText(attributedString:) plain
+    // 7. StyledText.setTabInterval, TextDiff 5k runs
     do {
         var styled = StyledText()
         var ranges: [NSRange] = []
@@ -148,17 +148,6 @@ import Foundation
         let l2 = PreparedText(grown, previous: l1.prepared).fit(width: 600)
         measure("TextDiff.unchangedHeight 2k runs", iterations: 200, rounds: 9) {
             sink &+= Int(TextDiff.unchangedHeight(l1, l2))
-        }
-
-        let plainAttr = NSMutableAttributedString()
-        for i in 0..<500 {
-            plainAttr.append(
-                NSAttributedString(
-                    string: "Line \(i) with ordinary styled text without paragraph style.\n",
-                    attributes: [.foregroundColor: i % 2 == 0 ? NSColor.labelColor : NSColor.secondaryLabelColor]))
-        }
-        measure("StyledText(attr:) 500 lines no paraStyle", iterations: 20, rounds: 9) {
-            sink &+= StyledText(attributedString: plainAttr, defaultFont: bodyFont).runs.count
         }
     }
 
