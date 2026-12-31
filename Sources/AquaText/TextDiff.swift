@@ -6,8 +6,8 @@ public enum TextDiff {
     /// Returns the height in points from the top of `before` and `after` whose rendered pixels are
     /// guaranteed to be identical.
     ///
-    /// Returns `.infinity` when every line is the same. Otherwise ends above everything the first differing line can paint, including accents past its top. So it is
-    /// negative when those can rise into what is above the text.
+    /// Returns `.infinity` when every line is the same. Otherwise ends above everything the first differing line can
+    /// paint, including accents past its top. So it is negative when those can rise into what is above the text.
     public static func unchangedHeight(_ before: TextLayout, _ after: TextLayout) -> CGFloat {
         if before.prepared === after.prepared && before.availableWidth == after.availableWidth {
             return .infinity

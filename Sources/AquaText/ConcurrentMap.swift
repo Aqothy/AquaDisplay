@@ -15,7 +15,17 @@ package func concurrentMap<T: Sendable, R>(_ input: [T], _ transform: @Sendable 
     }
 }
 
-/// Does so for `seconds` at most. What takes longer is `nil`, and goes to `late` once it is done, on another thread.
+/// Does the first, and as many of the others as it can start within `seconds`.
+package func concurrentMap<T: Sendable, R>(
+    _ input: [T], startingWithin seconds: Double, _ transform: @Sendable (T) -> R
+) -> [R] {
+    let end = ContinuousClock.now + .seconds(seconds)
+    return concurrentMap(Array(input.enumerated())) {
+        $0.offset == 0 || ContinuousClock.now < end ? transform($0.element) : nil
+    }.compactMap { $0 }
+}
+
+/// Does all for `seconds` at most. What takes longer is `nil`, and goes to `late` once it is done, on another thread.
 package func concurrentMap<T: Sendable, R: Sendable>(
     _ input: [T], for seconds: Double, _ transform: @escaping @Sendable (T) -> R, late: @escaping @Sendable (R) -> Void
 ) -> [R?] {

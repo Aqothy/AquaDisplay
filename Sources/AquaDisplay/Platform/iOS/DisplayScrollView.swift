@@ -318,7 +318,7 @@
             prepareItemsInView()
         }
 
-        /// Without waiting for the layout pass, before which the queue would lay them out too.
+        /// Without waiting for the layout pass, before which they would be laid out in the background too.
         private func prepareItemsInView() {
             guard hasResolvedAppearance, isContentVisible else { return }
             controller.ensureVisibleItemsReady(in: visibleRect)
