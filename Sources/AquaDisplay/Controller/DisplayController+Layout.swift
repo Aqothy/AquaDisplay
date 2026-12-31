@@ -268,17 +268,20 @@ extension DisplayController {
     }
 
     func setViewportWidth(_ newViewportWidth: CGFloat) {
-        let clamped = max(0, newViewportWidth)
-        guard clamped != viewportWidth else { return }
-        let (oldWidth, wasEmpty) = (viewportWidth, itemWidth == 0)
-        viewportWidth = clamped
-        layout.setViewportWidth(clamped)
+        guard max(0, newViewportWidth) != viewportWidth else { return }
+        setColumn(maxWidth: layout.maxWidth, padding: layout.horizontalPadding, viewportWidth: newViewportWidth)
+    }
+
+    func setColumn(maxWidth: CGFloat?, padding: CGFloat, viewportWidth: CGFloat) {
+        let oldWidth = itemWidth
+        (layout.maxWidth, layout.horizontalPadding) = (maxWidth, padding)
+        layout.setViewportWidth(viewportWidth)
         defer { adjusting { host?.setDocumentHeight(layout.totalHeight) } }
         if itemWidth == 0 {
             measuredItemSizes = [:]
-        } else if wasEmpty, isAwaitingInitialAlignment {
+        } else if oldWidth == 0, isAwaitingInitialAlignment {
             applyRememberedSizesIfMatching()
-        } else if layout.columnWidth(for: oldWidth) == layout.columnWidth(for: clamped) {
+        } else if itemWidth == oldWidth {
             requestPlacement()
         } else {
             measuredItemSizes = [:]

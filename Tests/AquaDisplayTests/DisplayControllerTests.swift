@@ -636,7 +636,8 @@ struct DisplayControllerTests {
         controller.setLayout(ListLayout(maxWidth: 400, horizontalPadding: 20))
         #expect(controller.preparedCount == 3 && controller.hasMeasuredSizes)
         controller.setLayout(ListLayout(maxWidth: 300))
-        #expect(controller.preparedCount == 0 && !controller.hasMeasuredSizes)
+        // They keep showing until they are laid out again, as with another width of the view.
+        #expect(!controller.hasMeasuredSizes && controller.preparedEntry(forItemAt: 0)?.key != controller.currentKey(forItemAt: 0))
     }
 
     @Test func selectionEndsThatAreNotPreparedHaveNoHandles() {

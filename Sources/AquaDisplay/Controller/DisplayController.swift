@@ -83,7 +83,7 @@ public final class DisplayController {
     /// When `nil`, ``environmentDidChange()`` automatically increments ``DisplayAppearance/themeVersion``.
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
     /// Most recent viewport width in points applied to ``layout``.
-    @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
+    public var viewportWidth: CGFloat { layout.viewportWidth }
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
     /// How many seconds a scroll waits for the layout of what comes into view. Only a huge message takes longer, and is
@@ -194,39 +194,10 @@ public final class DisplayController {
     /// Changes the width and padding of the column, and keeps prepared items that are still as wide.
     public func setLayout(_ newLayout: ListLayout) {
         updating {
-            var next = newLayout
-            next.setViewportWidth(viewportWidth)
-            let currentWidth = effectiveViewportWidth
-            let constraint = next.constraint(forViewportWidth: currentWidth)
-            let newConstraint = next.constraint(forViewportWidth: viewportWidth)
-            var reusedSizes: [String: CGSize] = [:]
-            for (index, item) in items.enumerated() {
-                guard let entry = preparedCache[item.id] else { continue }
-                let expectedKey = LayoutKey(
-                    contentVersion: itemVersions[index], constraint: newConstraint,
-                    themeVersion: appearance.themeVersion)
-                if viewportWidth > 0, entry.key == expectedKey {
-                    reusedSizes[item.id] = entry.size
-                } else {
-                    // The new layout estimates this item. Kept, the entry would turn current again
-                    // when the width returns to its constraint, and nothing would replace the estimate.
-                    preparedCache.remove(item.id)
-                }
-            }
-            measuredItemSizes = reusedSizes
-            changeGeometry {
-                let current = items
-                let sizes = current.map { item in
-                    reusedSizes[item.id] ?? item.estimatedSize(for: constraint, context: context)
-                }
-                next.replaceSizes(in: 0..<next.count, with: sizes)
-                layout = next
-            }
-            applyRememberedSizesIfMatching()
+            keepingLine { setColumn(maxWidth: newLayout.maxWidth, padding: newLayout.horizontalPadding, viewportWidth: viewportWidth) }
             requestWork()
         }
     }
-
     func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
         return appearanceProvider?(baseWithTheme) ?? baseWithTheme
