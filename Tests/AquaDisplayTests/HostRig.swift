@@ -290,7 +290,8 @@ final class HostRig {
         if c.selection == nil, c.backfill != .idle { pending.append("backfill \(c.backfill)") }
         if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
         // Bands in view are drawn before they show; ones just outside may still be drawing.
-        if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
+        if bands.contains(where: { ($0.isPending || $0.isLate) && !$0.isCurrent }) { pending.append("bands") }
+        if !c.lateItems.isEmpty { pending.append("late items") }
         if !view.mounter.imageHost.loads.isEmpty { pending.append("images") }
         return pending.joined(separator: ", ")
     }

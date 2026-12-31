@@ -148,6 +148,7 @@
 
         private var clip: NSClipView? { enclosingScrollView?.contentView }
         public var scale: CGFloat { max(1, window?.backingScaleFactor ?? 2) }
+        public var maximumFramesPerSecond: Int { window?.screen?.maximumFramesPerSecond ?? 60 }
         /// Display P3 or sRGB, whichever is as wide as the display's own space. Core Animation reads the space of every
         /// band it is given on the main thread, which takes 50 times longer for a display's profile than for a name.
         public var colorSpace: CGColorSpace {
@@ -459,7 +460,7 @@
             isPlacingItems = true
             defer { isPlacingItems = false }
             if isContentVisible {
-                controller.ensureVisibleItemsReady(in: clip.documentVisibleRect)
+                controller.ensureVisibleItemsReady(in: clip.documentVisibleRect, within: controller.layoutBudget)
             }
             attachItemsLayer()
             updateSelectionColor()

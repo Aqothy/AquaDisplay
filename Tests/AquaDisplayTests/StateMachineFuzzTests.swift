@@ -246,7 +246,7 @@ struct StateMachineFuzzTests {
     }
 
     private static func replay(
-        _ actions: [Action], pinsToEnd: Bool
+        _ actions: [Action], pinsToEnd: Bool, isAlwaysLate: Bool
     ) async -> String? {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
         host.deliversFrameTicks = true
@@ -257,6 +257,7 @@ struct StateMachineFuzzTests {
                 concurrency: 2,
                 scrollBehavior: ScrollBehavior(
                     anchorEdge: pinsToEnd ? .bottom : .top, pinsToEnd: pinsToEnd)))
+        if isAlwaysLate { controller.frameShare = 0 }
         controller.attach(host)
         func progress() -> (isShown: Bool, urgent: Int, backfill: Int, state: DisplayController.BackfillState) {
             (
@@ -299,7 +300,7 @@ struct StateMachineFuzzTests {
             let visible = CGRect(
                 x: 0, y: host.viewportTop - vp.topInset, width: vp.size.width, height: vp.size.height)
             if host.isContentVisible {
-                controller.ensureVisibleItemsReady(in: visible)
+                controller.ensureVisibleItemsReady(in: visible, within: controller.layoutBudget)
             }
             mounter.invalidate()
             mounter.place(
@@ -549,7 +550,7 @@ struct StateMachineFuzzTests {
             let inboxEmpty = controller.layoutInbox.state.withLock { $0.items.isEmpty && !$0.isDrainScheduled }
             let quiet =
                 inboxEmpty && !controller.hasPendingInboxDrain && controller.activity == .idle
-                && !host.needsFrameUpdates
+                && !host.needsFrameUpdates && controller.lateItems.isEmpty
                 && controller.backfill == .idle && controller.deferredBackfillResults.isEmpty
                 && (controller.items.isEmpty || !controller.isAwaitingInitialAlignment)
             if quiet {
@@ -582,10 +583,10 @@ struct StateMachineFuzzTests {
 
     /// Delta-debugging shrinker: reduces a failing trace to a minimal reproducing subsequence.
     private static func shrink(
-        _ actions: [Action], pinsToEnd: Bool
+        _ actions: [Action], pinsToEnd: Bool, isAlwaysLate: Bool
     ) async -> (minimal: [Action], error: String) {
         var current = actions
-        var lastError = await replay(current, pinsToEnd: pinsToEnd) ?? "unknown"
+        var lastError = await replay(current, pinsToEnd: pinsToEnd, isAlwaysLate: isAlwaysLate) ?? "unknown"
         var chunk = max(1, current.count / 2)
         while chunk >= 1 {
             var i = 0
@@ -594,7 +595,7 @@ struct StateMachineFuzzTests {
                 let end = min(current.count, i + chunk)
                 var candidate = current
                 candidate.removeSubrange(i..<end)
-                if let err = await replay(candidate, pinsToEnd: pinsToEnd) {
+                if let err = await replay(candidate, pinsToEnd: pinsToEnd, isAlwaysLate: isAlwaysLate) {
                     current = candidate
                     lastError = err
                     shrunk = true
@@ -610,12 +611,14 @@ struct StateMachineFuzzTests {
     @Test(arguments: 0..<6)
     func controllerStateMachineFuzzAndConvergence(seed: UInt64) async {
         let pinsToEnd = seed.isMultiple(of: 2)
+        // No frame waits for anything while the reader scrolls.
+        let isAlwaysLate = seed >= 4
         let actions = Self.generateActions(seed: seed, count: 60 * fuzzScale)
-        if let error = await Self.replay(actions, pinsToEnd: pinsToEnd) {
-            let (minimal, shrunkError) = await Self.shrink(actions, pinsToEnd: pinsToEnd)
+        if let error = await Self.replay(actions, pinsToEnd: pinsToEnd, isAlwaysLate: isAlwaysLate) {
+            let (minimal, shrunkError) = await Self.shrink(actions, pinsToEnd: pinsToEnd, isAlwaysLate: isAlwaysLate)
             Issue.record(
                 """
-                StateMachineFuzz failed (seed=\(seed), pinsToEnd=\(pinsToEnd)):
+                StateMachineFuzz failed (seed=\(seed), pinsToEnd=\(pinsToEnd), isAlwaysLate=\(isAlwaysLate)):
                 Original: \(error)
                 Shrunk (\(minimal.count) steps): \(shrunkError)
                 Trace: \(minimal.map { String(describing: $0) }.joined(separator: " -> "))

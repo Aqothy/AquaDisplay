@@ -136,6 +136,7 @@
         }
 
         public var scale: CGFloat { max(1, traitCollection.displayScale) }
+        public var maximumFramesPerSecond: Int { window?.windowScene?.screen.maximumFramesPerSecond ?? 60 }
         public var colorSpace: CGColorSpace {
             DisplayRasterizer.colorSpace(isWideGamut: traitCollection.displayGamut == .P3)
         }
@@ -336,7 +337,7 @@
         /// Without waiting for the layout pass, before which the queue would lay them out too.
         private func prepareItemsInView() {
             guard hasResolvedAppearance, isContentVisible else { return }
-            controller.ensureVisibleItemsReady(in: visibleRect)
+            controller.ensureVisibleItemsReady(in: visibleRect, within: controller.layoutBudget)
         }
 
         public func setNeedsFrameUpdates(_ needed: Bool) {

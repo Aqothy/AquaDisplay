@@ -128,6 +128,13 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
+    /// The part of a frame that its layout can take while the reader scrolls, and its drawing.
+    @ObservationIgnored var frameShare = 0.5
+    struct FrameBudgets { var layout, drawing: FrameBudget? }
+    /// Those of the current frame.
+    @ObservationIgnored var frameBudgets = FrameBudgets()
+    /// The items that are being laid out for a frame that didn't wait for them.
+    @ObservationIgnored var lateItems: Set<String> = []
     static let fallbackViewportWidth: CGFloat = 600
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4
