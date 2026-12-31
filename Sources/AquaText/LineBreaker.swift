@@ -333,10 +333,9 @@ struct LineBreaker {
             options.wraps ? 0 : size.columnWidth ?? addUp(range, room: .infinity)?.line.size.columnWidth ?? 0
         lines.append(
             TextLine(
-                top: top, baseline: baseline, height: height, x: x, width: size.width, range: range,
-                paragraphIndex: paragraphIndex, gapAbove: gap, isParagraphStart: isFirst,
-                endsWithNewline: endsLine(range.upperBound), hasInlineDecorations: paragraph.hasInlineDecorations,
-                columnWidth: columnWidth, bidiIsRTL: isRTL))
+                top: top, baseline: baseline, height: height, x: x, width: size.width, columnWidth: columnWidth,
+                start: Int32(range.lowerBound), end: Int32(range.upperBound), endsWithNewline: endsLine(range.upperBound),
+                hasInlineDecorations: paragraph.hasInlineDecorations, bidiIsRTL: isRTL))
     }
 
     static func visibleWidth(of line: CTLine, isRTL: Bool = false) -> Double {

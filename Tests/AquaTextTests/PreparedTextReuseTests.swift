@@ -66,7 +66,7 @@ struct PreparedTextReuseTests {
         a.lines.elementsEqual(b.lines) {
             $0.range == $1.range && abs($0.width - $1.width) < 0.02 && abs($0.x - $1.x) < 0.02 && $0.height == $1.height
                 && abs($0.top - $1.top) < 0.02 && abs($0.baseline - $1.baseline) < 0.02 && $0.endsWithNewline == $1.endsWithNewline
-                && $0.paragraphIndex == $1.paragraphIndex && $0.bidiIsRTL == $1.bidiIsRTL && $0.columnWidth == $1.columnWidth
+                && $0.bidiIsRTL == $1.bidiIsRTL && $0.columnWidth == $1.columnWidth
         }
     }
 }

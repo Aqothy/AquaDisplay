@@ -72,7 +72,7 @@ struct TextEngineAndRendererTests {
         let layout = TextLayoutEngine.layout(styled, width: width, options: TextLayoutOptions(lineSpacing: 3))
         #expect(layout.lines.first?.top == 0)
         for (above, line) in zip(layout.lines, layout.lines.dropFirst()) {
-            let spacing = line.isParagraphStart ? styled.paragraphs[line.paragraphIndex].spacingBefore : 0
+            let spacing = styled.paragraphs.first { $0.start == line.range.lowerBound }?.spacingBefore ?? 0
             #expect(abs(line.top - (above.top + above.height + 3 + spacing)) < 0.01)
         }
         let last = try #require(layout.lines.last)
@@ -100,7 +100,7 @@ struct TextEngineAndRendererTests {
             style: TextRunStyle(
                 color: .primary, backgroundColor: .token(pillToken), backgroundCornerRadius: 6))
         let layout = TextLayoutEngine.layout(styled, width: 400)
-        let decorations = layout.decorations
+        let decorations = layout.decorations(forLineAt: 0)
         #expect(decorations.count == 1)
         #expect(decorations.first?.kind == .background(cornerRadius: 6))
         #expect(decorations.first?.color == .token(pillToken))

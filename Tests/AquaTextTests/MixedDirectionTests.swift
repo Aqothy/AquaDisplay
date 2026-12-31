@@ -57,7 +57,7 @@ struct MixedDirectionTests {
         /// `UITextView` puts the caret before a line break after the last word, also where that is inside the line, and
         /// that at a wrapped line's start before its first word.
         private static func isElsewhereOnIOS(_ offset: Int, in line: TextLine) -> Bool {
-            line.endsWithNewline && offset == line.range.upperBound - 1 || !line.isParagraphStart && offset == line.range.lowerBound
+            line.endsWithNewline && offset == line.range.upperBound - 1 || offset > 0 && offset == line.range.lowerBound
         }
         private typealias NativeFont = UIFont
         @MainActor private final class Native {

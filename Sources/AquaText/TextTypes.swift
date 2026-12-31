@@ -121,32 +121,20 @@ public struct TextRunStyle: Hashable, Sendable {
     var isDecorated: Bool { backgroundColor != nil || isUnderlined || isStruck || linkIndex != nil || attachment != nil }
 }
 
-/// A resolved inline decoration rectangle in a ``TextLayout``'s top-down coordinate space.
-public struct TextDecoration: Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
+/// A background, an underline, or a strikethrough in a ``TextLayout``.
+struct TextDecoration {
+    enum Kind: Equatable {
         case background(cornerRadius: CGFloat)
         case underline
         case strikethrough
     }
 
-    public let kind: Kind
-    /// Frame in layout coordinates (origin at top-left, y increasing downward).
-    public let rect: CGRect
-    public var color: TextColor?
+    let kind: Kind
+    /// In layout coordinates.
+    let rect: CGRect
+    let color: TextColor?
 
-    public init(kind: Kind, rect: CGRect, color: TextColor? = nil) {
-        self.kind = kind
-        self.rect = rect
-        self.color = color
-    }
-
-    /// `true` for backgrounds painted behind glyphs, `false` for underlines and strikethroughs.
-    public var isBehindText: Bool {
-        switch kind {
-        case .background: true
-        case .underline, .strikethrough: false
-        }
-    }
+    var isBehindText: Bool { if case .background = kind { true } else { false } }
 }
 
 /// Paragraph-level layout geometry starting at a UTF-16 offset in a ``StyledText``.
@@ -176,8 +164,6 @@ public struct StyledParagraph: Equatable, Sendable {
     }
 }
 
-// Packed, as a live resize rebuilds all lines of a long paragraph every frame. Geometry that feeds glyph positions
-// stays CGFloat; heights and gaps are whole or small values that Float holds exactly.
 /// Geometry and metadata for one laid-out line inside a ``TextLayout``.
 ///
 /// Coordinates are top-down in points (y increases downward), and ``range`` is in UTF-16 code units.
@@ -185,6 +171,7 @@ public struct TextLine: Equatable, Sendable {
     public let top: CGFloat
     /// Baseline y-coordinate measured from the layout's top edge, in points.
     public let baseline: CGFloat
+    public let height: CGFloat
     /// Leading x-coordinate of the line's glyphs, including indent and alignment offset.
     public let x: CGFloat
     /// Visible width in points, excluding trailing whitespace.
@@ -192,64 +179,17 @@ public struct TextLine: Equatable, Sendable {
     /// The width of each character if all are equally wide, as in most lines of code, or 0. Then a place on the line
     /// needs no Core Text, which takes half a second for a line of 1 MB.
     let columnWidth: CGFloat
-    private let packedHeight: Float
-    private let packedGapAbove: Float
-    private let start: Int32
-    private let end: Int32
-    private let packedParagraphIndex: Int32
-    private let flags: UInt8
-
-    private static let paragraphStartFlag: UInt8 = 1
-    private static let newlineFlag: UInt8 = 2
-    private static let inlineDecorationsFlag: UInt8 = 4
-    private static let rtlFlag: UInt8 = 8
-
-    public var height: CGFloat { CGFloat(packedHeight) }
-    /// Vertical gap inserted above this line (paragraph spacing or line spacing), in points.
-    public var gapAbove: CGFloat { CGFloat(packedGapAbove) }
-    /// UTF-16 code unit range in ``PreparedText/text`` covered by this line.
-    public var range: Range<Int> { Int(start)..<Int(end) }
-    public var paragraphIndex: Int { Int(packedParagraphIndex) }
-    public var isParagraphStart: Bool { flags & Self.paragraphStartFlag != 0 }
-    var endsWithNewline: Bool { flags & Self.newlineFlag != 0 }
-    var hasInlineDecorations: Bool { flags & Self.inlineDecorationsFlag != 0 }
-    // Passed to CTParagraphStyle when shaping wrapped continuation lines standalone.
-    /// Resolved base writing direction for this line (`true` for right-to-left).
-    var bidiIsRTL: Bool { flags & Self.rtlFlag != 0 }
-
-    init(
-        top: CGFloat,
-        baseline: CGFloat,
-        height: CGFloat,
-        x: CGFloat,
-        width: CGFloat,
-        range: Range<Int>,
-        paragraphIndex: Int = 0,
-        gapAbove: CGFloat = 0,
-        isParagraphStart: Bool = false,
-        endsWithNewline: Bool,
-        hasInlineDecorations: Bool = false,
-        columnWidth: CGFloat = 0,
-        bidiIsRTL: Bool = false
-    ) {
-        self.top = top
-        self.baseline = baseline
-        self.x = x
-        self.width = width
-        self.columnWidth = columnWidth
-        packedHeight = Float(height)
-        packedGapAbove = Float(gapAbove)
-        start = Int32(truncatingIfNeeded: range.lowerBound)
-        end = Int32(truncatingIfNeeded: range.upperBound)
-        packedParagraphIndex = Int32(truncatingIfNeeded: paragraphIndex)
-        flags =
-            (isParagraphStart ? Self.paragraphStartFlag : 0)
-            | (endsWithNewline ? Self.newlineFlag : 0)
-            | (hasInlineDecorations ? Self.inlineDecorationsFlag : 0)
-            | (bidiIsRTL ? Self.rtlFlag : 0)
-    }
+    // Small, as a live resize makes all lines of a long paragraph again in every frame.
+    let start: Int32
+    let end: Int32
+    let endsWithNewline: Bool
+    let hasInlineDecorations: Bool
+    /// Whether the text line that it is in runs from right to left.
+    let bidiIsRTL: Bool
 
     public var bottom: CGFloat { top + height }
+    /// UTF-16 code unit range in ``PreparedText/text`` covered by this line.
+    public var range: Range<Int> { Int(start)..<Int(end) }
 }
 
 /// A positioned ``TextLayout`` within a composite selectable item.

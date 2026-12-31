@@ -202,7 +202,7 @@
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
             let linkURL = controller.link(atDocumentPoint: point)
-            let isOnText = controller.strictTextPosition(atDocumentPoint: point) != nil
+            let isOnText = controller.isOnText(at: point)
             if isOnText, !isSelected(at: point) {
                 controller.setSelection(wordRange(at: point))
             }
@@ -257,9 +257,7 @@
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if controller.strictTextPosition(atDocumentPoint: point) != nil,
-                !isSelected(at: point), let word = wordRange(at: point)
-            {
+            if controller.isOnText(at: point), !isSelected(at: point), let word = wordRange(at: point) {
                 let text = controller.text(from: word.anchor, to: word.focus)
                 guard !text.isEmpty else { return }
                 let anchor =
@@ -341,10 +339,10 @@
                 linkToolTip = toolTip == nil ? address : nil
                 toolTip = linkToolTip
             }
-            let isOnText = controller.textItem(at: point).map {
-                controller.isSelectable(at: $0.index) && $0.content.containsSelectablePoint($0.point)
+            let isInText = controller.textItem(at: point).map { hit in
+                controller.isSelectable(at: hit.index) && hit.content.textSegments.contains { $0.box.contains(hit.point) }
             }
-            (address != nil ? NSCursor.pointingHand : isOnText == true ? .iBeam : .arrow).set()
+            (address != nil ? NSCursor.pointingHand : isInText == true ? .iBeam : .arrow).set()
         }
 
         /// Copies the currently selected plain text to the general pasteboard.

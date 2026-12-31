@@ -1,3 +1,4 @@
+import AquaText
 public import CoreGraphics
 import Foundation
 
@@ -96,12 +97,7 @@ public struct ListLayout: Sendable {
     /// Item covering vertical offset `y`, clamped to the last item past the end. Requires a
     /// non-empty layout.
     private func index(atY y: CGFloat) -> Int {
-        var (low, high) = (0, count - 1)
-        while low < high {
-            let middle = (low + high + 1) / 2
-            if tops[middle] <= y { low = middle } else { high = middle - 1 }
-        }
-        return low
+        (1..<count).partitionPoint { tops[$0] > y } - 1
     }
 
     private static func clamped(_ height: CGFloat) -> CGFloat {

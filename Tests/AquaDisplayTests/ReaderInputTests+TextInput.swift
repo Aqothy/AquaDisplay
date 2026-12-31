@@ -313,7 +313,7 @@ extension ReaderInputTests {
             interaction.handle.name = "UITextInteractionNameRangeAdjustment"
             rig.view.addGestureRecognizer(interaction.handle)
             let scroller = SelectionEdgeScroller(rig.view, following: interaction)
-            let shown = try #require(controller.strictTextPosition(atDocumentPoint: CGPoint(x: 20, y: rig.view.contentOffset.y + 150)))
+            let shown = try #require(controller.textPosition(atDocumentPoint: CGPoint(x: 20, y: rig.view.contentOffset.y + 150)))
             let (start, end) = (TextPosition(itemID: shown.itemID, offset: 0), TextPosition(itemID: shown.itemID, offset: 5))
             controller.setSelection(DisplaySelection(anchor: start, focus: end))
             let caret = try #require(controller.caretRect(for: goesDown ? end : start))

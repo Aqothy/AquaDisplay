@@ -167,10 +167,6 @@ public enum TextLayoutEngine {
         return lineX - CGFloat(CTLineGetPenOffsetForFlush(ctLine, 1.0, totalW))
     }
 
-    static func needsCoreTextCarets(_ run: CTRun) -> Bool {
-        !CTRunGetStatus(run).isDisjoint(with: [.rightToLeft, .nonMonotonic])
-    }
-
     /// The carets of `string`, which is `range` of the text that `line` was set from.
     static func caretOffsets(
         of line: CTLine, range: Range<Int>, string: NSString, indent: CGFloat, width: CGFloat,

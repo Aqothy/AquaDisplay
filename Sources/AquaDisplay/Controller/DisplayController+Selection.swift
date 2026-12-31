@@ -119,13 +119,9 @@ extension DisplayController {
         return (index, content, local)
     }
 
-    /// Returns a ``TextPosition`` only when `point` falls directly over selectable glyphs or a
-    /// segment's explicit `hitRect`, or `nil` in margins and non-selectable items.
-    func strictTextPosition(atDocumentPoint point: CGPoint) -> TextPosition? {
-        guard let hit = textItem(at: point), isSelectable(at: hit.index),
-            let offset = hit.content.strictTextOffset(at: hit.point)
-        else { return nil }
-        return TextPosition(itemID: items[hit.index].id, offset: offset)
+    /// Whether `point` is on a line of text that can be selected.
+    func isOnText(at point: CGPoint) -> Bool {
+        textItem(at: point).map { isSelectable(at: $0.index) && $0.content.isOnText(at: $0.point) } ?? false
     }
 
     /// Returns the link URL at `point` in document coordinates, or `nil` if no link covers `point`.

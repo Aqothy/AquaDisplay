@@ -26,11 +26,18 @@ public struct StyledRun: Equatable, Sendable {
 
     /// The first of `runs` that ends after `offset`, or their count.
     static func firstIndex(endingAfter offset: Int, in runs: [StyledRun]) -> Int {
-        var low = 0
-        var high = runs.count
+        runs.indices.partitionPoint { runs[$0].range.upperBound > offset }
+    }
+}
+
+extension Range<Int> {
+    /// The first for which `isPast` is true, as it is for all after that, or the upper bound.
+    @inline(__always)
+    package func partitionPoint(_ isPast: (Int) -> Bool) -> Int {
+        var (low, high) = (lowerBound, upperBound)
         while low < high {
-            let mid = (low + high) / 2
-            if runs[mid].range.upperBound <= offset { low = mid + 1 } else { high = mid }
+            let middle = (low + high) / 2
+            if isPast(middle) { high = middle } else { low = middle + 1 }
         }
         return low
     }

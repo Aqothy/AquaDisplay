@@ -30,6 +30,13 @@ struct TextTestRNG {
     }
 }
 
+extension TextLayout {
+    func decorations(forLineAt index: Int) -> [TextDecoration] {
+        let line = lines[index]
+        return withRuns(line.range, of: line, x: line.x) { $0.flatMap { $0.decorations(baseline: line.baseline) } }
+    }
+}
+
 enum TextTestFonts {
     static let body: TextFont = {
         let font =
