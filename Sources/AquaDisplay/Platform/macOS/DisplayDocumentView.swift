@@ -295,8 +295,6 @@
             for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
             scrollableRegionPool.removeAll()
             overlayHost.drainPool()
-            DisplayBandLayer.discardRetiredSurfaces()
-            BandRasterizer.drainSurfacePool()
         }
 
         @objc private func liveScrollWillStart(_ notification: Notification) {

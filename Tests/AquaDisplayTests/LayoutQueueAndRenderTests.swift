@@ -76,107 +76,6 @@ private struct DirectTextPrepared: DisplayPreparedItem {
 @Suite(.serialized)
 @MainActor
 struct BandPlacementTests {
-    @Test func recycledSurfacePoolDrawsCleanPixelsWithoutGhosting() throws {
-        let pool = BandSurfacePool()
-        defer { pool.drain() }
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let appearance = DisplayAppearance.testAppearance
-        let bandRect = CGRect(x: 0, y: 0, width: 320, height: 120)
-
-        func makeRaster(_ text: String) -> BandRaster {
-            let st = StyledText(text, font: TestFonts.body)
-            let layout = TextLayoutEngine.layout(
-                st, width: 300, options: TextLayoutOptions(lineSpacing: 2))
-            return BandRaster(
-                content: DirectTextPrepared(layout: layout, origin: CGPoint(x: 8, y: 8)),
-                appearance: appearance, rect: bandRect, scale: 2,
-                colorSpace: sRGB)
-        }
-
-        func readBytes(_ surface: IOSurface) -> [UInt8] {
-            surface.lock(options: .readOnly, seed: nil)
-            defer { surface.unlock(options: .readOnly, seed: nil) }
-            let count = surface.bytesPerRow * surface.height
-            return Array(
-                UnsafeBufferPointer(
-                    start: surface.baseAddress.assumingMemoryBound(to: UInt8.self), count: count))
-        }
-
-        let dense = try #require(
-            BandRasterizer.bitmap(
-                makeRaster(String(repeating: "Dense filled text across every line. ", count: 12)), pool: pool))
-        let recycledID = dense.surface.surfaceID
-        BandRasterizer.recycle([dense], pool: pool)
-
-        let shortRaster = makeRaster("Hi")
-        let reused = try #require(BandRasterizer.bitmap(shortRaster, pool: pool))
-        #expect(reused.surface.surfaceID == recycledID)
-
-        pool.drain()
-        let fresh = try #require(BandRasterizer.bitmap(shortRaster, pool: pool))
-        #expect(readBytes(reused.surface) == readBytes(fresh.surface))
-
-        // A surface is tagged with its color space, so another one's pixels would show wrong colors.
-        BandRasterizer.recycle([fresh], pool: pool)
-        let wide = BandRaster(
-            content: shortRaster.content, appearance: appearance, rect: bandRect, scale: 2,
-            colorSpace: try #require(CGColorSpace(name: CGColorSpace.displayP3)))
-        #expect(try #require(BandRasterizer.bitmap(wide, pool: pool)).surface.surfaceID != fresh.surface.surfaceID)
-    }
-
-    private func fill(height: CGFloat, pool: BandSurfacePool) throws -> BandBitmap {
-        struct Fill: DisplayPreparedItem {
-            let size: CGSize
-            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {
-                context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
-                context.fill(clip)
-            }
-        }
-        let size = CGSize(width: 100, height: height)
-        return try #require(
-            BandRasterizer.bitmap(
-                BandRaster(
-                    content: Fill(size: size), appearance: .testAppearance,
-                    rect: CGRect(origin: .zero, size: size),
-                    scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace),
-                pool: pool))
-    }
-
-    /// At a fraction of a pixel, the row of pixels below a band shows too.
-    @Test func theRowBelowABandIsClear() throws {
-        let pool = BandSurfacePool()
-        defer { pool.drain() }
-        let tall = try fill(height: 60, pool: pool)
-        BandRasterizer.recycle([tall], pool: pool)
-        let short = try fill(height: 40, pool: pool)
-        #expect(short.surface.surfaceID == tall.surface.surfaceID)
-        short.surface.lock(options: .readOnly, seed: nil)
-        defer { short.surface.unlock(options: .readOnly, seed: nil) }
-        let row = {
-            UnsafeRawBufferPointer(
-                start: short.surface.baseAddress + $0 * short.surface.bytesPerRow, count: 800)
-        }
-        #expect(row(79).contains { $0 != 0 })
-        #expect(row(80).allSatisfy { $0 == 0 })
-    }
-
-    /// Finer sizes for short bands take less memory. They must not make more surfaces: the next size will do.
-    @Test func aShortBandUsesASurfaceOfTheNextSize() throws {
-        let pool = BandSurfacePool()
-        defer { pool.drain() }
-        let heights: [CGFloat] = [20, 40, 90, 120]
-        let bands = try heights.map { try fill(height: $0, pool: pool) }
-        #expect(bands.map(\.surface.height) == [64, 128, 192, 256])
-        BandRasterizer.recycle([bands[1]], pool: pool)
-        #expect(try fill(height: 20, pool: pool).surface.surfaceID == bands[1].surface.surfaceID)
-        // Its own size comes first, and one twice as large would waste too much.
-        BandRasterizer.recycle([bands[0], bands[1]], pool: pool)
-        #expect(try fill(height: 20, pool: pool).surface.surfaceID == bands[0].surface.surfaceID)
-        pool.drain()
-        BandRasterizer.recycle([bands[2]], pool: pool)
-        #expect(try fill(height: 20, pool: pool).surface.surfaceID != bands[2].surface.surfaceID)
-    }
-
     @Test func aSurfaceForAppsHasTheSizeTheyAskedFor() throws {
         let item = EmptyPreparedItem(width: 100, height: 20)
         let surface = try #require(
@@ -277,23 +176,30 @@ struct BandPlacementTests {
         #expect((layer.sublayers ?? []).count { $0 is DisplayBandLayer } == 1)
     }
 
-    @Test func bandTakesNewerBitmapOnlyAndIgnoresPreReleaseBitmaps() {
+    @Test func aBandIsCurrentOnlyWithWhatItShowsNow() {
         let band = DisplayBandLayer()
-        band.invalidate()
-        let first = band.generation
-        band.invalidate()
-        band.invalidate()
-        let current = band.generation
-        #expect(band.wants(first))
-        band.show(nil, generation: first + 1)
-        #expect(!band.wants(first))
-        #expect(band.wants(current))
         #expect(!band.isCurrent)
-
-        band.release()
-        #expect(!band.wants(current))
+        band.show(nil)
+        #expect(band.isCurrent)
         band.invalidate()
-        #expect(band.wants(band.generation))
+        #expect(!band.isCurrent && !band.isPending)
+        band.show(nil)
+        band.release()
+        #expect(!band.isCurrent)
+    }
+
+    /// The nearest bands are drawn first, and none whose text changed meanwhile.
+    @Test func bandsOutOfViewAreDrawnInTheBackground() async throws {
+        let raster = BandRaster(
+            content: EmptyPreparedItem(), appearance: .testAppearance, rect: CGRect(x: 0, y: 0, width: 30, height: 30), scale: 2,
+            colorSpace: DisplayRasterizer.defaultColorSpace)
+        let bands = (0..<20).map { _ in DisplayBandLayer() }
+        for (index, band) in bands.enumerated() { RasterQueue.shared.submit(band, raster, distance: CGFloat(index)) }
+        #expect(bands.allSatisfy { $0.isPending && !$0.isCurrent })
+        bands[19].invalidate()
+        try await TestImageHelpers.waitUntil { bands.dropLast().allSatisfy(\.isCurrent) }
+        #expect(bands.dropLast().allSatisfy { $0.contents != nil && !$0.isPending })
+        #expect(!bands[19].isCurrent && bands[19].contents == nil)
     }
 
     private final class FreedThread: Sendable {
@@ -322,37 +228,6 @@ struct BandPlacementTests {
             }
         }
         #expect(onMain == 0)
-    }
-
-    private static let freedMarkerKey = UnsafeMutableRawPointer.allocate(
-        byteCount: 1, alignment: 1)
-
-    @Test(arguments: [false, true])
-    func bandFreesOldBitmapOffMainThread(replacing: Bool) async throws {
-        let raster = BandRaster(
-            content: EmptyPreparedItem(), appearance: .testAppearance,
-            rect: CGRect(x: 0, y: 0, width: 333, height: 333), scale: 2,
-            colorSpace: DisplayRasterizer.defaultColorSpace)
-        let band = DisplayBandLayer()
-        defer { band.release() }
-        let freed = FreedThread()
-        do {
-            let bitmap = try #require(BandRasterizer.bitmap(raster))
-            objc_setAssociatedObject(
-                bitmap.surface, Self.freedMarkerKey, FreedMarker(freed),
-                .OBJC_ASSOCIATION_RETAIN)
-            band.show(bitmap, generation: band.generation)
-        }
-        if replacing {
-            band.show(BandRasterizer.bitmap(raster), generation: band.generation)
-        } else {
-            band.release()
-        }
-        for _ in 0..<200 where freed.onMain.withLock({ $0 }) == nil {
-            BandRasterizer.drainSurfacePool()
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(freed.onMain.withLock { $0 } == false)
     }
 
     /// Most rows of a chat are short, and look the same at every width of a window that is resized.
@@ -585,24 +460,13 @@ struct BandPlacementTests {
             DisplayRasterizer.rasterize(
                 prepared, rect: CGRect(x: 0, y: 0, width: 100, height: 40), scale: -2) == nil)
 
-        // Unnamed ICC/calibrated color space (like macOS display profiles) still recycles surfaces in the pool.
-        let unnamedCS =
-            CGColorSpace(
-                calibratedRGBWhitePoint: [0.9505, 1.0, 1.0890], blackPoint: nil,
-                gamma: [2.2, 2.2, 2.2], matrix: nil) ?? CGColorSpaceCreateDeviceRGB()
-        #expect(unnamedCS.name == nil)
-        let raster = BandRaster(
-            content: prepared, appearance: .testAppearance,
-            rect: CGRect(x: 0, y: 0, width: 100, height: 40), scale: 2, colorSpace: unnamedCS)
-        if let first = BandRasterizer.bitmap(raster) {
-            let firstID = IOSurfaceGetID(first.surface)
-            BandRasterizer.recycle([first])
-            if let second = BandRasterizer.bitmap(raster) {
-                #expect(IOSurfaceGetID(second.surface) == firstID)
-                BandRasterizer.recycle([second])
-            }
+        // Displays have color spaces without a name.
+        let unnamed = CGColorSpace(
+            calibratedRGBWhitePoint: [0.9505, 1.0, 1.0890], blackPoint: nil, gamma: [2.2, 2.2, 2.2], matrix: nil)
+        let inUnnamed = unnamed.flatMap {
+            DisplayRasterizer.rasterize(prepared, rect: CGRect(x: 0, y: 0, width: 100, height: 40), colorSpace: $0)
         }
-        BandRasterizer.drainSurfacePool()
+        #expect(inUnnamed != nil)
 
         // ScrollableRegionTiles survives columns scrolled far past a shrunk contentWidth.
         let tiles = ScrollableRegionTiles()

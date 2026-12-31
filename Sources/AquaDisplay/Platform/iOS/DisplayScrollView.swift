@@ -187,8 +187,6 @@
             scrollableRegionPool.removeAll()
             overlayHost.drainPool()
             contentView.invalidateAccessibilityElements()
-            DisplayBandLayer.discardRetiredSurfaces()
-            BandRasterizer.drainSurfacePool()
         }
 
         private func updateAppearance() {

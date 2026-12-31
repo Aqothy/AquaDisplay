@@ -2,22 +2,19 @@ import AquaText
 import IOSurface
 import QuartzCore
 
+/// Shows a part of an item as a bitmap.
 final class DisplayBandLayer: CALayer {
+    /// Counts what it is to show, so that a bitmap of what that was before isn't put in.
     private(set) var generation = 0
-    private(set) var shownGeneration: Int?
-    var pendingGeneration: Int?
-    private var oldestWanted = 0
-    private var shownColorSpaceKey: ColorSpaceKey?
-
-    var isCurrent: Bool { shownGeneration == generation }
-    var isPending: Bool { pendingGeneration == generation }
+    private(set) var isCurrent = false
+    /// Whether its bitmap is drawn in the background.
+    var isPending = false
 
     override init() {
         super.init()
         needsDisplayOnBoundsChange = false
         isOpaque = false
-        // Bitmaps can be larger than the band (pooled surface sizes) or stale after a resize: pin their
-        // top-left corner and clip. Gravity "bottom" is minimum Y, the visual top in UIKit and in the
+        // After a resize, it shows the old bitmap at its top left until it is drawn again. Gravity "bottom" is minimum Y, the visual top in UIKit and in the
         // flipped AppKit layer tree.
         contentsGravity = .bottomLeft
         masksToBounds = true
@@ -34,66 +31,21 @@ final class DisplayBandLayer: CALayer {
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
+    /// What it shows isn't what it is to show any more.
     func invalidate() {
-        generation &+= 1
-    }
-
-    func wants(_ generation: Int) -> Bool {
-        generation >= oldestWanted && shownGeneration.map { generation > $0 } ?? true
+        generation += 1
+        (isCurrent, isPending) = (false, false)
     }
 
     @MainActor
-    func show(_ bitmap: BandBitmap?, generation: Int) {
-        replaceContents(with: bitmap)
-        shownGeneration = generation
-        if pendingGeneration == generation { pendingGeneration = nil }
+    func show(_ bitmap: BandBitmap?) {
+        contents = bitmap?.surface
+        (isCurrent, isPending) = (true, false)
     }
 
-    @MainActor
     func release() {
-        replaceContents(with: nil)
-        shownGeneration = nil
-        pendingGeneration = nil
-        generation &+= 1
-        oldestWanted = generation
-    }
-
-    // Batch retired IOSurfaces on MainActor and recycle/release them off-main on the next runloop turn,
-    // after CA::Transaction::commit() has dropped its own reference so the background thread holds
-    // the final reference and VM teardown never stalls the main thread.
-    @MainActor private static var retiredSurfaces: [BandBitmap] = []
-    @MainActor private static var isSurfaceDrainScheduled = false
-
-    @MainActor
-    static func discardRetiredSurfaces() {
-        guard !retiredSurfaces.isEmpty else { return }
-        let batch = retiredSurfaces
-        retiredSurfaces.removeAll(keepingCapacity: true)
-        releaseOffMain(consume batch)
-    }
-
-    @MainActor
-    private func replaceContents(with bitmap: BandBitmap?) {
-        let previousColorSpace = shownColorSpaceKey
-        shownColorSpaceKey = bitmap?.colorSpaceKey
-        let old: BandBitmap? = autoreleasepool {
-            let previous = (contents as? IOSurface).flatMap { surface in
-                previousColorSpace.map { BandBitmap(surface: surface, colorSpaceKey: $0) }
-            }
-            contents = bitmap?.surface
-            return previous
-        }
-        guard let old else { return }
-        Self.retiredSurfaces.append(old)
-        guard !Self.isSurfaceDrainScheduled else { return }
-        Self.isSurfaceDrainScheduled = true
-        Task { @MainActor in
-            Self.isSurfaceDrainScheduled = false
-            guard !Self.retiredSurfaces.isEmpty else { return }
-            let batch = Self.retiredSurfaces
-            Self.retiredSurfaces.removeAll(keepingCapacity: true)
-            BandRasterizer.recycleOffMain(consume batch)
-        }
+        contents = nil
+        invalidate()
     }
 }
 
@@ -291,25 +243,16 @@ final class DisplayItemLayer: CALayer {
         draws: FrameBandDraws
     ) {
         guard !band.isCurrent else { return }
-        let syncForVisible = !visible.isNull && band.frame.intersects(visible)
-        guard syncForVisible || !band.isPending else { return }
+        let isVisible = !visible.isNull && band.frame.intersects(visible)
+        guard isVisible || !band.isPending else { return }
         let raster = BandRaster(
-            content: mounted.content, appearance: appearance, rect: band.frame,
-            scale: contentsScale,
+            content: mounted.content, appearance: appearance, rect: band.frame, scale: contentsScale,
             colorSpace: mounted.bandColorSpace ?? DisplayRasterizer.defaultColorSpace)
-        if syncForVisible {
+        if isVisible {
             draws.add(band, raster)
-            return
-        }
-        let distance: CGFloat
-        if visible.isNull {
-            distance = 0
         } else {
-            let dy = max(0, band.frame.minY - visible.maxY, visible.minY - band.frame.maxY)
-            let dx = max(0, band.frame.minX - visible.maxX, visible.minX - band.frame.maxX)
-            distance = dx + dy
+            RasterQueue.shared.submit(band, raster, distance: visible.isNull ? 0 : band.frame.verticalDistance(to: visible))
         }
-        RasterQueue.shared.submit(band, raster: raster, priority: distance)
     }
 
     @MainActor
@@ -342,7 +285,6 @@ final class DisplayItemLayer: CALayer {
         let band = DisplayBandLayer()
         band.frame = frame
         band.contentsScale = contentsScale
-        band.invalidate()
         tiles[key] = band
         addSublayer(band)
         return band
