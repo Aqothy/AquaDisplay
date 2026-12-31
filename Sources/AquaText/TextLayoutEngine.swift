@@ -130,7 +130,9 @@ public enum TextLayoutEngine {
     /// reordering. A superset of the units of every right-to-left character and every explicit
     /// directional control.
     static func isBiDiCodeUnit(_ u: unichar) -> Bool {
-        (u >= 0x0590 && u <= 0x08FF) || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
+        // One comparison for Latin letters, as this is asked for each character of a text.
+        guard u >= 0x0590 else { return false }
+        return u <= 0x08FF || (u >= 0x200E && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
             || (u >= 0x2066 && u <= 0x2069) || (u >= 0xD802 && u <= 0xD803)
             || (u >= 0xD83A && u <= 0xD83B)
             // Apple assigns right-to-left classes to some of its private-use characters.
