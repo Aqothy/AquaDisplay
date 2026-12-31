@@ -128,6 +128,11 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
+    /// How many seconds a scroll waits for the layout of what comes into view. Only a huge message takes longer, and is
+    /// empty until it is ready.
+    @ObservationIgnored var longestWait = 1.0 / 60
+    /// What a scroll went on without, and is still being laid out.
+    @ObservationIgnored var lateLayouts: Set<LayoutKey> = []
     static let fallbackViewportWidth: CGFloat = 600
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4

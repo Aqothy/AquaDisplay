@@ -291,6 +291,7 @@ final class HostRig {
         if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
         // Bands in view are drawn before they show; ones just outside may still be drawing.
         if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
+        if !c.lateLayouts.isEmpty { pending.append("late layouts") }
         if !view.mounter.imageHost.loads.isEmpty { pending.append("images") }
         return pending.joined(separator: ", ")
     }

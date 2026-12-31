@@ -140,7 +140,7 @@ extension DisplayController {
         preparedCache[items[index].id]
     }
 
-    /// Lays out what is in view before it is shown, however long that takes: the reader never sees an empty item.
+    /// Lays out what is in view before it is shown, so that the reader sees no empty item. See ``longestWait``.
     func ensureVisibleItemsReady(in visible: CGRect) {
         guard configuration.laysOutItems, itemWidth > 0, !isAwaitingInitialAlignment else { return }
         defer { shownFor = (layout.constraint(forViewportWidth: viewportWidth), appearance.themeVersion) }
@@ -183,19 +183,32 @@ extension DisplayController {
     private func prepareNow(_ indices: [Int]) {
         var targets: [(index: Int, request: LayoutQueue.PrepareRequest)] = []
         for i in indices {
-            let item = items[i]
-            guard !(item is any ExpandableDisplayItem),
-                preparedCache[item.id]?.key != currentKey(forItemAt: i)
-            else { continue }
+            guard needsLayout(at: i) else { continue }
             targets.append((i, prepareRequest(forItemAt: i)))
         }
         guard !targets.isEmpty else { return }
-        let prepared = concurrentMap(targets) { $0.request.prepare() }
+        let prepared: [PreparedEntry?] =
+            if isLiveScrolling {
+                concurrentMap(targets, for: longestWait) {
+                    $0.request.prepare()
+                } late: { [weak self] entry in
+                    Task { @MainActor in
+                        self?.lateLayouts.remove(entry.key)
+                        self?.storePreparedItem(entry)
+                    }
+                }
+            } else {
+                concurrentMap(targets) { $0.request.prepare() }
+            }
         var updates: [(index: Int, size: CGSize)] = []
         var unseen: Set<Int> = []
         updates.reserveCapacity(prepared.count)
         var discarded: [PreparedEntry] = []
         for (target, entry) in zip(targets, prepared) {
+            guard let entry else {
+                lateLayouts.insert(target.request.key)
+                continue
+            }
             let old = preparedCache.insert(entry)
             if isUnseen(old, before: entry) { unseen.insert(target.index) }
             if let old { discarded.append(old) }
@@ -205,6 +218,12 @@ extension DisplayController {
         releaseOffMain(consume discarded)
         setSizes(updates, unseen: unseen)
         trimPreparedItems()
+    }
+
+    /// Whether the item at `index` still has to be laid out as it is now. A late one already is being laid out.
+    private func needsLayout(at index: Int) -> Bool {
+        let (item, key) = (items[index], currentKey(forItemAt: index))
+        return !(item is any ExpandableDisplayItem) && preparedCache[item.id]?.key != key && !lateLayouts.contains(key)
     }
 
     /// Whether `entry` replaces a size that the reader never saw: a guess, by the item or the app, or from
@@ -526,7 +545,7 @@ extension DisplayController {
                     source: exp, sourceVersion: itemVersions[index], constraint: constraint,
                     context: context), priority: priority)
         }
-        guard preparedCache[item.id]?.key != currentKey(forItemAt: index) else { return nil }
+        guard needsLayout(at: index) else { return nil }
         return .init(
             id: "prepare|\(item.id)", work: .prepare(prepareRequest(forItemAt: index)),
             priority: priority)
