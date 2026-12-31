@@ -708,6 +708,7 @@ struct DisplayControllerTests {
 
         // Pulling up clears credit and ignores subsequent growth even after a tiny downward jitter.
         var pulledUp = ScrollFollowPolicy.LiveScrollCredit()
+        pulledUp.noteEndChange(oldEnd: 600, newEnd: 700, anchorShift: 0)
         pulledUp.noteReaderMove(from: 700, to: 690)
         pulledUp.noteEndChange(oldEnd: 700, newEnd: 1200, anchorShift: 0)
         pulledUp.noteReaderMove(from: 690, to: 692)

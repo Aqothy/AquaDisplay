@@ -452,7 +452,6 @@ extension DisplayControllerTests {
         #expect(cache.bytes == 300)
     }
 
-    /// UIKit asks how far a selection is from the start, which may not take the text of the rows after it.
     /// Hundreds of screens take a while to lay out. The list waits for them.
     @Test func aHugeMessageIsNeverEmpty() async throws {
         struct Row: DisplayItem {
@@ -479,6 +478,7 @@ extension DisplayControllerTests {
         #expect(rig.shownItemFrames.map(\.id) == ["huge"])
     }
 
+    /// UIKit asks how far a selection is from the start, which may not take the text of the rows after it.
     @Test func distancesAskOnlyTheRowsUpToThem() {
         final class Asked: Sendable { let rows = Mutex<Set<String>>([]) }
         struct Row: SelectableDisplayItem {

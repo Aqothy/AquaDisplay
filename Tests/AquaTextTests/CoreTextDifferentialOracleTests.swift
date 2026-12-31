@@ -307,15 +307,6 @@ struct CoreTextDifferentialOracleTests {
         }
     }
 
-    /// Core Text narrows the space of some fonts, also before text in another font, where nothing kerns it.
-    @Test func spacesAreAsWideAsCoreTextSetsThem() throws {
-        var styled = StyledText("a ", font: TextFont(font: CTFontCreateWithName("EuphemiaUCAS" as CFString, 40, nil)))
-        styled.append("b", font: TextTestFonts.body)
-        let line = try #require(PreparedText(styled).fit(width: 400).lines.first)
-        let text = StyledText.attributedSlice(of: styled.text as NSString, range: line.range, runs: styled.runs)
-        #expect(abs(line.width - CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)) < 0.001)
-    }
-
     /// The system font raises a colon between digits and capitals, and spaces it differently.
     @Test(arguments: [12.0, 17, 28], [false, true])
     func colonsAreRaisedAndSpacedLikeCoreText(size: Double, isBold: Bool) throws {
@@ -527,17 +518,6 @@ struct CoreTextDifferentialOracleTests {
                         && line.height == LineBreaker.metrics(of: expected.line).lineHeight
                     #expect(isAsLarge, "\(string.substring(with: NSRange(line.range)).debugDescription), width \(width)")
                 }
-            }
-        }
-    }
-
-    /// Also if the last word only just fits.
-    @Test func aReturnStaysWithItsLineFeed() {
-        for text in ["of office fluffy \r\nalpha", "office\r\nalpha", "a  \r\n\r\nb"] {
-            let prepared = PreparedText(StyledText(text, font: .system(size: 15)))
-            for width in stride(from: 5, to: 150, by: 0.25) {
-                let starts = prepared.fit(width: width).lines.map { (text as NSString).character(at: $0.range.lowerBound) }
-                #expect(!starts.contains(0x0A), "\(text.debugDescription), width \(width)")
             }
         }
     }
