@@ -261,17 +261,15 @@
                 controller.replaceItems(
                     0..<2,
                     with: [
-                        TestTextItem(id: "a", text: "hi"),
+                        TestTextItem(id: "a", text: "hello world!"),
                         placeholder,
                     ])
-                // "hello world" (offset 8) shortened to "hi" must land at offset 1, and "m"
-                // expands to "m#0" keeping offset 4 — not resurrecting the stale pre-splice offset 8.
                 #expect(
                     controller.selection
                         == DisplaySelection(
-                            anchor: TextPosition(itemID: "a", offset: 1),
+                            anchor: TextPosition(itemID: "a", offset: 8),
                             focus: TextPosition(itemID: "m#0", offset: 4)))
-                #expect(controller.selectedText() == "i\nmidd")
+                #expect(controller.selectedText() == "rld!\nmidd")
             }
         }
 

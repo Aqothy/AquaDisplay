@@ -110,14 +110,20 @@
             var last = down
             var dragged = false
             NSEvent.startPeriodicEvents(afterDelay: Self.autoscrollDelay, withPeriod: Self.autoscrollPeriod)
-            // The controller owns the anchor while dragging so streaming that re-splits its text
-            // keeps it on the same characters.
+            // The controller keeps it on its characters while text is streamed in. If they go away, the drag goes on from
+            // where the pointer is.
             controller.dragAnchor = anchor
             defer {
                 NSEvent.stopPeriodicEvents()
                 controller.dragAnchor = nil
             }
-            var currentAnchor: DisplaySelection { controller.dragAnchor ?? anchor }
+            func drag(to pointer: NSEvent) {
+                let point = convert(pointer.locationInWindow, from: nil)
+                guard let anchor = controller.dragAnchor ?? textPosition(at: point).map(DisplaySelection.init(caret:))
+                else { return }
+                controller.dragAnchor = anchor
+                dragTick(anchor, granularity: granularity, pointer: pointer)
+            }
             while let event = window.nextEvent(matching: [
                 .leftMouseDragged, .leftMouseUp, .periodic,
             ]) {
@@ -129,10 +135,10 @@
                         event.locationInWindow.y - down.locationInWindow.y)
                     if !dragged, moved < Self.dragThreshold { continue }
                     dragged = true
-                    dragTick(currentAnchor, granularity: granularity, pointer: event)
+                    drag(to: event)
                 case .periodic:
                     guard dragged else { continue }
-                    dragTick(currentAnchor, granularity: granularity, pointer: last)
+                    drag(to: last)
                 default:
                     if !dragged, granularity == .character, !down.modifierFlags.contains(.shift) {
                         controller.setSelection(nil)

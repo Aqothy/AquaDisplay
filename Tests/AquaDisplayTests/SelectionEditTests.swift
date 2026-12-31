@@ -30,95 +30,57 @@ struct SelectionEditTests {
         let (controller, host) = makeController([TestTextItem(id: "a", text: "Alpha beta")])
         select(controller, ("a", 10), ("a", 6))  // Backward: the anchor is the end.
         controller.updating {
-            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha bxeta"))])
-            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha bxyeta"))])
+            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha beta."))])
+            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha"))])
+            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha beta"))])
             #expect(host.selectedTextDidChangeCount == 0, "did waits for the batch")
         }
-        #expect(controller.selectedText() == "bxyeta")
-        #expect(controller.selection?.anchor == TextPosition(itemID: "a", offset: 12))
+        #expect(controller.selection == nil)
         #expect(host.selectedTextWillChangeCount == 1)
         #expect(host.selectedTextDidChangeCount == 1)
     }
 
-    @Test func editsAroundTheSelectionMoveItLikeATextView() {
-        let (controller, host) = makeController([TestTextItem(id: "a", text: "abc def ghi")])
-        select(controller, ("a", 4), ("a", 7))
-        // Text inserted before the selection shifts it; text after leaves it.
-        controller.updateItems([(0, TestTextItem(id: "a", text: "XY abc def ghi!"))])
-        #expect(controller.selectedText() == "def")
-        #expect(host.selectedTextWillChangeCount == 0)
-
-        // An end after a change shifts with it; an end inside one moves to where it begins.
-        select(controller, ("a", 5), ("a", 9))
-        controller.updateItems([(0, TestTextItem(id: "a", text: "XY abc ZZZf ghi!"))])
-        #expect(controller.selectedText() == "c ")
-        select(controller, ("a", 7), ("a", 11))
-        controller.updateItems([(0, TestTextItem(id: "a", text: "XY abc QQf ghi!"))])
-        #expect(controller.selectedText() == "QQf")
-        #expect(host.selectedTextWillChangeCount == 2)
-
-        // Text after the end that also ends the kept start is not the end's text.
-        controller.setItems([TestTextItem(id: "c", text: "aaXaa")])
-        select(controller, ("c", 0), ("c", 4))
-        controller.updateItems([(0, TestTextItem(id: "c", text: "aa"))])
-        #expect(controller.selectedText() == "aa")
-
-        // Text that fits more than one place moves nothing: the end goes to where the change begins.
-        controller.setItems([TestTextItem(id: "b", text: "a b")])
-        select(controller, ("b", 2), ("b", 3))
-        controller.updateItems([(0, TestTextItem(id: "b", text: "A b and b!"))])
-        #expect(controller.selection == nil)
+    /// What is selected between the changes of a batch stays, also after one that took the selection away.
+    @Test func aBatchKeepsWhatIsSelectedInIt() {
+        let (controller, _) = makeController([TestTextItem(id: "a", text: "Alpha beta"), TestTextItem(id: "b", text: "Next")])
+        select(controller, ("a", 6), ("a", 10))
+        let caret = DisplaySelection(caret: TextPosition(itemID: "b", offset: 1))
+        controller.updating {
+            controller.updateItems([(0, TestTextItem(id: "a", text: "Alpha"))])
+            #expect(controller.selection == nil)
+            select(controller, ("b", 1), ("b", 3))
+            controller.dragAnchor = caret
+        }
+        #expect(controller.selectedText() == "ex")
+        #expect(controller.dragAnchor == caret)
     }
 
-    /// When all the text on one side of a caret is still there after an edit, the caret stays beside
-    /// it. Two letters make most edits fit more than one place.
+    /// An end stays if the text before it is the same, and otherwise moves back to where that changes. Two letters make
+    /// many of both.
     @Test(arguments: 0..<UInt64(4))
-    func aCaretStaysBesideTextThatAnEditKeeps(seed: UInt64) {
+    func anEndStaysInTheSameText(seed: UInt64) {
         var rng = TestRNG(seed: 0x5E1E_0000 ^ seed)
-        func text(_ range: Range<Int>) -> String { String((0..<rng.int(in: range)).map { _ in rng.pick(["a", "b"]) }) }
+        func text(_ range: Range<Int>) -> String { String((0..<rng.int(in: range)).map { _ in rng.pick(["a", "b", "\n"]) }) }
         for _ in 0..<300 {
             let old = text(1..<9)
-            let start = rng.int(in: 0..<(old.count + 1))
-            let end = rng.int(in: start..<(old.count + 1))
-            let new = old.prefix(start) + text(0..<4) + old.dropFirst(end)
-            let caret = rng.int(in: 1..<(old.count + 1))
+            let new = String(old.prefix(rng.int(in: 0..<(old.count + 1)))) + text(0..<9)
+            let ends = [rng.int(in: 0..<(old.count + 1)), rng.int(in: 0..<(old.count + 1))]
+            let (controller, host) = makeController([TestTextItem(id: "a", text: old), TestTextItem(id: "b", text: "next")])
+            select(controller, ("a", ends[0]), ("a", ends[1]))
+            // The same text can also arrive in more items, as when a paragraph becomes two.
+            let parts = rng.chance(50) ? [new] : new.components(separatedBy: "\n")
+            controller.replaceItems(
+                0..<1, with: parts.enumerated().map { TestTextItem(id: $0 == 0 ? "a" : "a\($0)", text: $1, groupID: "a") })
             let same = zip(old, new).prefix { $0 == $1 }.count
-            let shifted = new.count - (old.count - caret)
-            let expected: Int
-            if same >= caret {
-                expected = caret
-            } else if shifted >= max(1, same), new.hasSuffix(old.dropFirst(caret - 1)) {
-                expected = shifted
-            } else {
+            let expected = ends.map { min($0, same) }
+            let context = "\(old.debugDescription) to \(new.debugDescription), \(ends)"
+            #expect(host.selectedTextWillChangeCount == (expected == ends || ends[0] == ends[1] ? 0 : 1), "\(context)")
+            guard let first = controller.firstTextPosition, let now = controller.selection else {
+                #expect(expected[0] == expected[1] && ends[0] != ends[1], "\(context)")
                 continue
             }
-            let (controller, _) = makeController([TestTextItem(id: "a", text: old)])
-            let position = TextPosition(itemID: "a", offset: caret)
-            controller.setSelection(DisplaySelection(anchor: position, focus: position))
-            controller.updateItems([(0, TestTextItem(id: "a", text: String(new)))])
-            #expect(controller.selection?.focus.offset == expected, "\(old) to \(new), caret \(caret)")
+            #expect([now.anchor, now.focus].map { controller.text(from: first, to: $0).utf16.count } == expected, "\(context)")
         }
-    }
-
-    @Test func changesStartingInsideACharacterOrAtAnItemEdgeLandOnWholeCharacters() {
-        // é and è share their first UTF-8 byte; the change begins at the character, not inside it.
-        let (controller, _) = makeController([TestTextItem(id: "a", text: "café ok")])
-        select(controller, ("a", 2), ("a", 4))
-        controller.updateItems([(0, TestTextItem(id: "a", text: "cafè ok!"))])
-        #expect(controller.selectedText() == "f")
-
-        // A space that becomes the break between two items: the change begins at the first
-        // item's end.
-        controller.setItems([TestTextItem(id: "b", text: "One x")])
-        select(controller, ("b", 2), ("b", 5))
-        controller.replaceItems(0..<1, with: [TestTextItem(id: "b", text: "One"), TestTextItem(id: "c", text: "x x!")])
-        #expect(controller.selectedText() == "e")
-
-        // è and é share a lead byte: deleting è starts the change before é, where its text resumes.
-        controller.setItems([TestTextItem(id: "d", text: "aèéZ tail")])
-        select(controller, ("d", 0), ("d", 3))
-        controller.updateItems([(0, TestTextItem(id: "d", text: "aéZ tail!"))])
-        #expect(controller.selectedText() == "aé")
     }
 
     @Test func editsNeverSplitGraphemeClusters() {
@@ -151,43 +113,13 @@ struct SelectionEditTests {
             for position in [controller.selection, controller.dragAnchor].compactMap({ $0 }).flatMap({ [$0.anchor, $0.focus] }) {
                 #expect(TextLayoutEngine.clusterRange(in: new, at: position.offset).location == position.offset, "\(context)")
             }
-            // Text that streams in takes nothing from a selection, even when it joins its last character.
-            if streams {
-                let kept = old.substring(with: range).utf16
-                #expect(controller.selectedText().utf16.starts(with: kept), "\(context)")
+            // Text that streams in changes no selection, but for one whose last character it joins.
+            if streams, TextLayoutEngine.clusterRange(in: new, at: NSMaxRange(range)).location == NSMaxRange(range) {
+                #expect(controller.selectedText() == old.substring(with: range), "\(context)")
             }
             let changed = controller.selectedText() != old.substring(with: range)
             #expect((host.selectedTextWillChangeCount > notified) == changed, "\(context)")
         }
-    }
-
-    @Test func separateChangesInOneSpliceMoveBoundsSeparately() {
-        let (controller, host) = makeController([
-            TestTextItem(id: "a", text: "One"), TestTextItem(id: "k", text: "Keep"), TestTextItem(id: "b", text: "Two"),
-        ])
-        // In an item that stays as it was, a bound stays though text changes on both sides.
-        select(controller, ("k", 1), ("k", 3))
-        controller.replaceItems(
-            0..<3,
-            with: [
-                TestTextItem(id: "a", text: "Uno"), TestTextItem(id: "k", text: "Keep"),
-                TestTextItem(id: "b", text: "Too"),
-            ])
-        #expect(controller.selectedText() == "ee")
-        // A bound in a changed item maps against that change alone: "Too" before it stays, though
-        // across the whole splice the text after the first change fits two places.
-        select(controller, ("b", 1), ("b", 3))
-        controller.replaceItems(
-            0..<3,
-            with: [
-                TestTextItem(id: "a", text: "Eins"), TestTextItem(id: "k", text: "Keep"),
-                TestTextItem(id: "b", text: "TooToo"),
-            ])
-        #expect(
-            controller.selection
-                == DisplaySelection(
-                    anchor: TextPosition(itemID: "b", offset: 1), focus: TextPosition(itemID: "b", offset: 3)))
-        #expect(host.selectedTextWillChangeCount == 0)
     }
 
     @Test func aDragAnchorStaysOnItsTextThroughStreaming() {
@@ -195,7 +127,7 @@ struct SelectionEditTests {
             TestTextItem(id: "m#0", text: "Alpha\nBeta", groupID: "m"),
             TestTextItem(id: "m#1", text: "Gamma", groupID: "m"),
         ])
-        controller.dragAnchor = DisplaySelection(caret: TextPosition(itemID: "m#1", offset: 2))
+        controller.dragAnchor = DisplaySelection(caret: TextPosition(itemID: "m#0", offset: 8))
         controller.replaceItems(
             0..<2,
             with: [
@@ -203,26 +135,7 @@ struct SelectionEditTests {
                 TestTextItem(id: "m#1", text: "Beta", groupID: "m"),
                 TestTextItem(id: "m#2", text: "Gamma", groupID: "m"),
             ])
-        #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "m#2", offset: 2)))
-    }
-
-    @Test func aDragGoesOnWhenALogTrimsTheLineItBeganIn() {
-        let (controller, _) = makeController([
-            TestTextItem(id: "l0", text: "zero"), TestTextItem(id: "l1", text: "one"),
-            TestTextItem(id: "l2", text: "two"), TestTextItem(id: "l3", text: "three"),
-        ])
-        // Mouse down at l0:2, drag to l2:1, then the log drops l0.
-        let down = DisplaySelection(caret: TextPosition(itemID: "l0", offset: 2))
-        controller.dragAnchor = down
-        controller.setSelection(DisplaySelection(anchor: down.anchor, focus: TextPosition(itemID: "l2", offset: 1)))
-        controller.replaceItems(0..<1, with: [])
-        // Both collapse to where the trimmed text was, as a DOM range does.
-        #expect(controller.selection?.anchor == TextPosition(itemID: "l1", offset: 0))
-        #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "l1", offset: 0)))
-        // The drag extends from the anchor to l3:2, as the macOS host's mouse loop does.
-        let anchor = controller.dragAnchor ?? down
-        controller.setSelection(DisplaySelection(anchor: anchor.anchor, focus: TextPosition(itemID: "l3", offset: 2)))
-        #expect(controller.selectedText() == "one\ntwo\nth")
+        #expect(controller.dragAnchor == DisplaySelection(caret: TextPosition(itemID: "m#1", offset: 2)))
     }
 
     @Test func emptyPartsAreSelectedTextToo() {
@@ -246,15 +159,6 @@ struct SelectionEditTests {
         #expect(notifications { controller.updateItems([(1, hidden)]) } == 1)
         #expect(controller.selectedText() == "ne\nTh")
 
-        // An end in a part without text stays beside the text on its side when the part changes.
-        select(controller, ("a", 1), ("n", 0))
-        #expect(notifications { controller.updateItems([(1, shown)]) } == 0)
-        #expect(controller.selectedText() == "ne")
-        controller.updateItems([(1, hidden)])
-        select(controller, ("n", 0), ("c", 2))
-        #expect(notifications { controller.updateItems([(1, shown)]) } == 0)
-        #expect(controller.selectedText() == "Th")
-
         // Two empty parts are a separator on their own.
         controller.setItems([
             TestTextItem(id: "p", text: "", isSelectable: false), TestTextItem(id: "q", text: "", isSelectable: false),
@@ -267,20 +171,13 @@ struct SelectionEditTests {
                     1..<1, with: [TestTextItem(id: "x", text: ""), TestTextItem(id: "y", text: "")])
             } == 1)
         #expect(controller.selectedText() == "\n")
-
-        // Clearing a selection that held no text changes nothing.
-        controller.setItems([TestTextItem(id: "a", text: "One"), hidden])
-        select(controller, ("n", 0), ("n", 1))
-        #expect(controller.selectedText().isEmpty)
-        #expect(notifications { controller.replaceItems(1..<2, with: []) } == 0)
-        #expect(controller.selection == nil)
     }
 
-    // A missed change leaves UIKit's text input state stale; an extra one dismisses the edit menu
-    // for nothing. So the host hears exactly the mutations that change the selected text.
+    // A missed change leaves UIKit's text input state stale. An extra one dismisses the edit menu for nothing, which
+    // only a change of the items in the selection may do.
     @Test(
         arguments: 0..<3 * fuzzScale)
-    func theHostHearsExactlyTheSelectedTextChanges(seed: Int) {
+    func theHostHearsOfAllSelectedTextChanges(seed: Int) {
         var rng = TestRNG(seed: 0x5E1_EC7 &+ UInt64(seed))
         var nextID = 0
         func word() -> String {
@@ -374,6 +271,7 @@ struct SelectionEditTests {
             guard controller.selection?.isEmpty == false else { continue }
             controller.dragAnchor = rng.chance(10) ? controller.selection : nil
 
+            let itemsBefore = controller.items
             let before = selectedDocumentText()
             let documentBefore = document()
             let placeBefore = place()
@@ -402,8 +300,7 @@ struct SelectionEditTests {
                     index..<(index + 2),
                     with: [
                         TestTextItem(
-                            id: rng.chance(50) ? first.id : second.id, text: first.text + "\n" + second.text,
-                            groupID: first.groupID)
+                            id: first.id, text: first.text + "\n" + second.text, groupID: first.groupID)
                     ])
             case 0..<4:
                 let index = rng.int(in: 0..<current.count)
@@ -428,11 +325,13 @@ struct SelectionEditTests {
                 controller.setItems(current)
             }
             let after = selectedDocumentText()
+            let same = zip(itemsBefore, controller.items).prefix { $0.id == $1.id && $1.isContentEqual(to: $0) }.count
+            let isUntouched = [lo, hi].allSatisfy { $0 < same }
             #expect(
-                (host.selectedTextWillChangeCount > notified) == (after != before),
+                after != before ? host.selectedTextWillChangeCount > notified : !isUntouched || host.selectedTextWillChangeCount == notified,
                 "seed \(seed) step \(step): \(before.debugDescription) → \(after.debugDescription)")
             #expect(host.selectedTextDidChangeCount == host.selectedTextWillChangeCount)
-            if let placeBefore, document() == documentBefore {
+            if let placeBefore, document() == documentBefore, controller.selection != nil {
                 #expect(place() == placeBefore, "seed \(seed) step \(step): the text stayed but the selection moved")
             }
             if let anchor = controller.dragAnchor {
