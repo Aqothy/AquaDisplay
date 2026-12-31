@@ -19,10 +19,7 @@ struct Letters {
     /// `range` of `line`, which starts at `x`. Returns `nil` if only Core Text can tell how it is drawn.
     init?(_ range: Range<Int>, of line: TextLine, x: CGFloat, in prepared: PreparedText) {
         guard !range.isEmpty, !line.isTruncated, !line.isJustified, !line.bidiIsRTL else { return nil }
-        let units = [UniChar](unsafeUninitializedCapacity: range.count) { buffer, count in
-            count = range.count
-            CFStringGetCharacters(prepared.string, CFRange(location: range.lowerBound, length: count), buffer.baseAddress)
-        }
+        let units = prepared.string.units(in: range)
         var (x, offset, index) = (x, 0, StyledRun.firstIndex(endingAfter: range.lowerBound, in: prepared.runs))
         var table = FontTable.table(for: prepared.runs[index].font)
         while offset < units.count {

@@ -42,7 +42,7 @@ struct LineBreaker {
     init(
         _ prepared: PreparedText, width: CGFloat, after lines: [TextLine] = [], overhang: GlyphOverhang = GlyphOverhang()
     ) {
-        var source = Source(prepared: prepared, width: width, units: prepared.string.utf16Units)
+        var source = Source(prepared: prepared, width: width, units: prepared.string.units(in: 0..<prepared.length))
         for run in prepared.runs {
             let table = FontTable.table(for: run.font)
             let index = source.tables.firstIndex { $0 === table }
@@ -393,7 +393,7 @@ struct LineBreaker {
             (line, range) = truncatedLine(from: range.lowerBound, showing: shown, room: room, isRTL: isRTL)
             let metrics = size.metrics
             size = LineSize(of: line, isRTL: isRTL)
-            if size.metrics.isZero { size.metrics = metrics }
+            if size.metrics == .zero { size.metrics = metrics }
             isTruncated = true
         }
         let isJustified =
@@ -477,17 +477,11 @@ struct LineBreaker {
 
 extension NSString {
     /// Copied at once, as going through `utf16` of a string takes several times as long.
-    var utf16Units: [UInt16] {
-        [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
-            CFStringGetCharacters(self, CFRange(location: 0, length: length), buffer.baseAddress)
-            count = length
+    func units(in range: Range<Int>) -> [UInt16] {
+        [UInt16](unsafeUninitializedCapacity: range.count) { buffer, count in
+            CFStringGetCharacters(self, CFRange(location: range.lowerBound, length: range.count), buffer.baseAddress)
+            count = range.count
         }
-    }
-}
-
-extension CGRect {
-    fileprivate func stretched(by width: CGFloat) -> CGRect {
-        CGRect(x: minX, y: minY, width: self.width + width, height: height)
     }
 }
 
@@ -498,7 +492,10 @@ struct LineSize {
     var fullWidth: CGFloat = 0
     var metrics = LineFontMetrics.zero
     /// What its glyphs paint, from the left end of its text on the baseline.
-    var ink: CGRect { width > 0 && !letterInk.isNull ? pieceInk.union(letterInk.stretched(by: width)) : pieceInk }
+    var ink: CGRect {
+        guard width > 0, !letterInk.isNull else { return pieceInk }
+        return pieceInk.union(CGRect(x: letterInk.minX, y: letterInk.minY, width: letterInk.width + width, height: letterInk.height))
+    }
     private var pieceInk = CGRect.null
     /// What any of its other letters paints.
     private var letterInk = CGRect.null

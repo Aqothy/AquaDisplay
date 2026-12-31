@@ -79,7 +79,7 @@ public final class PreparedText: Sendable {
     ) {
         text = styled.text
         // Text of ASCII alone is as long in UTF-8.
-        let units = styled.text.utf8.count == styled.length ? [] : (styled.text as NSString).utf16Units
+        let units = styled.text.utf8.count == styled.length ? [] : (styled.text as NSString).units(in: 0..<styled.length)
         foundationText = units.isEmpty ? styled.text : NSString(characters: units, length: units.count) as String
         length = styled.length
         runs = styled.runs

@@ -10,34 +10,11 @@ struct LineFontMetrics: Hashable, Sendable {
 
     static let zero = LineFontMetrics(ascent: 0, descent: 0, leading: 0)
 
-    init(ascent: Float, descent: Float, leading: Float) {
-        self.ascent = ascent
-        self.descent = descent
-        self.leading = leading
-    }
-
-    init(font: CTFont) {
-        self.ascent = Float(CTFontGetAscent(font))
-        self.descent = Float(CTFontGetDescent(font))
-        self.leading = Float(CTFontGetLeading(font))
-    }
-
-    @inline(__always)
     mutating func formMax(_ other: LineFontMetrics) {
-        if other.ascent > ascent { ascent = other.ascent }
-        if other.descent > descent { descent = other.descent }
-        if other.leading > leading { leading = other.leading }
+        (ascent, descent, leading) = (max(ascent, other.ascent), max(descent, other.descent), max(leading, other.leading))
     }
 
-    @inline(__always)
-    var lineHeight: CGFloat {
-        ceil(CGFloat(ascent) + CGFloat(descent) + CGFloat(leading))
-    }
-
-    @inline(__always)
-    var isZero: Bool {
-        ascent == 0 && descent == 0 && leading == 0
-    }
+    var lineHeight: CGFloat { ceil(CGFloat(ascent) + CGFloat(descent) + CGFloat(leading)) }
 }
 
 /// How far glyphs and backgrounds paint past the edges of their line, in points.
@@ -61,18 +38,6 @@ package struct GlyphOverhang: Sendable {
 
 /// What a font's letters measure, kept for each font.
 final class FontTable: @unchecked Sendable {
-    private struct CacheKey: Hashable {
-        let name: String
-        let sizeBits: UInt64
-        let traits: UInt32
-    }
-
-    private struct CacheState {
-        /// These keep their fonts, so no other font gets the same pointer.
-        var byPointer: [ObjectIdentifier: FontTable] = [:]
-        var tables: [CacheKey: [FontTable]] = [:]
-    }
-
     /// How Core Text sets a few characters among those around them.
     struct Piece {
         let range: Range<Int>
@@ -110,7 +75,7 @@ final class FontTable: @unchecked Sendable {
     /// About 1 MB for each font at most.
     private static let maxPieces = 4_096
     private static let maxCachedFonts = 128
-    private static let cache = Mutex(CacheState())
+    private static let cache = Mutex<[TextFont: FontTable]>([:])
     private static let printableASCII: Range<UInt16> = 0x20..<0x7F
 
     let font: CTFont
@@ -154,20 +119,12 @@ final class FontTable: @unchecked Sendable {
     /// Whether the width of a character only depends on the next one. A line break has none.
     func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
 
-    static func table(for font: TextFont) -> FontTable { table(for: font.font) }
-
-    static func table(for font: CTFont) -> FontTable {
-        let pointer = ObjectIdentifier(font)
-        if let hit = cache.withLock({ $0.byPointer[pointer] }) { return hit }
-        let key = CacheKey(
-            name: CTFontCopyPostScriptName(font) as String, sizeBits: Double(CTFontGetSize(font)).bitPattern,
-            traits: CTFontGetSymbolicTraits(font).rawValue)
-        return cache.withLock { state in
-            if let equal = state.tables[key]?.first(where: { CFEqual($0.font, font) }) { return equal }
-            if state.byPointer.count >= maxCachedFonts { state = CacheState() }
-            let table = FontTable(font: font)
-            state.tables[key, default: []].append(table)
-            state.byPointer[pointer] = table
+    static func table(for font: TextFont) -> FontTable {
+        cache.withLock { tables in
+            if let table = tables[font] { return table }
+            if tables.count >= maxCachedFonts { tables.removeAll(keepingCapacity: true) }
+            let table = FontTable(font: font.font)
+            tables[font] = table
             return table
         }
     }
@@ -176,7 +133,8 @@ final class FontTable: @unchecked Sendable {
         self.font = font
         original = nil
         pieces = Mutex([:])
-        metrics = LineFontMetrics(font: font)
+        metrics = LineFontMetrics(
+            ascent: Float(CTFontGetAscent(font)), descent: Float(CTFontGetDescent(font)), leading: Float(CTFontGetLeading(font)))
         let ascii = Array(Self.printableASCII)
         var glyphs = [CGGlyph](repeating: 0, count: ascii.count)
         var ink = [CGRect](repeating: .zero, count: ascii.count)

@@ -4,7 +4,7 @@ import Foundation
 import Synchronization
 
 /// A `Sendable` wrapper around a Core Text font with metric accessors.
-public struct TextFont: Equatable, @unchecked Sendable {
+public struct TextFont: Hashable, @unchecked Sendable {
     private struct SystemFontKey: Hashable {
         let isMonospaced: Bool
         let sizeBits: UInt64
@@ -55,6 +55,8 @@ public struct TextFont: Equatable, @unchecked Sendable {
     public static func == (lhs: TextFont, rhs: TextFont) -> Bool {
         lhs.font === rhs.font || CFEqual(lhs.font, rhs.font)
     }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(CFHash(font)) }
 
     public var pointSize: CGFloat { CTFontGetSize(font) }
     public var ascent: CGFloat { CTFontGetAscent(font) }
