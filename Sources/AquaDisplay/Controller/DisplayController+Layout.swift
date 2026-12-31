@@ -406,7 +406,7 @@ extension DisplayController {
             credit.shouldReattach(top: viewportTop, endTop: endTop(viewport))
         else { return }
         onReaderScroll?(.reachedEnd)
-        jumpToEnd()
+        if credit.growth > 0 { jumpToEnd() } else { follow.note(.reachedEnd) }
     }
 
     func scrollableRegionDidScroll(itemID: String, scrollX: CGFloat) {

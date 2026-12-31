@@ -201,7 +201,6 @@ enum FollowState: Equatable, Sendable {
 }
 
 enum ScrollFollowPolicy {
-    static let minimumMovement: CGFloat = 0.5
     static let nearEndDistance: CGFloat = 24
 
     enum ReaderScroll: Equatable, Sendable {
@@ -209,18 +208,19 @@ enum ScrollFollowPolicy {
         case reachedEnd
     }
 
+    /// Moves of up to `tolerance` are the host aligning to pixels.
     static func readerScroll(
-        from: CGFloat, to: CGFloat, endTop: CGFloat, isNearBottom: Bool
+        from: CGFloat, to: CGFloat, endTop: CGFloat, isNearBottom: Bool, tolerance: CGFloat
     ) -> ReaderScroll? {
         func clamped(_ top: CGFloat) -> CGFloat { min(max(top, 0), endTop) }
         let start = clamped(from)
         let stop = clamped(to)
-        guard abs(stop - start) > minimumMovement else { return nil }
+        guard abs(stop - start) > tolerance else { return nil }
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
     }
 
-    /// Credits streaming document growth accrued while the reader drags or flings toward the end,
-    /// so reaching the prior end during live growth still re-pins when the gesture settles.
+    /// Which way the reader last dragged or flung, and what streamed in since they turned to the end: a gesture that
+    /// stops near where the end would be without that follows it again.
     struct LiveScrollCredit: Equatable, Sendable {
         enum Direction: Equatable, Sendable {
             case none
@@ -231,11 +231,8 @@ enum ScrollFollowPolicy {
         var direction: Direction = .none
         var growth: CGFloat = 0
 
-        mutating func noteReaderMove(from: CGFloat, to: CGFloat, endTop: CGFloat) {
-            let start = min(max(from, 0), endTop)
-            let stop = min(max(to, 0), endTop)
-            guard abs(stop - start) > ScrollFollowPolicy.minimumMovement else { return }
-            if stop > start {
+        mutating func noteReaderMove(from: CGFloat, to: CGFloat) {
+            if to > from {
                 direction = .down
             } else {
                 direction = .up
@@ -249,8 +246,7 @@ enum ScrollFollowPolicy {
         }
 
         func shouldReattach(top: CGFloat, endTop: CGFloat) -> Bool {
-            direction == .down && growth > 0
-                && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
+            direction == .down && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
         }
     }
 }

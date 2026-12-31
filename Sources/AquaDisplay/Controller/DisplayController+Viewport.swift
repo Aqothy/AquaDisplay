@@ -108,7 +108,7 @@ extension DisplayController {
             return
         }
         let from = baselineTop
-        guard abs(top - from) > ScrollFollowPolicy.minimumMovement else { return }
+        guard abs(top - from) > halfPixel else { return }
         // From past the end the rubber band returns to the end, but AppKit's settles on the end
         // as it was a frame earlier, short of an end the document has grown past since: that is
         // not the reader leaving the end, so the view goes to the end in the same pass.
@@ -122,11 +122,13 @@ extension DisplayController {
         if !isAwaitingInitialAlignment, !items.isEmpty,
             let scroll = ScrollFollowPolicy.readerScroll(
                 from: from, to: top, endTop: endTop(viewport),
-                isNearBottom: isNearEnd(top: top, viewport))
+                // Near the end, a finger that shakes would else keep getting pulled there.
+                isNearBottom: isLiveScrolling ? top >= endTop(viewport) - halfPixel : isNearEnd(top: top, viewport),
+                tolerance: halfPixel)
         {
             follow.note(scroll)
             if isLiveScrolling, !follow.isFollowing {
-                liveScrollCredit.noteReaderMove(from: from, to: top, endTop: endTop(viewport))
+                liveScrollCredit.noteReaderMove(from: from, to: top)
             } else {
                 resetLiveScrollCredit()
             }
@@ -364,12 +366,15 @@ extension DisplayController {
     }
 
     /// How far a live scroll holds `top` past the scrollable range: negative above it, and zero
-    /// inside it or when not live scrolling. Under half a pixel is the host aligning to pixels.
+    /// inside it or when not live scrolling.
     private func liveStretch(at top: CGFloat) -> CGFloat {
         guard let host, host.isLiveScrolling, let viewport = host.viewport else { return 0 }
         let stretch = top - min(max(top, 0), endTop(viewport))
-        return abs(stretch) > 0.5 / max(1, host.scale) ? stretch : 0
+        return abs(stretch) > halfPixel ? stretch : 0
     }
+
+    /// Less than this is the host aligning to pixels. A slow drag moves by one pixel for each frame.
+    private var halfPixel: CGFloat { 0.5 / max(1, host?.scale ?? 1) }
 
     private func isNearEnd(top: CGFloat, _ viewport: DisplayViewport) -> Bool {
         layout.totalHeight - (top + viewport.visibleHeight) <= ScrollFollowPolicy.nearEndDistance

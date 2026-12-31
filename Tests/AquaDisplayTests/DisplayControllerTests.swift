@@ -25,16 +25,16 @@ struct DisplayControllerTests {
 
     @Test func scrollFollowPolicyClassifiesReaderMoves() {
         #expect(
-            ScrollFollowPolicy.readerScroll(from: 100, to: 100.2, endTop: 500, isNearBottom: false)
+            ScrollFollowPolicy.readerScroll(from: 100, to: 100.2, endTop: 500, isNearBottom: false, tolerance: 0.25)
                 == nil)
         #expect(
-            ScrollFollowPolicy.readerScroll(from: 500, to: 420, endTop: 500, isNearBottom: false)
+            ScrollFollowPolicy.readerScroll(from: 500, to: 420, endTop: 500, isNearBottom: false, tolerance: 0.25)
                 == .awayFromEnd)
         #expect(
-            ScrollFollowPolicy.readerScroll(from: 420, to: 490, endTop: 500, isNearBottom: true)
+            ScrollFollowPolicy.readerScroll(from: 420, to: 490, endTop: 500, isNearBottom: true, tolerance: 0.25)
                 == .reachedEnd)
         #expect(
-            ScrollFollowPolicy.readerScroll(from: 520, to: 500, endTop: 500, isNearBottom: true)
+            ScrollFollowPolicy.readerScroll(from: 520, to: 500, endTop: 500, isNearBottom: true, tolerance: 0.25)
                 == nil)
     }
 
@@ -695,28 +695,28 @@ struct DisplayControllerTests {
         // Growth before the first pixel of a downward drag still counts once moving down.
         credit.noteEndChange(oldEnd: 700, newEnd: 760, anchorShift: 0)
         #expect(!credit.shouldReattach(top: 690, endTop: 760))
-        credit.noteReaderMove(from: 200, to: 690, endTop: 760)
+        credit.noteReaderMove(from: 200, to: 690)
         #expect(credit.shouldReattach(top: 690, endTop: 760))
         #expect(!credit.shouldReattach(top: 670, endTop: 760))
 
         // Anchor shift from a prepend cancels out the matching end growth.
         var prepend = ScrollFollowPolicy.LiveScrollCredit()
-        prepend.noteReaderMove(from: 200, to: 400, endTop: 700)
+        prepend.noteReaderMove(from: 200, to: 400)
         prepend.noteEndChange(oldEnd: 700, newEnd: 950, anchorShift: 250)
         #expect(prepend.growth == 0)
         #expect(!prepend.shouldReattach(top: 650, endTop: 950))
 
         // Pulling up clears credit and ignores subsequent growth even after a tiny downward jitter.
         var pulledUp = ScrollFollowPolicy.LiveScrollCredit()
-        pulledUp.noteReaderMove(from: 700, to: 690, endTop: 700)
+        pulledUp.noteReaderMove(from: 700, to: 690)
         pulledUp.noteEndChange(oldEnd: 700, newEnd: 1200, anchorShift: 0)
-        pulledUp.noteReaderMove(from: 690, to: 692, endTop: 1200)
+        pulledUp.noteReaderMove(from: 690, to: 692)
         #expect(pulledUp.growth == 0)
         #expect(!pulledUp.shouldReattach(top: 692, endTop: 1200))
 
         // Document shrink clamps credit at zero.
         var shrunk = ScrollFollowPolicy.LiveScrollCredit()
-        shrunk.noteReaderMove(from: 200, to: 500, endTop: 700)
+        shrunk.noteReaderMove(from: 200, to: 500)
         shrunk.noteEndChange(oldEnd: 700, newEnd: 750, anchorShift: 0)
         shrunk.noteEndChange(oldEnd: 750, newEnd: 600, anchorShift: 0)
         #expect(shrunk.growth == 0)
@@ -806,6 +806,53 @@ struct DisplayControllerTests {
         #expect(!controller.isFollowing)
     }
 
+    /// While a finger is down, the text under it goes where the finger goes, however slowly, and whatever streams in
+    /// meanwhile. It follows the end again only from there, or if the finger lifts near it.
+    @Test(arguments: 0..<20)
+    func aFingerThatLeavesTheEndKeepsItsText(seed: UInt64) {
+        var rng = TestRNG(seed: seed)
+        let controller = DisplayController(
+            configuration: DisplayConfiguration(laysOutItems: false, scrollBehavior: .bottomPinned))
+        let viewport = DisplayViewport(size: CGSize(width: 600, height: 300))
+        let host = FakeDisplayHost(viewport: viewport)
+        host.scale = 3
+        var height: CGFloat = 200
+        controller.setItems(
+            (0..<20).map { TestTextItem(id: "m\($0)", text: "") },
+            measuredSizes: Dictionary(uniqueKeysWithValues: (0..<20).map { ("m\($0)", CGSize(width: 600, height: height)) }))
+        controller.attach(host)
+        func stream() {
+            // Most updates add no line.
+            if rng.chance(20) { height += 18 }
+            controller.setSizes(["m19": CGSize(width: 600, height: height)])
+        }
+        host.isLiveScrolling = true
+        stream()
+        #expect(controller.isFollowing)
+        var top = controller.viewportTop
+        for step in 0..<60 {
+            // One pixel to a few, and back now and then, as a finger shakes.
+            let pixels = CGFloat(rng.int(in: 1..<4)) * (step > 2 && rng.chance(20) ? -0.5 : 1)
+            top -= pixels.rounded(.up) / 3
+            host.simulateReaderScroll(to: top, controller: controller)
+            stream()
+            #expect(abs(controller.viewportTop - top) < 0.01, "step \(step)")
+        }
+        #expect(!controller.isFollowing)
+        // Up to the end, which it follows from there.
+        host.simulateReaderScroll(to: controller.endTop(viewport), controller: controller)
+        stream()
+        #expect(controller.isFollowing)
+        #expect(controller.viewportTop == controller.endTop(viewport))
+        // Not quite, but it lifts there.
+        host.simulateReaderScroll(to: controller.endTop(viewport) - 20, controller: controller)
+        host.simulateReaderScroll(to: controller.endTop(viewport) - 10, controller: controller)
+        #expect(!controller.isFollowing)
+        host.isLiveScrolling = false
+        controller.liveScrollDidEnd()
+        #expect(controller.isFollowing)
+    }
+
     /// A fling ends at the end if it passed where the end would be without what streamed in meanwhile. Rows that only
     /// get their real heights, however wrong the guesses were, neither help nor hinder that.
     @Test(arguments: 0..<60)
@@ -845,12 +892,12 @@ struct DisplayControllerTests {
         func bottom(_ index: Int) -> CGFloat { controller.layout.frame(forItemAt: index).maxY }
         let growth = bottom(controller.items.count - 1) - bottom(controller.index(forItemID: "end") ?? 0)
         let (top, end) = (controller.viewportTop, controller.endTop(viewport))
-        let follows = controller.isFollowing || (growth > 0 && end - growth - top <= ScrollFollowPolicy.nearEndDistance)
+        let follows = controller.isFollowing || end - growth - top <= ScrollFollowPolicy.nearEndDistance
 
         host.isLiveScrolling = false
         controller.liveScrollDidEnd()
         #expect(controller.isFollowing == follows, "at \(top), end \(end), of which \(growth) are new")
-        #expect(controller.viewportTop == (follows ? controller.endTop(viewport) : top))
+        #expect(controller.viewportTop == (follows && growth > 0 ? controller.endTop(viewport) : top))
     }
 
     /// The first screen shows after a second even if its rows aren't ready. Their real heights must not move the target.
