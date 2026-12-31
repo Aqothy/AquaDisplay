@@ -124,19 +124,23 @@ final class FontTable: @unchecked Sendable {
     let pairs: Pairs?
     private let pieces: Mutex<[Key: Piece]>
 
-    /// Shares nothing with this one that is used often.
+    /// What it is a copy of.
+    private let original: FontTable?
+
+    /// Shares nothing with this one that is used often, and asks it for the pieces that it doesn't have.
     func copy() -> FontTable { FontTable(copying: self) }
 
     private init(copying other: FontTable) {
         (font, metrics, letterWidths) = (other.font, other.metrics, other.letterWidths)
         (columnWidth, letterInk, pairs) = (other.columnWidth, other.letterInk, other.pairs.map { $0.copy() })
-        pieces = Mutex(other.pieces.withLock { $0 }.mapValues { $0.copy() })
+        original = other
+        pieces = Mutex([:])
     }
 
     /// What Core Text measures for `key`, kept as most come again.
     func piece(_ key: Key, measure: () -> Piece) -> Piece {
         if let piece = pieces.withLock({ $0[key] }) { return piece }
-        let piece = measure()
+        let piece = original?.piece(key, measure: measure).copy() ?? measure()
         pieces.withLock { pieces in
             if pieces.count == Self.maxPieces { pieces.removeAll(keepingCapacity: true) }
             pieces[key] = piece
@@ -167,6 +171,7 @@ final class FontTable: @unchecked Sendable {
 
     private init(font: CTFont) {
         self.font = font
+        original = nil
         pieces = Mutex([:])
         metrics = LineFontMetrics(font: font)
         let ascii = Array(Self.printableASCII)
@@ -196,19 +201,20 @@ final class FontTable: @unchecked Sendable {
             return pairs
         }
 
-        init(_ width: CGFloat = 0) { widths = Array(repeating: width, count: (printableASCII.count + 2) * printableASCII.count) }
+        init(_ width: CGFloat? = nil) {
+            widths = Array(repeating: .nan, count: 0x80 * 0x80)
+            guard let width else { return }
+            for letter in printableASCII { for next in [0, 0x0D] + printableASCII { set(letter, next, width) } }
+        }
 
         /// `next` is 0 for none. Not a number if the width also depends on other characters.
         subscript(letter: UInt16, next: UInt16) -> CGFloat {
-            guard printableASCII.contains(letter), next < printableASCII.upperBound else { return .nan }
-            return widths[Self.index(letter, next)]
+            (letter | next) < 0x80 ? widths[Int(next) << 7 | Int(letter)] : .nan
         }
 
-        mutating func set(_ letter: UInt16, _ next: UInt16, _ width: CGFloat) { widths[Self.index(letter, next)] = width }
-
-        /// Some fonts kern letters before a line break too, for which there is one column.
-        private static func index(_ letter: UInt16, _ next: UInt16) -> Int {
-            (next == 0 ? 0 : max(Int(next), 0x1F) - 0x1E) * printableASCII.count + Int(letter) - 0x20
+        /// Some fonts kern letters before a line break too, which a return stands for with all other control characters.
+        mutating func set(_ letter: UInt16, _ next: UInt16, _ width: CGFloat) {
+            for next in next == 0x0D ? 1..<0x20 : next..<next + 1 { widths[Int(next) << 7 | Int(letter)] = width }
         }
     }
 
@@ -224,7 +230,7 @@ final class FontTable: @unchecked Sendable {
             if isOther.contains(true) { return nil }
             for index in stride(from: 0, to: units.count, by: 3) {
                 pairs.set(units[index], units[index + 1], advances[index])
-                pairs.set(units[index + 1], 0x0D, advances[index + 1])
+                if units[index] == ascii[0] { pairs.set(units[index + 1], 0x0D, advances[index + 1]) }
             }
         }
         for (letter, width) in zip(ascii, widths) { pairs.set(letter, 0, width) }
