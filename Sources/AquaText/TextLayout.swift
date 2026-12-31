@@ -3,7 +3,7 @@ import CoreText
 public import Foundation
 import Synchronization
 
-/// On-demand Core Text shaping results for a single ``TextLine``, cached in an LRU table.
+/// What Core Text tells about a single ``TextLine`` when asked for carets or links.
 struct ShapedLineInfo: Sendable {
     /// A visual glyph run within a shaped line, ordered visually from left to right.
     struct Run: Sendable {
@@ -36,56 +36,20 @@ struct ShapedLineInfo: Sendable {
 /// character indices and ranges are UTF-16 code unit offsets into ``string``.
 ///
 /// Shaping of individual lines for caret geometry, selection rectangles, and links happens lazily
-/// on demand and is shared across layouts in a bounded LRU cache.
+/// on demand.
 public struct TextLayout: Sendable {
     // A divisor, not a fraction: `1.0 / 3` differs by 1 ulp from `/ 3`.
     private static let lineBreakSelectionDivisor: CGFloat = 3
     private static let selectionMergeTolerance: CGFloat = 0.5
 
-    // Shared bounded LRU cache across all TextLayouts (zero per-layout heap allocation).
-    final class ShapedLineCache: Sendable {
-        private static let maxLines = 64
-        private static let maxCaretOffsets = 1 << 20
-        struct Key: Hashable {
-            let preparedID: UInt64
-            let widthBits: UInt64
-            let lineIndex: Int
-        }
-        struct State {
-            var entries: [Key: ShapedLineInfo] = [:]
-            var order: [Key] = []
-            var caretCount = 0
-            mutating func touch(_ key: Key) {
-                guard order.last != key else { return }
-                if let idx = order.firstIndex(of: key) { order.remove(at: idx) }
-                order.append(key)
-            }
-        }
-        static let shared = ShapedLineCache()
-        let state = Mutex<State>(State())
-
-        func info(for key: Key) -> ShapedLineInfo? {
-            state.withLock { s in
-                guard let info = s.entries[key] else { return nil }
-                s.touch(key)
-                return info
-            }
-        }
-
-        func insert(_ info: ShapedLineInfo, for key: Key) {
-            state.withLock { s in
-                if let old = s.entries.updateValue(info, forKey: key) {
-                    s.caretCount -= old.caretOffsets.count
-                }
-                s.touch(key)
-                s.caretCount += info.caretOffsets.count
-                while s.order.count > Self.maxLines || (s.caretCount > Self.maxCaretOffsets && s.order.count > 1) {
-                    s.caretCount -=
-                        s.entries.removeValue(forKey: s.order.removeFirst())?.caretOffsets.count
-                        ?? 0
-                }
-            }
-        }
+    /// The lines shaped last, as each step of a drag that selects asks for the same ones several times.
+    private static let shapedLines = Mutex<[ShapedLineKey: ShapedLineInfo]>([:])
+    private static let maxShapedLines = 64
+    private static let maxCaretOffsets = 1 << 20
+    private struct ShapedLineKey: Hashable {
+        let preparedID: UInt64
+        let width: CGFloat
+        let index: Int
     }
 
     public let prepared: PreparedText
@@ -140,10 +104,8 @@ public struct TextLayout: Sendable {
     }
 
     func shapedLine(at index: Int) -> ShapedLineInfo {
-        let key = ShapedLineCache.Key(
-            preparedID: prepared.cacheID, widthBits: Double(availableWidth).bitPattern,
-            lineIndex: index)
-        if let cached = ShapedLineCache.shared.info(for: key) { return cached }
+        let key = ShapedLineKey(preparedID: prepared.cacheID, width: availableWidth, index: index)
+        if let known = Self.shapedLines.withLock({ $0[key] }) { return known }
         let line = lines[index]
         var shaper = LineShaper(self)
         defer { shaper.finish() }
@@ -177,7 +139,11 @@ public struct TextLayout: Sendable {
         }
         if line.bidiIsRTL || runInfos.contains(where: \.isRightToLeft) { placeCarets(&carets, betweenRuns: runInfos, of: line, string) }
         let info = ShapedLineInfo(caretOffsets: carets, runs: runInfos, hasComplexBiDi: lineComplexBiDi)
-        ShapedLineCache.shared.insert(info, for: key)
+        Self.shapedLines.withLock { known in
+            let caretCount = known.values.reduce(carets.count) { $0 + $1.caretOffsets.count }
+            if known.count == Self.maxShapedLines || caretCount > Self.maxCaretOffsets { known.removeAll() }
+            known[key] = info
+        }
         return info
     }
 
