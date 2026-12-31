@@ -300,7 +300,7 @@ struct StateMachineFuzzTests {
             let visible = CGRect(
                 x: 0, y: host.viewportTop - vp.topInset, width: vp.size.width, height: vp.size.height)
             if host.isContentVisible {
-                controller.ensureVisibleItemsReady(in: visible, within: controller.layoutBudget)
+                controller.ensureVisibleItemsReady(in: visible, within: controller.frameBudget)
             }
             mounter.invalidate()
             mounter.place(

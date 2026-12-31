@@ -2,11 +2,11 @@ import AquaText
 import Dispatch
 import Synchronization
 
-/// How long a frame waits for its layout, and for its drawing.
+/// How long a frame waits for its layout and drawing together.
 ///
-/// Both are done within the frame, so that the reader never sees an empty item. But while the reader scrolls, one that takes
+/// Both are done within the frame, so that the reader never sees an empty item. But while the reader scrolls, work that takes
 /// longer than half of a frame, such as a message of a megabyte, is left empty and shown once it is ready.
-struct FrameBudget {
+struct FrameBudget: Equatable {
     private let deadline: DispatchTime?
 
     /// Waits for as long as it takes.

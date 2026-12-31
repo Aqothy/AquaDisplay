@@ -30,7 +30,7 @@ struct FrameBudgetTests {
 
     private func placeItems(_ controller: DisplayController, _ host: FakeDisplayHost) {
         controller.ensureVisibleItemsReady(
-            in: CGRect(x: 0, y: host.viewportTop, width: 300, height: 400), within: controller.layoutBudget)
+            in: CGRect(x: 0, y: host.viewportTop, width: 300, height: 400), within: controller.frameBudget)
     }
 
     @Test func aScrollGoesOnWithoutASlowItem() async throws {
@@ -63,6 +63,19 @@ struct FrameBudgetTests {
             return controller.layout.size(at: 50).height == 90 && controller.lateItems.isEmpty
         }
         #expect(controller.preparedEntry(forItemID: "50")?.key == controller.currentKey(forItemAt: 50))
+    }
+
+    @Test func layoutAndDrawingShareOneBudgetPerFrame() async throws {
+        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400)))
+        let controller = DisplayController()
+        controller.attach(host)
+        #expect(controller.frameBudget == .unlimited)
+        host.isLiveScrolling = true
+        let layoutBudget = controller.frameBudget
+        let drawingBudget = controller.frameBudget
+        #expect(layoutBudget != .unlimited && layoutBudget == drawingBudget)
+        try await TestImageHelpers.waitUntil { controller.currentFrameBudget == nil }
+        #expect(controller.frameBudget != .unlimited)
     }
 
     @Test func aBandThatTakesLongIsShownLater() async throws {

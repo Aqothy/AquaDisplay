@@ -337,7 +337,7 @@
         /// Without waiting for the layout pass, before which the queue would lay them out too.
         private func prepareItemsInView() {
             guard hasResolvedAppearance, isContentVisible else { return }
-            controller.ensureVisibleItemsReady(in: visibleRect, within: controller.layoutBudget)
+            controller.ensureVisibleItemsReady(in: visibleRect, within: controller.frameBudget)
         }
 
         public func setNeedsFrameUpdates(_ needed: Bool) {

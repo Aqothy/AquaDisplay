@@ -140,19 +140,14 @@ extension DisplayController {
         preparedCache[items[index].id]
     }
 
-    /// What a frame waits for its layout.
-    var layoutBudget: FrameBudget { budget(\.layout) }
-    /// What a frame waits for its drawing.
-    var drawingBudget: FrameBudget { budget(\.drawing) }
-
-    /// Shared by all placements of a frame, as one can cause others.
-    private func budget(_ part: WritableKeyPath<FrameBudgets, FrameBudget?>) -> FrameBudget {
+    /// What a frame waits for its layout and drawing together, shared across placements in the same frame.
+    var frameBudget: FrameBudget {
         guard isLiveScrolling else { return .unlimited }
-        if let budget = frameBudgets[keyPath: part] { return budget }
+        if let currentFrameBudget { return currentFrameBudget }
         let budget = FrameBudget.seconds(frameShare / Double(host?.maximumFramesPerSecond ?? 60))
-        frameBudgets[keyPath: part] = budget
+        currentFrameBudget = budget
         // Runs once the frame is done.
-        Task { frameBudgets[keyPath: part] = nil }
+        Task { currentFrameBudget = nil }
         return budget
     }
 

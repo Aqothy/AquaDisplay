@@ -460,7 +460,7 @@
             isPlacingItems = true
             defer { isPlacingItems = false }
             if isContentVisible {
-                controller.ensureVisibleItemsReady(in: clip.documentVisibleRect, within: controller.layoutBudget)
+                controller.ensureVisibleItemsReady(in: clip.documentVisibleRect, within: controller.frameBudget)
             }
             attachItemsLayer()
             updateSelectionColor()

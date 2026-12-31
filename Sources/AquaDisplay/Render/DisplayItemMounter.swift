@@ -219,7 +219,7 @@ final class DisplayItemMounter {
             mount(itemIndex, frame: frame, entry: entry, placement)
         }
         activeFrameDraws = nil
-        placement.frameDraws.draw(within: controller.drawingBudget)
+        placement.frameDraws.draw(within: controller.frameBudget)
         readySpan = spanTop <= spanBottom ? spanTop...spanBottom : nil
         if !missingLayouts.isEmpty { controller.prefetch(missingLayouts) }
     }
