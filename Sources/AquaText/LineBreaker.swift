@@ -205,38 +205,66 @@ struct LineBreaker {
         let (units, runs) = (units, prepared.runs)
         var (size, offset) = (LineSize(), range.lowerBound)
         var word = (start: offset, size: size)
-        for runIndex in StyledRun.firstIndex(endingAfter: offset, in: runs)..<runs.count where offset < range.upperBound {
+        var runIndex = StyledRun.firstIndex(endingAfter: offset, in: runs)
+        while offset < range.upperBound {
             let table = tables[tableIndices[runIndex]]
             guard let pairs = table.pairs else { return nil }
             let (runEnd, afterRun) = (runs[runIndex].range.upperBound, unitAfterRun(runIndex))
             let end = min(range.upperBound, runEnd)
-            // Most of any text, so its sums are kept in registers.
-            var (x, visible, isFirst) = (size.fullWidth, size.width, true)
-            defer { (size.fullWidth, size.width) = (x, visible) }
+            var hasLetters = false
             while offset < end {
+                // Most of any text, so its sums are kept in registers.
+                var (x, visible, advance) = (size.fullWidth, size.width, CGFloat.nan)
+                while offset < end {
+                    let unit = units[offset]
+                    advance = pairs[unit, offset + 1 < runEnd ? units[offset + 1] : afterRun]
+                    guard x + advance <= room + Self.tolerance else { break }
+                    if !hasLetters { size.add(table) }
+                    hasLetters = true
+                    x += advance
+                    offset += 1
+                    if unit == 0x20 {
+                        (size.fullWidth, size.width) = (x, visible)
+                        word = (offset, size)
+                    } else {
+                        visible = x
+                    }
+                }
+                (size.fullWidth, size.width) = (x, visible)
+                if offset == end { break }
+                if !advance.isNaN { return ((offset, size), word) }
+
                 let unit = units[offset]
-                let advance = pairs[unit, offset + 1 < runEnd ? units[offset + 1] : afterRun]
-                let isLineEnd = TextLayoutEngine.endsLine(unit)
-                if advance.isNaN, !isLineEnd { return nil }
-                if !isLineEnd, x + advance > room + Self.tolerance {
-                    (size.fullWidth, size.width) = (x, visible)
-                    return ((offset, size), word)
+                if TextLayoutEngine.endsLine(unit) {
+                    if !hasLetters { size.add(table) }
+                    return ((offset + 1, size), word)
                 }
-                if isFirst { size.add(table) }
-                isFirst = false
-                offset += 1
-                if isLineEnd {
-                    (size.fullWidth, size.width) = (x, visible)
-                    return ((offset, size), word)
+                if table.isLetter(unit) {
+                    // It depends on what follows it.
+                    guard let piece = piece(at: offset + 1, limit: .max) else { return nil }
+                    guard size.add(piece.advances[0], isSpace: unit == 0x20, room: room) else { return ((offset, size), word) }
+                    if !hasLetters { size.add(table) }
+                    hasLetters = true
+                    offset += 1
+                    if unit == 0x20 { word = (offset, size) }
+                    continue
                 }
-                x += advance
-                if unit == 0x20 {
-                    (size.fullWidth, size.width) = (x, visible)
-                    word = (offset, size)
-                } else {
-                    visible = x
+                if let attachment = runs[runIndex].style.attachment {
+                    guard size.add(attachment, room: room) else { return ((offset, size), word) }
+                    offset += 1
+                    continue
+                }
+                guard let piece = piece(at: offset, limit: range.upperBound) else { return nil }
+                let start = size.fullWidth
+                for index in piece.range where offset < end {
+                    guard size.add(piece.advances[index], isSpace: units[offset] == 0x20, room: room) else {
+                        return ((offset, size), word)
+                    }
+                    if index == piece.range.lowerBound { size.add(piece, at: start) }
+                    offset += 1
                 }
             }
+            runIndex += 1
         }
         return ((offset, size), word)
     }
@@ -249,6 +277,40 @@ struct LineBreaker {
 
     private func isOneFont(_ index: Int, _ other: Int) -> Bool {
         tableIndices[index] == tableIndices[other] && prepared.runs[index].style.attachment == nil && prepared.runs[other].style.attachment == nil
+    }
+
+    /// The character at `offset` and those after it whose widths depend on more than the next one, as Core Text sets them. What
+    /// they measure is up to `limit`. Returns `nil` if there are many, or if one is a space that isn't plain.
+    private func piece(at offset: Int, limit: Int) -> FontTable.Piece? {
+        let runIndex = StyledRun.firstIndex(endingAfter: offset, in: prepared.runs)
+        let table = tables[tableIndices[runIndex]]
+        func isInFont(_ other: Int) -> Bool {
+            guard units.indices.contains(other) else { return false }
+            return prepared.runs[runIndex].range.contains(other)
+                || isOneFont(runIndex, StyledRun.firstIndex(endingAfter: other, in: prepared.runs))
+        }
+        var end = offset
+        // The letter after them depends on them too.
+        while isInFont(end), end == offset || !table.isLetter(units[end]) || units[end] > 0x20 && !table.isLetter(units[end - 1]) {
+            let isJoiner = units[end] == 0x200D
+            guard end - offset < FontTable.maxPieceLength, isJoiner || !FontTable.isInvisibleAtLineEnd(units[end]) else { return nil }
+            end += 1
+        }
+        // With the characters around them.
+        let hasBefore = offset > paragraph.range.lowerBound && !endsLine(offset) && isInFont(offset - 1)
+        if hasBefore, !table.isLetter(units[offset - 1]) { return nil }
+        let text = (hasBefore ? offset - 1 : offset)..<(isInFont(end) ? end + 1 : end)
+        func measure(to end: Int) -> FontTable.Piece {
+            FontTable.Piece(
+                offset - text.lowerBound..<end - text.lowerBound,
+                of: StyledText.attributedSlice(of: string, range: text, runs: prepared.runs))
+        }
+        guard text.count <= FontTable.maxKeyLength else { return measure(to: min(end, limit)) }
+        var characters = SIMD16<UInt16>()
+        for (index, unit) in units[text].enumerated() { characters[index] = unit }
+        let piece = table.piece(unsafeBitCast(characters, to: FontTable.Key.self)) { measure(to: end) }
+        // One in another font only counts for the height of the line that it is in.
+        return end > limit && !piece.isInOneFont ? measure(to: limit) : piece
     }
 
     private mutating func add(_ range: Range<Int>, _ size: LineSize, isRTL: Bool) {
@@ -288,9 +350,11 @@ struct LineBreaker {
         return max(0, total - CTLineGetTrailingWhitespaceWidth(line))
     }
 
-    static func metrics(of line: CTLine) -> LineFontMetrics {
+    static func metrics(of line: CTLine, in range: Range<Int>? = nil) -> LineFontMetrics {
         var metrics = LineFontMetrics.zero
         for run in (CTLineGetGlyphRuns(line) as? [CTRun] ?? []) {
+            let own = CTRunGetStringRange(run)
+            if let range, !range.overlaps(own.location..<own.location + own.length) { continue }
             var a: CGFloat = 0
             var d: CGFloat = 0
             var l: CGFloat = 0
@@ -319,16 +383,32 @@ struct LineSize {
     var metrics = LineFontMetrics.zero
     /// What its glyphs paint, from the left end of its text on the baseline.
     var ink: CGRect {
-        guard width > 0, !letterInk.isNull else { return coreTextInk }
-        return CGRect(x: letterInk.minX, y: letterInk.minY, width: letterInk.width + width, height: letterInk.height)
+        guard width > 0, !letterInk.isNull else { return pieceInk }
+        return pieceInk.union(CGRect(x: letterInk.minX, y: letterInk.minY, width: letterInk.width + width, height: letterInk.height))
     }
-    private var coreTextInk = CGRect.null
-    /// What any of its letters paints.
+    private var pieceInk = CGRect.null
+    /// What any of its other letters paints.
     private var letterInk = CGRect.null
     /// The width of each of its letters, if they are all as wide.
     private(set) var columnWidth: CGFloat?
 
     init() {}
+
+    /// Puts a letter at the end if it fits into `room`.
+    mutating func add(_ advance: CGFloat, isSpace: Bool, room: CGFloat) -> Bool {
+        guard fullWidth + advance <= room + LineBreaker.tolerance else { return false }
+        fullWidth += advance
+        if !isSpace { width = fullWidth }
+        return true
+    }
+
+    mutating func add(_ attachment: TextAttachment, room: CGFloat) -> Bool {
+        guard add(attachment.size.width, isSpace: false, room: room) else { return false }
+        let (ascent, descent) = (Float(attachment.size.height - attachment.descent), Float(attachment.descent))
+        metrics.formMax(LineFontMetrics(ascent: ascent, descent: descent, leading: 0))
+        columnWidth = 0
+        return true
+    }
 
     /// There are letters of `table`.
     mutating func add(_ table: FontTable) {
@@ -337,12 +417,19 @@ struct LineSize {
         columnWidth = columnWidth == nil || columnWidth == table.columnWidth ? table.columnWidth : 0
     }
 
+    /// `piece` starts at `x`.
+    mutating func add(_ piece: FontTable.Piece, at x: CGFloat) {
+        metrics.formMax(piece.metrics)
+        pieceInk = pieceInk.union(piece.ink.offsetBy(dx: x, dy: 0))
+        columnWidth = 0
+    }
+
     init(of line: CTLine, isRTL: Bool) {
         fullWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
         width = CGFloat(LineBreaker.visibleWidth(of: line, isRTL: isRTL))
         metrics = LineBreaker.metrics(of: line)
-        coreTextInk = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        pieceInk = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
         // From right to left, the spaces at the end of the line come first.
-        if isRTL { coreTextInk = coreTextInk.offsetBy(dx: width - fullWidth, dy: 0) }
+        if isRTL { pieceInk = pieceInk.offsetBy(dx: width - fullWidth, dy: 0) }
     }
 }
