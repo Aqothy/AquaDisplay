@@ -41,7 +41,7 @@ struct LineBreaker {
         units = prepared.string.units(in: 0..<prepared.length)
         for run in prepared.runs {
             let table = FontTable.table(for: run.font)
-            let index = tables.firstIndex { $0 === table }
+            let index = tables.firstIndex { CFEqual($0.font, table.font) }
             tableIndices.append(index ?? tables.count)
             if index == nil { tables.append(table) }
         }

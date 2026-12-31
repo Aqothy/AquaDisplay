@@ -31,7 +31,7 @@ struct Letters {
             // One in another font leaves the letters before it as they are.
             var after: UInt16 = 0
             let next = end < units.count ? FontTable.table(for: prepared.runs[index].font) : table
-            if next === table, end < units.count { after = units[end] }
+            if CFEqual(next.font, table.font), end < units.count { after = units[end] }
             var run = Run(font: table.font, style: styled.style, x: x)
             run.glyphs.reserveCapacity(end - offset)
             run.positions.reserveCapacity(end - offset)

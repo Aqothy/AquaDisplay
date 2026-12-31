@@ -99,6 +99,7 @@ final class FontTable: @unchecked Sendable {
     /// Whether the width of a character only depends on the next one. A line break has none.
     func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
 
+    /// Another one for the same font once there were too many, so compare their fonts.
     static func table(for font: TextFont) -> FontTable {
         cache.withLock { tables in
             if let table = tables[font] { return table }
