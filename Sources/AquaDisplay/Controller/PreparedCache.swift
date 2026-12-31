@@ -1,9 +1,15 @@
 import CoreGraphics
 import Foundation
 
+extension PreparedEntry {
+    /// The bytes it counts for. A small row counts for more than it has: it is laid out again at once, and finding the
+    /// farthest of many takes long, a millisecond for the 4,096 that fit.
+    var cost: Int { max(16 * 1024, content.retainedBytes) }
+}
+
 struct PreparedCache: Sendable {
-    // Rows far from the view are laid out again long before they come back into it.
-    static let byteBudget = 8 * 1024 * 1024
+    // A chat of 10 MB. A huge message can take longer to lay out again than a frame waits, which leaves it empty.
+    static let byteBudget = 64 * 1024 * 1024
 
     private(set) var entries: [String: PreparedEntry] = [:]
     private(set) var bytes = 0
@@ -21,17 +27,14 @@ struct PreparedCache: Sendable {
     @discardableResult
     mutating func insert(_ entry: PreparedEntry) -> PreparedEntry? {
         let old = entries.updateValue(entry, forKey: entry.itemID)
-        if let old {
-            bytes -= max(0, old.content.retainedBytes)
-        }
-        bytes += max(0, entry.content.retainedBytes)
+        bytes += entry.cost - (old?.cost ?? 0)
         return old
     }
 
     @discardableResult
     mutating func remove(_ itemID: String) -> PreparedEntry? {
         let old = entries.removeValue(forKey: itemID)
-        bytes -= max(0, old?.content.retainedBytes ?? 0)
+        bytes -= old?.cost ?? 0
         return old
     }
 

@@ -22,9 +22,7 @@ import Foundation
             guard violations.isEmpty else { return violations }
 
             // PreparedCache byte accounting and ownership.
-            let expectedBytes = preparedCache.entries.values.reduce(0) {
-                $0 + max(0, $1.content.retainedBytes)
-            }
+            let expectedBytes = preparedCache.entries.values.reduce(0) { $0 + $1.cost }
             if expectedBytes != preparedCache.bytes {
                 violations.append("preparedCache.bytes \(preparedCache.bytes) != \(expectedBytes)")
             }

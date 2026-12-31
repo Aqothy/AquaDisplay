@@ -285,7 +285,7 @@ public final class DisplayController {
     /// Current item constraint width in points for ``viewportWidth``.
     public var itemWidth: CGFloat { layout.constraint(forViewportWidth: viewportWidth).width }
     public var preparedCount: Int { preparedCache.count }
-    public var preparedRetainedBytes: Int { preparedCache.bytes }
+    public var preparedRetainedBytes: Int { preparedCache.entries.values.reduce(0) { $0 + $1.content.retainedBytes } }
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
     var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
 

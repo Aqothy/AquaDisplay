@@ -436,20 +436,20 @@ extension DisplayControllerTests {
         }
 
         let key = LayoutKey(contentVersion: 0, width: 400, themeVersion: 0)
-        var cache = PreparedCache(byteBudget: 400)
+        var cache = PreparedCache(byteBudget: 400_000)
         var frames: [String: CGRect] = [:]
         for i in 0..<8 {
             let id = "item-\(i)"
             frames[id] = CGRect(x: 0, y: CGFloat(i) * 100, width: 400, height: 100)
-            cache.insert(PreparedEntry(itemID: id, key: key, content: SizedPrepared(retainedBytes: 100)))
+            cache.insert(PreparedEntry(itemID: id, key: key, content: SizedPrepared(retainedBytes: 100_000)))
         }
         // Keep range covers item-0 (0..100) and item-1 (100..200); protect item-7 as selection end.
         let evicted = cache.trim(protecting: ("item-7", nil), keepRange: 0...150) { frames[$0] }
         let evictedIDs = Set(evicted.map(\.itemID))
-        // Budget 400 -> 75% target 300 -> must evict 5 items (items 6, 5, 4, 3, 2) while keeping 0, 1, 7.
+        // Budget 400,000 -> 75% target 300,000 -> must evict 5 items (items 6, 5, 4, 3, 2) while keeping 0, 1, 7.
         #expect(evictedIDs == ["item-6", "item-5", "item-4", "item-3", "item-2"])
         #expect(Set(cache.entries.keys) == ["item-0", "item-1", "item-7"])
-        #expect(cache.bytes == 300)
+        #expect(cache.bytes == 300_000)
     }
 
     /// Hundreds of screens take a while to lay out. The list waits for them.
