@@ -186,7 +186,7 @@ extension DisplayController {
     ) {
         let follows = isFollowingEnd
         let top = viewportTop
-        let oldEnd = host?.viewport.map { endTop($0) }
+        let (oldHeight, oldEnd) = (layout.totalHeight, host?.viewport.map { endTop($0) })
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
@@ -199,6 +199,8 @@ extension DisplayController {
                 readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs, isUnseen: unseen.contains)
             }
         change()
+        // A new line can be higher than the stretch. UIKit forgets how far a finger went once the view isn't past the end.
+        if stretch > 0, layout.totalHeight > oldHeight, let viewport = host?.viewport { move(to: endTop(viewport) + stretch) }
         adjusting { host?.setDocumentHeight(layout.totalHeight) }
         if let viewport = host?.viewport {
             if isAwaitingInitialAlignment {

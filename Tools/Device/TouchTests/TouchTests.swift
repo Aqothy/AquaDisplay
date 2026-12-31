@@ -77,13 +77,18 @@ import XCTest
         XCTAssert(hasTurned)
     }
 
-    /// The screen turns during the reply, and back while the reader is in the middle of it.
+    /// The screen turns during the reply, and back while the reader is in the middle of it. A finger that slowly goes on past
+    /// the end takes the text along, also while lines arrive.
     func testStreamedReplyStaysInPlace() {
         show("stream")
         turn(to: .landscapeLeft)
         wait(for: "streamed=300", timeout: 30)
         XCTAssertEqual(state("following"), "true")
         XCTAssertEqual(state("past-end"), "0")
+        point(0.5, 0.9).press(forDuration: 0, thenDragTo: point(0.5, 0.65), withVelocity: 100, thenHoldForDuration: 0)
+        XCTAssertEqual(state("pulls"), "0")
+        XCTAssertEqual(state("following"), "true")
+        wait(for: "moving=false")
         point(0.5, 0.3).press(forDuration: 0.1, thenDragTo: point(0.5, 0.6), withVelocity: .slow, thenHoldForDuration: 0.1)
         wait(for: "moving=false")
         let top = state("top")

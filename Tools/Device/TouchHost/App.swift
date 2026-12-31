@@ -16,6 +16,8 @@ final class ListController: UIViewController {
     private var hasShrunk = false
     private var streamed = 0
     private var overlaps = 0
+    private var pastEnd: CGFloat = 0
+    private var pulls = 0
     private var taps = 0
     private var opened = 0
     private var focused: [String] = []
@@ -179,6 +181,12 @@ final class ListController: UIViewController {
         controller.caretRect(for: position).map { "\(Int($0.midX)),\(Int($0.midY - scrollView.contentOffset.y))" }
     }
 
+    /// The offset at which the list ends.
+    private var end: CGFloat {
+        let inset = scrollView.adjustedContentInset
+        return max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
+    }
+
     @objc private func frame(_ link: CADisplayLink) {
         if lastFrame > 0, scrollView.isDecelerating || scrollView.isDragging,
             link.timestamp - lastFrame > 1.5 * link.duration { lateFrames += 1 }
@@ -196,8 +204,12 @@ final class ListController: UIViewController {
             hasShrunk = true
             controller.replaceItems((count - 12)..<count, with: [])
         }
-        if mode == "stream", streamed < 300 {
-            streamed += 3
+        let past = max(0, scrollView.contentOffset.y - end)
+        // Pixels are thirds of a point.
+        if scrollView.isTracking, past < pastEnd - 0.5 { pulls += 1 }
+        pastEnd = past
+        if mode == "stream", streamed < 300 || scrollView.isTracking {
+            streamed += streamed < 300 ? 3 : 1
             controller.replaceItems(79..<count, with: [Self.row(79, String(repeating: "streamed words ", count: streamed))])
         }
         if mode == "bar", scrollView.isTracking {
@@ -206,14 +218,12 @@ final class ListController: UIViewController {
             if Shown(in: scrollView, isNext: true).missesRows { blankFrames += 1 }
         }
         if overlapsOnScreen() { overlaps += 1 }
-        let inset = scrollView.adjustedContentInset
-        let end = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
         let text = [
             "ready=\(controller.isAwaitingInitialAlignment ? "" : mode)", "shrunk=\(hasShrunk)", "streamed=\(streamed)",
             "overlaps=\(overlaps)", "following=\(controller.isFollowing)", "late=\(lateFrames)", "blank=\(blankFrames)",
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
-            "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))",
+            "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))", "pulls=\(pulls)",
             "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)", "opened=\(opened)",
             "handles=\(handles())",
             // Inside the link of "Row 3 is about Link 3".
