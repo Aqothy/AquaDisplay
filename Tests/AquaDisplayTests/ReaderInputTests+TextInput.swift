@@ -211,6 +211,19 @@ extension ReaderInputTests {
             #expect(delegate.calls.filter { $0.hasPrefix("text") } == ["textWillChange", "textDidChange"])
         }
 
+        /// Beside the selection of a view that is being edited, a long press places a cursor instead of selecting a word.
+        @Test func aFocusedListIsNotBeingEdited() async throws {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let native = UITextView()
+            native.isEditable = false
+            rig.view.addSubview(native)
+            for view in [native, rig.view.contentView] {
+                try #require(view.becomeFirstResponder())
+                #expect(view.value(forKey: "isEditing") as? Bool == false, "\(type(of: view))")
+            }
+        }
+
         @Test
         func leavingTheWindowClearsTheSelection() async {
             let rig = await Self.makeRig()

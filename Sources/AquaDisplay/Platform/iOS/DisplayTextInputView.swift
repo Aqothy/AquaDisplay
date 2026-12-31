@@ -95,6 +95,9 @@
         override var inputView: UIView? { emptyInputView }
         override var canBecomeFirstResponder: Bool { true }
         var isEditable: Bool { false }
+        /// UIKit takes any other first responder for one that is being edited, and a long press near its selection then
+        /// places a cursor.
+        @objc var isEditing: Bool { false }
 
         override func willMove(toWindow newWindow: UIWindow?) {
             super.willMove(toWindow: newWindow)
