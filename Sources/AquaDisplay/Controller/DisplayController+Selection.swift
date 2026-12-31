@@ -259,32 +259,23 @@ extension DisplayController {
     private nonisolated static func copiedExpansion(
         of placeholder: any ExpandableDisplayItem, from: Int?, to: Int?, context: DisplayContext
     ) -> [(text: String, breakAfter: CopyBreak)] {
-        let expanded = placeholder.expand(context: context)
-        var parts: [(item: any SelectableDisplayItem, text: String, length: Int)] = []
-        var total = 0
-        for case let item as any SelectableDisplayItem in expanded where item.isSelectable {
-            guard let part = item.selectableText(context: context) else { continue }
-            let length = part.utf16.count
-            if !parts.isEmpty { total += 1 }
-            total += length
-            parts.append((item, part, length))
+        let parts = placeholder.expand(context: context).compactMap { item -> (item: any SelectableDisplayItem, text: String)? in
+            guard let item = item as? any SelectableDisplayItem, item.isSelectable else { return nil }
+            return item.selectableText(context: context).map { (item, $0) }
         }
-        let renderedLength =
-            (placeholder as? any SelectableDisplayItem)?.selectableUTF16Length(context: context) ?? total
-        let lower = from.map { $0 == renderedLength ? total : min(max(0, $0), total) } ?? 0
-        let upper = to.map { $0 == renderedLength ? total : min(max(0, $0), total) } ?? total
+        let total = max(0, parts.reduce(parts.count - 1) { $0 + $1.text.utf16.count })
+        let end = (placeholder as? any SelectableDisplayItem)?.selectableUTF16Length(context: context) ?? total
+        func offsetInParts(_ offset: Int) -> Int { offset == end ? total : min(max(0, offset), total) }
+        let (lower, upper) = (from.map(offsetInParts) ?? 0, to.map(offsetInParts) ?? total)
         guard lower <= upper else { return [] }
-        var copied: [(text: String, breakAfter: CopyBreak)] = []
-        var start = 0
-        for part in parts {
-            let end = start + part.length
-            if end >= lower, start <= upper {
-                let selected = (max(lower, start) - start)..<(min(upper, end) - start)
-                copied.append((part.item.copiedText(selected, of: part.text, context: context), part.item.copyBreak))
-            }
-            start = end + 1
+        var next = 0
+        return parts.compactMap { item, text in
+            let (start, end) = (next, next + text.utf16.count)
+            next = end + 1
+            guard end >= lower, start <= upper else { return nil }
+            let selected = (max(lower, start) - start)..<(min(upper, end) - start)
+            return (item.copiedText(selected, of: text, context: context), item.copyBreak)
         }
-        return copied
     }
 
     /// The text between ordered positions `start` and `end` as positions count it: each item's
@@ -298,31 +289,11 @@ extension DisplayController {
             first <= last
         else { return "" }
         let ctx = context
-        let preRendered = mapPlaceholders(in: first...last) { $1.renderedSelectableText(context: ctx) }
-        var result = ""
-        var hasPart = false
-        for i in first...last {
-            let source: SelectionSource
-            if let rendered = preRendered[i] {
-                source = SelectionSource(rendered: rendered, of: items[i], context: ctx)
-            } else if let found = selectionSource(ofItemAt: i, rendersPlaceholder: false) {
-                source = found
-            } else {
-                continue
-            }
-            if i > first, i < last {
-                if hasPart { result += "\n" }
-                result += source.text
-                hasPart = true
-                continue
-            }
-            guard let part = source.part(from: i == first ? start.offset : nil, to: i == last ? end.offset : nil)
-            else { continue }
-            if hasPart { result += "\n" }
-            result += part
-            hasPart = true
-        }
-        return result
+        let rendered = mapPlaceholders(in: first...last) { $1.renderedSelectableText(context: ctx) }
+        return (first...last).compactMap { index in
+            let source = rendered[index].map { SelectionSource(rendered: $0, of: items[index], context: ctx) } ?? selectionSource(ofItemAt: index)
+            return source?.part(from: index == first ? start.offset : nil, to: index == last ? end.offset : nil)
+        }.joined(separator: "\n")
     }
 
     struct SelectionSource {
@@ -360,8 +331,8 @@ extension DisplayController {
         }
     }
 
-    func selectionSource(ofItemAt index: Int, rendersPlaceholder: Bool = true) -> SelectionSource? {
-        if rendersPlaceholder, let placeholder = items[index] as? any ExpandableDisplayItem,
+    func selectionSource(ofItemAt index: Int) -> SelectionSource? {
+        if let placeholder = items[index] as? any ExpandableDisplayItem,
             let rendered = placeholder.renderedSelectableText(context: context)
         {
             return SelectionSource(rendered: rendered, of: items[index], context: context)
