@@ -65,8 +65,8 @@ struct DisplayControllerTests {
             let range = start..<(start + rng.int(in: 0..<(min(6, count - start) + 1)))
             let added = makeItems(rng.int(in: 0..<6), group: "src-\(rng.int(in: 0..<30))")
             let top = CGFloat(rng.int(in: 0..<max(1, Int(controller.layout.totalHeight))))
-            let narrowed = controller.readingPlace(atViewportTop: top, replacingRange: range)
-            let full = controller.readingPlace(atViewportTop: top)
+            let narrowed = controller.readingPlace(atViewportTop: top, replacing: range)
+            let full = controller.readingPlace(atViewportTop: top, replacing: 0..<count)
             controller.replaceItems(range, with: added, sizes: sizes(added))
             #expect(
                 narrowed.flatMap { controller.offset(for: $0) } == full.flatMap { controller.offset(for: $0) },

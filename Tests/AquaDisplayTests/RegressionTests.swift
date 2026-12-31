@@ -373,10 +373,8 @@ final class RegressionTests {
         let a1 = TestTextItem(id: "a1", text: "Anchor")
         controller.setItems([p0, a1])
         controller.setSizes(["p0": CGSize(width: 400, height: 100), "a1": CGSize(width: 400, height: 100)])
-        let hadCustomBefore = controller.itemIndex.hasCustomGroups
-        #expect(!hadCustomBefore)
 
-        let place = controller.readingPlace(atViewportTop: 120)
+        let place = controller.readingPlace(atViewportTop: 120, replacing: 0..<2)
         #expect(place != nil)
         // Remove anchor `a1` and expand `p0` into grouped children sharing `groupID: "p0"`.
         controller.replaceItems(
@@ -386,8 +384,6 @@ final class RegressionTests {
                 TestTextItem(id: "c1", text: "Child 1", groupID: "p0"),
             ],
             sizes: ["c0": CGSize(width: 400, height: 70), "c1": CGSize(width: 400, height: 80)])
-        let hasCustomAfter = controller.itemIndex.hasCustomGroups
-        #expect(hasCustomAfter)
         #expect(place.flatMap { controller.offset(for: $0) } == 150)
     }
 

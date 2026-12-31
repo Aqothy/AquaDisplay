@@ -72,8 +72,8 @@ extension DisplayController {
                 for (id, expected) in firstID where itemIndex.index(for: id) != expected {
                     violations.append("itemIndex.index(for: \(id)) mismatch")
                 }
-                for (group, expected) in firstGroup where itemIndex.groupStart(for: group) != expected {
-                    violations.append("itemIndex.groupStart(for: \(group)) mismatch")
+                for (group, expected) in firstGroup where itemIndex.first(ofGroup: group) != expected {
+                    violations.append("itemIndex.first(ofGroup: \(group)) mismatch")
                 }
             }
         }

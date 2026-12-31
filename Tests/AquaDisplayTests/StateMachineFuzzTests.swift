@@ -41,7 +41,7 @@ import Testing
             case 0:
                 let custom = rng.chance(50)
                 let (ids, groups, newSpans) = randomRun(rng.int(in: 0..<30), customGroups: custom)
-                index.replaceAll(ids: ids, groups: custom ? groups : nil)
+                index.replace(0..<n, ids: ids, groups: groups)
                 spans.forget(after: 0)
                 modelIDs = ids
                 modelGroups = groups
@@ -65,7 +65,7 @@ import Testing
             #expect(index.ids == modelIDs, "seed \(seed) step \(step)")
             let wrongIDs = idPool.filter { index.index(for: $0) != modelIDs.firstIndex(of: $0) }
             #expect(wrongIDs.isEmpty, "seed \(seed) step \(step)")
-            let wrongGroups = groupPool.filter { index.groupStart(for: $0) != modelGroups.firstIndex(of: $0) }
+            let wrongGroups = groupPool.filter { index.first(ofGroup: $0) != modelGroups.firstIndex(of: $0) }
             #expect(wrongGroups.isEmpty, "seed \(seed) step \(step)")
             let m = modelIDs.count
             for _ in 0..<rng.pick([0, 3]) {

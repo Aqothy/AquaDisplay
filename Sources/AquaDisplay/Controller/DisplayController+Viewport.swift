@@ -124,7 +124,7 @@ extension DisplayController {
         updating {
             lastViewport = viewport
             let wasAwaiting = isAwaitingInitialAlignment
-            let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop, includeFallbacks: false))
+            let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop))
             let widthChanged = viewportWidth != viewport.size.width
             let resizeAnchor =
                 widthChanged && !wasAwaiting
@@ -160,8 +160,7 @@ extension DisplayController {
 
     /// `isGrowth` unless the change only replaces guessed sizes with real ones.
     func changeGeometry(
-        preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, unseen: Set<Int> = [],
-        isGrowth: Bool = true, _ change: () -> Void
+        replacing range: Range<Int> = 0..<0, unseen: Set<Int> = [], isGrowth: Bool = true, _ change: () -> Void
     ) {
         let follows = isFollowingEnd
         let top = viewportTop
@@ -169,14 +168,8 @@ extension DisplayController {
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
-        let place: ReadingPlace? =
-            if follows || stretch != 0 {
-                nil
-            } else if let replacingRange {
-                readingPlace(atViewportTop: top, replacingRange: replacingRange)
-            } else {
-                readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs, isUnseen: unseen.contains)
-            }
+        let place =
+            follows || stretch != 0 ? nil : readingPlace(atViewportTop: top, replacing: range, isUnseen: unseen.contains)
         change()
         // A new line can be higher than the stretch. UIKit forgets how far a finger went once the view isn't past the end.
         if stretch > 0, layout.totalHeight > oldHeight, let viewport = host?.viewport { move(to: endTop(viewport) + stretch) }
@@ -304,7 +297,7 @@ extension DisplayController {
         for place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, visibleHeight: CGFloat
     ) -> CGFloat? {
         guard let alignment else { return offset(for: place).map { max(0, $0) } }
-        guard let (top, bottom) = itemIndex.extent(of: place, in: layout) else { return nil }
+        guard let (top, bottom) = extent(of: place) else { return nil }
         let base =
             switch alignment {
             case .top: top

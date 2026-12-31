@@ -77,7 +77,7 @@ extension DisplayController {
 
     private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
         guard !updates.isEmpty else { return }
-        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth) {
+        changeGeometry(unseen: unseen, isGrowth: isGrowth) {
             layout.setSizes(updates)
         }
     }
@@ -153,15 +153,10 @@ extension DisplayController {
                 resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
         }
 
-        changeGeometry(replacingRange: range, isGrowth: isGrowth) {
+        changeGeometry(replacing: range, isGrowth: isGrowth) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
-            let (ids, groups) = (replacement.map(\.id), replacement.map(\.groupID))
-            if range.count == itemIndex.count {
-                itemIndex.replaceAll(ids: ids, groups: groups)
-            } else {
-                itemIndex.replace(range, ids: ids, groups: groups)
-            }
+            itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
             selectableSpans.forget(after: range.lowerBound)
             layout.replaceSizes(in: range, with: newSizes)
         }
@@ -194,9 +189,8 @@ extension DisplayController {
         updating {
             var resolvedSizes = sizes
 
-            changeGeometry(preservesIDs: true) {
+            changeGeometry {
                 beginSelectionEdit(pendingSplice(of: updates, prepared: prepared))
-                var groups: [Int: String] = [:]
                 for (index, item) in updates
                 where items.indices.contains(index) && items[index].id == item.id {
                     let changed = !items[index].isContentEqual(to: item)
@@ -210,10 +204,9 @@ extension DisplayController {
                         keep(preparedContent, for: item.id, version: itemVersions[index])
                         resolvedSizes[item.id] = preparedContent.size
                     }
-                    groups[index] = itemIndex.groupID(at: index) == item.groupID ? nil : item.groupID
+                    itemIndex.setGroup(item.groupID, at: index)
                     if changed { selectableSpans.forget(after: index) }
                 }
-                itemIndex.setGroups(groups)
                 finishSelectionEdit()
                 layout.setSizes(indexed(resolvedSizes))
             }
