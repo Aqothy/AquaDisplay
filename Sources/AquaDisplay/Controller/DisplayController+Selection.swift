@@ -102,7 +102,7 @@ extension DisplayController {
     ) -> CGPoint? {
         let frame = layout.frame(forItemAt: index)
         var local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
-        if let region = (entry.content as? any ScrollableRegionPreparedItem)?.scrollableRegion,
+        if let region = entry.scrollableRegion,
             local.y >= region.frame.minY, local.y <= region.frame.maxY
         {
             if strict, local.x < region.frame.minX || local.x > region.frame.maxX { return nil }

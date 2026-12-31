@@ -78,7 +78,7 @@
             scrollView.hasVerticalScroller = true
             controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -786,7 +786,7 @@
             let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
             controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -847,7 +847,7 @@
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
             controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             let other = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
             let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -901,9 +901,9 @@
 
         private func make() -> (DisplayScrollableRegionView, RecordingScrollView) {
             let outer = RecordingScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-            let region = DisplayScrollableRegionView(
-                frame: NSRect(x: 0, y: 0, width: 300, height: 100))
-            region.outerScrollView = outer
+            let (document, region) = (NSView(), DisplayScrollableRegionView(frame: NSRect(x: 0, y: 0, width: 300, height: 100)))
+            document.addSubview(region)
+            outer.documentView = document
             return (region, outer)
         }
 

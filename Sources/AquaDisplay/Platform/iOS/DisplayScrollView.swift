@@ -6,31 +6,20 @@
     /// Manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
     /// regions, system Light/Dark and Dynamic Type trait changes, memory-warning surface eviction,
     /// and native non-editable `UITextInteraction` cross-item selection.
-    public final class DisplayScrollView: UIScrollView, UIScrollViewDelegate, DisplayViewportHost,
-        DisplayItemMounterDelegate
-    {
+    public final class DisplayScrollView: UIScrollView, UIScrollViewDelegate, DisplayViewportHost {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])? {
             get { contentView.menuActions }
             set { contentView.menuActions = newValue }
         }
         public var overlayProvider: (any DisplayOverlayProvider)? {
-            get { overlayHost.provider }
-            set {
-                if overlayHost.setProvider(newValue) {
-                    mounter.invalidateOverlays()
-                    setNeedsLayout()
-                }
-            }
+            get { mounter.overlayHost.provider }
+            set { if mounter.setOverlayProvider(newValue) { setNeedsLayout() } }
         }
         /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
         public var imageProvider: (any DisplayImageProvider)? {
             get { mounter.imageProvider }
-            set {
-                if mounter.setImageProvider(newValue) {
-                    setNeedsLayout()
-                }
-            }
+            set { if mounter.setImageProvider(newValue) { setNeedsLayout() } }
         }
         /// Optional tap handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume the tap.
         public var onTapItem: ((String, CGPoint) -> Bool)? {
@@ -44,7 +33,6 @@
         private let itemsView = UIView()
         private let scrollableRegionsView = PassthroughView()
         private let overlaysView = PassthroughView()
-        private let overlayHost: DisplayOverlayHost
         let mounter: DisplayItemMounter
         private var hasResolvedAppearance = false
         private var updateLink: UIUpdateLink?
@@ -53,8 +41,7 @@
         private static let offsetTolerance: CGFloat = 0.01
         private var isContentVisible = false
         private var laidOutSize = CGSize.zero
-        var scrollableRegions: [String: DisplayScrollableRegionScroller] = [:]
-        private var scrollableRegionPool: [DisplayScrollableRegionScroller] = []
+        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.regionHost.views }
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
@@ -78,19 +65,21 @@
 
         public init(controller: DisplayController) {
             self.controller = controller
-            overlayHost = DisplayOverlayHost(container: overlaysView)
-            mounter = DisplayItemMounter(container: itemsView.layer)
+            mounter = DisplayItemMounter(
+                container: itemsView.layer, overlayHost: DisplayOverlayHost(container: overlaysView),
+                regionHost: ScrollableRegionHost(container: scrollableRegionsView))
             mounter.drawsSelection = false
             super.init(frame: .zero)
-            mounter.delegate = self
+            mounter.regionHost.onReaderScroll = { [weak self] in
+                self?.notifySelectionGeometryIfChanged()
+                self?.controller.scrollableRegionDidScroll(itemID: $0, scrollX: $1)
+            }
             delegate = self
             contentView.controller = controller
             contentView.overlaysView = overlaysView
             tapDelegate.overlaysView = overlaysView
             contentView.onOpenLink = { [weak self] in self?.openLink($0, at: $1) }
-            contentView.scrollX = { [weak self] itemID in
-                self?.scrollableRegions[itemID]?.scrollX ?? 0
-            }
+            contentView.scrollX = mounter.regionHost.scrollX
             alwaysBounceVertical = true
             showsHorizontalScrollIndicator = false
             keyboardDismissMode = .interactive
@@ -164,15 +153,6 @@
 
         private func releaseSurfaces(keeping visible: CGRect) {
             mounter.releaseOffscreen(keeping: visible)
-            for scroller in scrollableRegions.values {
-                let localVisible =
-                    visible.isNull
-                    ? .null : visible.offsetBy(dx: -scroller.frame.minX, dy: -scroller.frame.minY)
-                scroller.releaseOffscreenBands(keeping: localVisible)
-            }
-            for scroller in scrollableRegionPool { discard(scroller) }
-            scrollableRegionPool.removeAll()
-            overlayHost.drainPool()
             contentView.invalidateAccessibilityElements()
         }
 
@@ -259,7 +239,7 @@
         /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
         /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
-            overlayHost.reload()
+            mounter.overlayHost.reload()
         }
 
         // MARK: DisplayViewportHost
@@ -345,7 +325,7 @@
 
         private func currentSelectionRects() -> [CGRect] {
             controller.currentSelectionRects(
-                scrollX: { scrollableRegions[$0]?.scrollX ?? 0 }, fullWidth: true)
+                scrollX: mounter.regionHost.scrollX, fullWidth: true)
         }
 
         private func notifySelectionGeometryIfChanged() {
@@ -429,75 +409,6 @@
             contentView.invalidateAccessibilityElements()
             notifySelectionGeometryIfChanged()
         }
-
-        // MARK: DisplayItemMounterDelegate
-
-        func showScrollableRegion(
-            itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
-            drawn: CGRect,
-            visible: CGRect
-        ) {
-            let scroller =
-                scrollableRegions[itemID] ?? scrollableRegionPool.popLast()
-                ?? makeScrollableRegionScroller()
-            if scrollableRegions[itemID] == nil {
-                scrollableRegions[itemID] = scroller
-                scroller.isHidden = false
-                scroller.onReaderScroll = { [weak self] in self?.scrollableRegionDidScroll($0) }
-            }
-            let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
-            let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            let localVisible =
-                visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            scroller.show(
-                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0,
-                region: region, frame: frame, key: key,
-                appearance: controller.appearance, scale: scale, colorSpace: colorSpace,
-                drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
-        }
-
-        // UIKit's text interaction claims touches only when the hit view is contentView or above it,
-        // so the scroller's pan sits on contentView while the scroller passes body touches through.
-        private func makeScrollableRegionScroller() -> DisplayScrollableRegionScroller {
-            let scroller = DisplayScrollableRegionScroller()
-            scrollableRegionsView.addSubview(scroller)
-            contentView.addGestureRecognizer(scroller.panGestureRecognizer)
-            return scroller
-        }
-
-        private func discard(_ scroller: DisplayScrollableRegionScroller) {
-            contentView.removeGestureRecognizer(scroller.panGestureRecognizer)
-            scroller.removeFromSuperview()
-        }
-
-        private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionScroller) {
-            notifySelectionGeometryIfChanged()
-            guard let itemID = scroller.itemID else { return }
-            controller.scrollableRegionDidScroll(itemID: itemID, scrollX: scroller.scrollX)
-        }
-
-        func removeScrollableRegion(itemID: String) {
-            guard let scroller = scrollableRegions.removeValue(forKey: itemID) else { return }
-            scroller.resetForReuse()
-            scroller.isHidden = true
-            if scrollableRegionPool.count < ScrollableRegionTiles.maxPooledScrollers {
-                scrollableRegionPool.append(scroller)
-            } else {
-                discard(scroller)
-            }
-        }
-
-        func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-            overlayHost.show(itemID: itemID, slots: slots, origin: origin)
-        }
-
-        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
-            overlayHost.move(itemID: itemID, origin: origin, bottom: bottom)
-        }
-
-        func removeOverlays(itemID: String) {
-            overlayHost.remove(itemID: itemID)
-        }
     }
 
     private final class PassthroughView: UIView {
@@ -557,9 +468,9 @@
 
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
-            let link = controller.link(atDocumentPoint: point, scrollX: { scrollableRegions[$0]?.scrollX ?? 0 })
+            let link = controller.link(atDocumentPoint: point, scrollX: mounter.regionHost.scrollX)
             // UIKit shows or hides the menu there.
-            if link == nil, controller.hasSelectionRect(near: point, scrollX: { scrollableRegions[$0]?.scrollX ?? 0 }) { return }
+            if link == nil, controller.hasSelectionRect(near: point, scrollX: mounter.regionHost.scrollX) { return }
             if let hit = controller.itemID(atDocumentPoint: point),
                 onTapItem?(hit.id, hit.localPoint) == true
             {

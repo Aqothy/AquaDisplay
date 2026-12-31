@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -16,7 +17,8 @@ import QuartzCore
     var needsPlacement = false
     var isLiveScrolling = false
     let container = CALayer()
-    lazy var mounter = DisplayItemMounter(container: container)
+    lazy var mounter = DisplayItemMounter(
+        container: container, overlayHost: DisplayOverlayHost(container: NSView()), regionHost: ScrollableRegionHost(container: NSView()))
 
     init(width: CGFloat, height: CGFloat) { viewport = DisplayViewport(size: CGSize(width: width, height: height)) }
 

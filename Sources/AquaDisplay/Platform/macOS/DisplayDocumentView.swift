@@ -30,26 +30,17 @@
     /// Participates in AppKit responsive scrolling (`isCompatibleWithResponsiveScrolling == true`),
     /// manages tiled `IOSurface` item layers, pooled overlay views, nested horizontal scroll
     /// regions, VoiceOver children, Services, Look Up, Share, and cross-item text selection.
-    public final class DisplayDocumentView: NSView, DisplayViewportHost, DisplayItemMounterDelegate {
+    public final class DisplayDocumentView: NSView, DisplayViewportHost {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         public var overlayProvider: (any DisplayOverlayProvider)? {
-            get { overlayHost.provider }
-            set {
-                if overlayHost.setProvider(newValue) {
-                    mounter.invalidateOverlays()
-                    needsLayout = true
-                }
-            }
+            get { mounter.overlayHost.provider }
+            set { if mounter.setOverlayProvider(newValue) { needsLayout = true } }
         }
         /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
         public var imageProvider: (any DisplayImageProvider)? {
             get { mounter.imageProvider }
-            set {
-                if mounter.setImageProvider(newValue) {
-                    needsLayout = true
-                }
-            }
+            set { if mounter.setImageProvider(newValue) { needsLayout = true } }
         }
         /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
         /// the click and skip selection or link opening.
@@ -58,7 +49,7 @@
         public var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
         public var displayAccessibilityLabel: String = "Content"
 
-        private final class OverlaysContainerView: NSView {
+        private final class PassthroughView: NSView {
             nonisolated override var isFlipped: Bool { true }
             override var wantsUpdateLayer: Bool { true }
 
@@ -82,11 +73,10 @@
         }
 
         private let itemsView = DisplayItemsView()
-        private let overlaysView = OverlaysContainerView()
-        let overlayHost: DisplayOverlayHost
+        private let regionsView = PassthroughView()
+        private let overlaysView = PassthroughView()
         let mounter: DisplayItemMounter
-        var scrollableRegions: [String: DisplayScrollableRegionView] = [:]
-        private var scrollableRegionPool: [DisplayScrollableRegionView] = []
+        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.regionHost.views }
         /// The address of the link under the mouse, while that is the tool tip.
         var linkToolTip: String?
         private var hasResolvedAppearance = false
@@ -128,13 +118,15 @@
         /// Creates a document view bound to `controller` for assignment to `NSScrollView.documentView`.
         public init(controller: DisplayController) {
             self.controller = controller
-            overlayHost = DisplayOverlayHost(container: overlaysView)
-            mounter = DisplayItemMounter(container: itemsView.itemsLayer)
+            mounter = DisplayItemMounter(
+                container: itemsView.itemsLayer, overlayHost: DisplayOverlayHost(container: overlaysView),
+                regionHost: ScrollableRegionHost(container: regionsView))
             super.init(frame: .zero)
-            mounter.delegate = self
+            mounter.regionHost.onReaderScroll = { [weak controller] in controller?.scrollableRegionDidScroll(itemID: $0, scrollX: $1) }
             wantsLayer = true
             layerContentsRedrawPolicy = .never
             addSubview(itemsView)
+            addSubview(regionsView)
             addSubview(overlaysView)
             alphaValue = 0
         }
@@ -166,7 +158,7 @@
                 displayLink = nil
                 memoryPressureSource?.cancel()
                 memoryPressureSource = nil
-                releaseSurfaces(keeping: .null)
+                mounter.releaseOffscreen(keeping: .null)
                 mounter.imageHost.tearDown()
                 accessibilityElementsByID.removeAll()
                 return
@@ -248,7 +240,7 @@
             isWindowOccluded = occluded
             updateFrameLink()
             if occluded {
-                releaseSurfaces(keeping: clip.documentVisibleRect)
+                mounter.releaseOffscreen(keeping: clip.documentVisibleRect)
             } else {
                 placeItemsIfNeeded()
             }
@@ -256,21 +248,8 @@
 
         func releaseOffscreenMemory() {
             guard let clip else { return }
-            releaseSurfaces(keeping: clip.documentVisibleRect)
+            mounter.releaseOffscreen(keeping: clip.documentVisibleRect)
             controller.dropFarPreparedItems()
-        }
-
-        private func releaseSurfaces(keeping visible: CGRect) {
-            mounter.releaseOffscreen(keeping: visible)
-            for scroller in scrollableRegions.values {
-                let localVisible =
-                    visible.isNull
-                    ? .null : visible.offsetBy(dx: -scroller.frame.minX, dy: -scroller.frame.minY)
-                scroller.releaseOffscreenBands(keeping: localVisible)
-            }
-            for scroller in scrollableRegionPool { scroller.removeFromSuperview() }
-            scrollableRegionPool.removeAll()
-            overlayHost.drainPool()
         }
 
         @objc private func liveScrollWillStart(_ notification: Notification) {
@@ -325,6 +304,7 @@
 
         private func attachItemsLayer() {
             if itemsView.frame != bounds { itemsView.frame = bounds }
+            if regionsView.frame != bounds { regionsView.frame = bounds }
             if overlaysView.frame != bounds { overlaysView.frame = bounds }
         }
 
@@ -343,7 +323,7 @@
         /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
         /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
-            overlayHost.reload()
+            mounter.overlayHost.reload()
         }
 
         // MARK: DisplayViewportHost
@@ -439,75 +419,11 @@
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
-            mounter.keepsPlaceForVoiceOver = overlayHost.isVoiceOverOn()
+            mounter.keepsPlaceForVoiceOver = mounter.overlayHost.isVoiceOverOn()
             mounter.place(
                 controller, visible: clip.documentVisibleRect, documentWidth: bounds.width,
                 appearance: controller.appearance,
                 scale: scale, colorSpace: colorSpace, showsContent: isContentVisible)
-        }
-
-        // MARK: DisplayItemMounterDelegate
-
-        func showScrollableRegion(
-            itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
-            drawn: CGRect,
-            visible: CGRect
-        ) {
-            let scroller =
-                scrollableRegions[itemID] ?? scrollableRegionPool.popLast()
-                ?? DisplayScrollableRegionView()
-            if scrollableRegions[itemID] == nil {
-                scrollableRegions[itemID] = scroller
-                scroller.outerScrollView = enclosingScrollView
-                if scroller.superview == nil {
-                    addSubview(scroller, positioned: .below, relativeTo: overlaysView)
-                }
-                scroller.isHidden = false
-                scroller.onReaderScroll = { [weak self] in self?.scrollableRegionDidScroll($0) }
-            }
-            let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
-            let localDrawn = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            let localVisible =
-                visible.isNull ? .null : visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            scroller.show(
-                itemID: itemID, offset: controller.scrollableRegionOffsets[itemID] ?? 0,
-                region: region, frame: frame, key: key,
-                appearance: controller.appearance, scale: scale, colorSpace: colorSpace,
-                drawn: localDrawn, visible: localVisible, frameDraws: mounter.activeFrameDraws)
-        }
-
-        private func scrollableRegionDidScroll(_ scroller: DisplayScrollableRegionView) {
-            guard let itemID = scroller.itemID else { return }
-            controller.scrollableRegionDidScroll(itemID: itemID, scrollX: scroller.scrollX)
-        }
-
-        func showScrollableRegionSelection(
-            itemID: String, range: Range<Int>?, color: CGColor
-        ) {
-            scrollableRegions[itemID]?.showSelection(range, color: color)
-        }
-
-        func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-            overlayHost.show(itemID: itemID, slots: slots, origin: origin)
-        }
-
-        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
-            overlayHost.move(itemID: itemID, origin: origin, bottom: bottom)
-        }
-
-        func removeOverlays(itemID: String) {
-            overlayHost.remove(itemID: itemID)
-        }
-
-        func removeScrollableRegion(itemID: String) {
-            guard let scroller = scrollableRegions.removeValue(forKey: itemID) else { return }
-            scroller.resetForReuse()
-            scroller.isHidden = true
-            if scrollableRegionPool.count < ScrollableRegionTiles.maxPooledScrollers {
-                scrollableRegionPool.append(scroller)
-            } else {
-                scroller.removeFromSuperview()
-            }
         }
     }
 

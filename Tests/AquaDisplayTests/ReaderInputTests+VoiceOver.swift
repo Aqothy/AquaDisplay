@@ -26,7 +26,7 @@ extension ReaderInputTests {
         let rig = await Self.makeRig(rows)
         defer { rig.detach() }
         #if os(macOS)
-            rig.view.overlayHost.isVoiceOverOn = { seed.isMultiple(of: 2) }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { seed.isMultiple(of: 2) }
         #endif
         rig.view.overlayProvider = Buttons()
         _ = await rig.settle()
@@ -215,7 +215,7 @@ extension ReaderInputTests {
             var rows = (0..<30).map(row)
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
-            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { true }
             rig.view.overlayProvider = Buttons()
             rig.scroll(to: CGFloat(rng.int(in: 0..<3_000)))
             _ = await rig.settle()
@@ -258,7 +258,7 @@ extension ReaderInputTests {
                 let kept = rig.visibleRect.insetBy(dx: 0, dy: -4 * rig.visibleRect.height)
                 #expect(rig.bandFrames.allSatisfy(kept.intersects))
             }
-            rig.view.overlayHost.isVoiceOverOn = { false }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { false }
             rig.scroll(to: 0)
             _ = await rig.settle()
             rig.scroll(to: 8_000)
@@ -274,7 +274,7 @@ extension ReaderInputTests {
             let rows = (0..<16).map { ChatRow(id: "row \($0)", height: rng.pick([60, 900, 1_500]), buttons: 2) }
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
-            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { true }
             rig.view.overlayProvider = Buttons()
             let layout = { rig.controller.layout }
             var buttonsSeen = 0

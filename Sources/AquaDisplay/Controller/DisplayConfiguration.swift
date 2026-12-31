@@ -35,6 +35,7 @@ public struct PreparedEntry: Sendable {
     public let content: any DisplayPreparedItem
 
     public var height: CGFloat { size.height }
+    var scrollableRegion: DisplayScrollableRegion? { (content as? any ScrollableRegionPreparedItem)?.scrollableRegion }
 
     public init(itemID: String, key: LayoutKey, content: any DisplayPreparedItem) {
         self.itemID = itemID

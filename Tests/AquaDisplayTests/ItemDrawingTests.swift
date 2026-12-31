@@ -7,6 +7,12 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
 /// What the layers of items show, and when they are drawn again.
 @Suite(.serialized)
 @MainActor
@@ -111,21 +117,6 @@ struct ItemDrawingTests {
         func paintedBounds(in itemSize: CGSize) -> CGRect { painted }
         func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { .infinity }
         func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) {}
-    }
-
-    /// A layer that showed an item, was put away, and shows it again looks as it did.
-    @Test func aReusedLayerShowsTheSameItemAgain() throws {
-        let content = Painted(backgroundShape: DisplayBackgroundShape(frame: CGRect(x: 0, y: 0, width: 9, height: 9), fill: .secondary))
-        let key = LayoutKey(contentVersion: 0, width: content.size.width, themeVersion: 0)
-        let entry = PreparedEntry(itemID: "row", key: key, content: content)
-        let appearance = DisplayAppearance.testAppearance
-        let layer = mountedLayer(entry, appearance: appearance)
-        let shape = try #require(layer.sublayers?.first { !($0 is DisplayBandLayer) })
-        #expect(!shape.isHidden)
-        layer.resetForReuse()
-        #expect(shape.isHidden)
-        layer.show(itemID: "row", entry: entry, appearance: appearance, scale: 2)
-        #expect(!shape.isHidden)
     }
 
     /// When wide text grows sideways, only the columns that end elsewhere are drawn again.
@@ -234,25 +225,13 @@ struct ItemDrawingTests {
         #expect(bands.allSatisfy { !$0.isCurrent })
     }
 
-    private final class MountRecorder: DisplayItemMounterDelegate {
-        var regionOrigins: [String: CGPoint] = [:]
-        var overlayOrigins: [String: CGPoint] = [:]
-        var showOverlayCalls = 0
-        var moveOverlayCalls = 0
-        func showScrollableRegion(
-            itemID: String, region: DisplayScrollableRegion, key: LayoutKey, origin: CGPoint,
-            drawn: CGRect, visible: CGRect
-        ) { regionOrigins[itemID] = origin }
-        func removeScrollableRegion(itemID: String) { regionOrigins[itemID] = nil }
-        func showOverlays(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
-            showOverlayCalls += 1
-            overlayOrigins[itemID] = origin
+    /// Gives views for overlays, and notes how often each is set up.
+    private final class OverlayRecorder: DisplayOverlayProvider {
+        var configured: [String] = []
+        func makeOverlayView(reuseIdentifier: String) -> DisplayPlatformView { DisplayPlatformView(frame: .zero) }
+        func configureOverlayView(_ view: DisplayPlatformView, for slot: DisplayOverlaySlot) {
+            configured.append(slot.payload as? String ?? "")
         }
-        func moveOverlays(itemID: String, origin: CGPoint, bottom: CGFloat) {
-            moveOverlayCalls += 1
-            overlayOrigins[itemID] = origin
-        }
-        func removeOverlays(itemID: String) { overlayOrigins[itemID] = nil }
     }
 
     private struct RegionAndOverlayItem: DisplayItem, Equatable {
@@ -350,9 +329,11 @@ struct ItemDrawingTests {
             "tail": CGSize(width: 400, height: 3_000),
         ])
 
-        let mounter = DisplayItemMounter(container: CALayer())
-        let recorder = MountRecorder()
-        mounter.delegate = recorder
+        let overlays = DisplayPlatformView(frame: .zero)
+        let mounter = DisplayItemMounter(container: CALayer(), overlays: overlays)
+        let recorder = OverlayRecorder()
+        #expect(mounter.setOverlayProvider(recorder))
+        var regionTop: CGFloat? { mounter.regionHost.views["m#0"]?.frame.minY }
         let width = controller.itemWidth
         func place(at top: CGFloat) {
             mounter.place(
@@ -360,18 +341,14 @@ struct ItemDrawingTests {
                 documentWidth: width, appearance: .testAppearance, scale: 2, showsContent: true)
         }
         place(at: 0)
-        #expect(recorder.regionOrigins["m#0"]?.y == 400)
-        #expect(recorder.showOverlayCalls == 1)
-        #expect(recorder.moveOverlayCalls == 0)
+        #expect(regionTop == 400 && overlays.subviews.map(\.frame.minY) == [400])
         place(at: 1_050)
-        #expect(recorder.regionOrigins["m#0"]?.y == 400)
+        #expect(regionTop == 400)
         controller.setSizes(["spacer": CGSize(width: 400, height: 450)])
         mounter.invalidate()
         place(at: 1_100)
-        #expect(recorder.regionOrigins["m#0"]?.y == 450)
-        #expect(recorder.overlayOrigins["m#0"]?.y == 450)
-        #expect(recorder.showOverlayCalls == 1)
-        #expect(recorder.moveOverlayCalls == 1)
+        #expect(regionTop == 450 && overlays.subviews.map(\.frame.minY) == [450])
+        #expect(recorder.configured == ["copy"])
     }
 
     @Test func visualRevisionUpdateRefreshesOverlaysUnderSameLayoutKey() {
@@ -400,13 +377,13 @@ struct ItemDrawingTests {
         controller.storePreparedItem(
             PreparedEntry(itemID: "r0", key: key, content: RevisionOverlayPrepared(visualRevision: 1)))
         let mounter = DisplayItemMounter(container: CALayer())
-        let recorder = MountRecorder()
-        mounter.delegate = recorder
+        let recorder = OverlayRecorder()
+        #expect(mounter.setOverlayProvider(recorder))
         let visible = CGRect(x: 0, y: 0, width: 300, height: 200)
         mounter.place(
             controller, visible: visible, documentWidth: 300, appearance: .testAppearance,
             scale: 2, showsContent: true)
-        #expect(recorder.showOverlayCalls == 1)
+        #expect(recorder.configured == ["rev-1"])
 
         controller.storePreparedItem(
             PreparedEntry(itemID: "r0", key: key, content: RevisionOverlayPrepared(visualRevision: 2)))
@@ -414,7 +391,7 @@ struct ItemDrawingTests {
         mounter.place(
             controller, visible: visible, documentWidth: 300, appearance: .testAppearance,
             scale: 2, showsContent: true)
-        #expect(recorder.showOverlayCalls == 2)
+        #expect(recorder.configured == ["rev-1", "rev-2"])
     }
 
     @Test func badRectsScalesAndColumnsDrawNothing() {
@@ -439,15 +416,13 @@ struct ItemDrawingTests {
         // ScrollableRegionTiles survives columns scrolled far past a shrunk contentWidth.
         let tiles = ScrollableRegionTiles()
         let key = LayoutKey(contentVersion: 0, width: 300, themeVersion: 0)
-        let region = DisplayScrollableRegion(
-            content: prepared, frame: CGRect(x: 0, y: 0, width: 300, height: 60), contentWidth: 500)
+        let frame = CGRect(x: 0, y: 0, width: 300, height: 60)
         tiles.show(
-            itemID: "s0", region: region, key: key, appearance: .testAppearance, scale: 2,
-            colorSpace: DisplayRasterizer.defaultColorSpace,
-            drawn: CGRect(x: 0, y: 0, width: 300, height: 60),
-            visible: CGRect(x: 0, y: 0, width: 300, height: 60),
-            columns: 5_000...5_300, frameDraws: nil)
-        tiles.reset()
+            DisplayScrollableRegion(content: prepared, frame: frame, contentWidth: 500),
+            of: PreparedEntry(itemID: "s0", key: key, content: prepared), at: frame, columns: 5_000...5_300,
+            Placement(
+                controller: DisplayController(), visible: frame, drawn: frame, isDownward: true, appearance: .testAppearance,
+                scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace, showsContent: true))
 
         // Stale preparedRect far from visible is discarded rather than mounting the whole document.
         let controller = DisplayController(

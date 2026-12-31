@@ -62,7 +62,6 @@ final class DisplayItemLayer: CALayer {
         let row: Int
     }
 
-    /// All per-mounted-item state bundled into one value so `resetForReuse()` cannot forget a field.
     struct MountedState {
         var itemID: String?
         var layoutKey: LayoutKey?
@@ -77,13 +76,7 @@ final class DisplayItemLayer: CALayer {
         var appearance: DisplayAppearance?
         var bandColorSpace: CGColorSpace?
         var placedFrame: CGRect = .null
-        var hasScrollableRegion = false
-        var hasOverlays = false
-        var overlaysKey: LayoutKey?
-        var overlaysVisualRevision = 0
-        var overlaysOrigin: CGPoint?
-        /// The app's overlays that weren't shown yet.
-        var overlaysToShow: [DisplayOverlaySlot]?
+        var hasCurrentOverlays = false
     }
 
     var mounted = MountedState()
@@ -100,12 +93,13 @@ final class DisplayItemLayer: CALayer {
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
-    @MainActor
+    /// Whether that is not what it showed already.
+    @MainActor @discardableResult
     func show(
         itemID: String, entry: PreparedEntry, appearance: DisplayAppearance,
         scale: CGFloat,
         colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
-    ) {
+    ) -> Bool {
         let sameItem =
             mounted.itemID == itemID && mounted.appearance === appearance
             && contentsScale == scale
@@ -114,7 +108,7 @@ final class DisplayItemLayer: CALayer {
             !sameItem || mounted.layoutKey != entry.key
                 || mounted.content.visualRevision != entry.content.visualRevision
         else {
-            return
+            return false
         }
         let unchanged = sameItem ? entry.content.unchangedHeight(from: mounted.content) : 0
         let isSameWidth = mounted.layoutKey?.width == entry.key.width
@@ -130,6 +124,7 @@ final class DisplayItemLayer: CALayer {
                 in: CGSize(width: bounds.width, height: entry.size.height)),
             scale: scale, unchangedHeight: unchanged, isSameWidth: isSameWidth)
         if mounted.selectedRange != nil { drawSelection() }
+        return true
     }
 
     func showSelection(_ range: Range<Int>?, color: CGColor) {
@@ -208,15 +203,6 @@ final class DisplayItemLayer: CALayer {
     @MainActor
     func releaseBands(outside rect: CGRect) {
         for (key, band) in tiles where !band.frame.intersects(rect) { remove(band, at: key) }
-    }
-
-    @MainActor
-    func resetForReuse() {
-        mounted = MountedState()
-        selectionLayer?.path = nil
-        releaseBands(outside: .null)
-        syncImageLayers(for: [])
-        shape?.isHidden = true
     }
 
     private func tileFrame(col: Int, row: Int) -> CGRect {

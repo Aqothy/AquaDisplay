@@ -7,6 +7,20 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+extension DisplayItemMounter {
+    convenience init(container: CALayer, overlays: DisplayPlatformView = DisplayPlatformView(frame: .zero)) {
+        self.init(
+            container: container, overlayHost: DisplayOverlayHost(container: overlays),
+            regionHost: ScrollableRegionHost(container: DisplayPlatformView(frame: .zero)))
+    }
+}
+
 struct TestRNG: RandomNumberGenerator {
     private var state: UInt64
 

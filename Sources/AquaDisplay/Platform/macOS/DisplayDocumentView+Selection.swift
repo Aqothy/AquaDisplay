@@ -388,7 +388,7 @@
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
         func regionScrollX(_ itemID: String) -> CGFloat {
-            scrollableRegions[itemID]?.scrollX ?? 0
+            mounter.regionHost.scrollX(ofItem: itemID)
         }
 
         private func textPosition(at point: CGPoint) -> TextPosition? {

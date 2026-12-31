@@ -60,7 +60,7 @@ final class HostRig {
             view.frame = window.bounds
         #endif
         #if os(macOS)
-            view.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
+            view.mounter.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
         #endif
         if isRightToLeft {
             #if os(macOS)
