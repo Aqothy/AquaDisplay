@@ -552,18 +552,6 @@ extension DisplayController {
         return false
     }
 
-    func firstSelectionRect(scrollX: (String) -> CGFloat = { _ in 0 }) -> CGRect? {
-        guard let ends = orderedSelection(), ends.start != ends.end else { return nil }
-        for i in ends.start.index...ends.end.index where isSelectable(at: i) {
-            if let rect = selectionRects(
-                inItemAt: i, start: ends.start, end: ends.end, scrollX: scrollX
-            ).first {
-                return rect
-            }
-        }
-        return nil
-    }
-
     /// Returns highlight rectangles in document coordinates for the current ``selection``, or an
     /// empty array when no selection is active.
     ///

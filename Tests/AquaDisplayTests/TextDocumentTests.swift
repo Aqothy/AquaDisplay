@@ -182,7 +182,6 @@ struct TextDocumentTests {
             controller.setSelection(DisplaySelection(anchor: a, focus: b))
             let range = min(document.offset(a), document.offset(b))..<max(document.offset(a), document.offset(b))
             let rects = controller.currentSelectionRects()
-            #expect(controller.firstSelectionRect() == rects.first)
             #expect(controller.hasNonEmptySelection == !range.isEmpty)
             if range.isEmpty { #expect(rects.isEmpty) }
             for rect in rects where rect.width > 2 {

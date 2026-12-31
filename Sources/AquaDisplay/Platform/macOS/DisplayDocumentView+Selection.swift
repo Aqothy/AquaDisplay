@@ -421,7 +421,7 @@
 
     extension DisplayDocumentView: @MainActor NSViewContentSelectionInfo {
         public var selectionAnchorRect: NSRect {
-            controller.firstSelectionRect(scrollX: regionScrollX) ?? .null
+            controller.currentSelectionRects(scrollX: regionScrollX).first ?? .null
         }
     }
 
