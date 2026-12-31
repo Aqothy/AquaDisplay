@@ -314,10 +314,9 @@
         }
 
         public override func prepareContent(in rect: NSRect) {
-            mounter.prepare(rect)
             // AppKit asks for content before it says that the view scrolled.
             clipDidChange()
-            super.prepareContent(in: rect)
+            super.prepareContent(in: rect.intersection(mounter.readyRect).union(visibleRect))
         }
 
         /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently

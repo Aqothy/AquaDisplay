@@ -23,8 +23,6 @@ final class DisplayItemMounter {
     private static let drawnScreensBehind: CGFloat = 0.5
     private static let preloadScreensAhead: CGFloat = 3.0
     private static let preloadScreensBehind: CGFloat = 1.0
-    private static let preparedDrawScreens: CGFloat = 3
-    private static let preparedPlacementScreens: CGFloat = 2
     private static let keptScreensBeyondDrawn: CGFloat = 1
     private static let keptForVoiceOver = 256
     private static let placementStepScreens: CGFloat = 1.0 / 8
@@ -39,10 +37,8 @@ final class DisplayItemMounter {
     private var isStale = true
     private var placedTop: CGFloat = 0
     private var lastTop: CGFloat = 0
-    private var placedDrawn: CGRect = .null
     private var placedWidth: CGFloat = 0
     private var readySpan: ClosedRange<CGFloat>?
-    private var preparedRect: CGRect = .null
     private var placedOnlyVisible = false
     var selectionColor: CGColor = CGColor(gray: 0.5, alpha: 0.3)
     var drawsSelection = true
@@ -84,10 +80,6 @@ final class DisplayItemMounter {
         return true
     }
 
-    func prepare(_ rect: CGRect) {
-        preparedRect = rect
-    }
-
     func releaseOffscreen(keeping visible: CGRect) {
         for (id, layer) in mounted {
             if !layer.mounted.placedFrame.intersects(visible) {
@@ -103,26 +95,19 @@ final class DisplayItemMounter {
         overlayHost.drainPool()
         imageHost.releaseOffscreen()
         SpareBitmaps.shared.removeAll()
-        preparedRect = .null
         isStale = true
+    }
+
+    /// What the reader can scroll over without another placement.
+    var readyRect: CGRect {
+        readySpan.map { CGRect(x: 0, y: $0.lowerBound, width: placedWidth, height: $0.upperBound - $0.lowerBound) } ?? .null
     }
 
     func needsPlacement(visible: CGRect) -> Bool {
         if isStale || visible.width != placedWidth { return true }
         guard let readySpan, readySpan.contains(visible.minY), readySpan.contains(visible.maxY)
         else { return true }
-        let screen = max(1, visible.height)
-        let step = Self.placementStepScreens * screen
-        if abs(visible.minY - placedTop) > step { return true }
-        if !placedOnlyVisible, !preparedRect.isNull {
-            let nearVisible = visible.insetBy(dx: 0, dy: -Self.preparedPlacementScreens * screen)
-            if preparedRect.intersects(nearVisible) {
-                let coveredMinY = placedDrawn.minY - step
-                let coveredMaxY = placedDrawn.maxY + step
-                if preparedRect.minY < coveredMinY || preparedRect.maxY > coveredMaxY { return true }
-            }
-        }
-        return false
+        return abs(visible.minY - placedTop) > Self.placementStepScreens * max(1, visible.height)
     }
 
     func place(
@@ -140,10 +125,10 @@ final class DisplayItemMounter {
         placedTop = visible.minY
         placedWidth = visible.width
         placedOnlyVisible = controller.drawsOnlyVisible
-        placedDrawn = drawnRect(around: visible, width: documentWidth, isDownward: isDownward)
+        let drawn = drawnRect(around: visible, width: documentWidth, isDownward: isDownward)
         stamp &+= 1
         let placement = Placement(
-            controller: controller, visible: visible, drawn: placedDrawn, isDownward: isDownward, appearance: appearance,
+            controller: controller, visible: visible, drawn: drawn, isDownward: isDownward, appearance: appearance,
             scale: scale, colorSpace: colorSpace ?? DisplayRasterizer.defaultColorSpace, showsContent: showsContent)
         mountDrawnItems(placement)
         moveOrUnmountOthers(placement)
@@ -154,20 +139,13 @@ final class DisplayItemMounter {
         imageHost.reportArrivals()
     }
 
-    /// More in the direction of the scroll, and what the platform view asked to have ready.
+    /// More in the direction of the scroll.
     private func drawnRect(around visible: CGRect, width: CGFloat, isDownward: Bool) -> CGRect {
         guard !placedOnlyVisible else { return CGRect(x: 0, y: visible.minY, width: width, height: visible.height) }
         let screen = max(1, visible.height)
-        let drawn = CGRect(
+        return CGRect(
             x: 0, y: visible.minY - (isDownward ? Self.drawnScreensBehind : Self.drawnScreensAhead) * screen,
             width: width, height: visible.height + (Self.drawnScreensAhead + Self.drawnScreensBehind) * screen)
-        guard !preparedRect.isNull, preparedRect.height > 0 else { return drawn }
-        let clamped = preparedRect.intersection(visible.insetBy(dx: 0, dy: -Self.preparedDrawScreens * screen))
-        guard !clamped.isNull, clamped.height > 0 else {
-            preparedRect = .null
-            return drawn
-        }
-        return drawn.union(clamped)
     }
 
     private func mountDrawnItems(_ placement: Placement) {

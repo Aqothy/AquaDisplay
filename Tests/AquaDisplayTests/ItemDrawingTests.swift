@@ -423,29 +423,6 @@ struct ItemDrawingTests {
             Placement(
                 controller: DisplayController(), visible: frame, drawn: frame, isDownward: true, appearance: .testAppearance,
                 scale: 2, colorSpace: DisplayRasterizer.defaultColorSpace, showsContent: true))
-
-        // Stale preparedRect far from visible is discarded rather than mounting the whole document.
-        let controller = DisplayController(
-            configuration: DisplayConfiguration(
-                laysOutItems: false,
-                scrollBehavior: ScrollBehavior(anchorEdge: .top, pinsToEnd: false)))
-        let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 200)))
-        controller.attach(host)
-        let items: [any DisplayItem] = (0..<500).map { TestTextItem(id: "i\($0)", text: "Row \($0)") }
-        controller.setItems(items)
-        for i in items.indices {
-            controller.storePreparedItem(
-                PreparedEntry(
-                    itemID: items[i].id, key: controller.currentKey(forItemAt: i),
-                    content: EmptyPreparedItem(width: 300, height: 40)))
-        }
-        let container = CALayer()
-        let mounter = DisplayItemMounter(container: container)
-        mounter.prepare(CGRect(x: 0, y: 0, width: 300, height: 600))
-        mounter.place(
-            controller, visible: CGRect(x: 0, y: 19_000, width: 300, height: 200),
-            documentWidth: 300, appearance: .testAppearance, scale: 2, showsContent: true)
-        #expect((container.sublayers?.count ?? 0) < 30)
     }
 
     @Test func oversizedItemClipsSelectionLayerToWindowAndFollowsScroll() throws {

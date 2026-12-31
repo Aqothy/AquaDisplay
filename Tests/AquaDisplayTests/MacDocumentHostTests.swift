@@ -128,6 +128,23 @@
             }
         }
 
+        /// AppKit scrolls over what it was told is ready while the main thread is busy, so that must have been drawn.
+        @Test func onlyWhatIsDrawnIsReadyForAppKit() async throws {
+            let controller = DisplayController()
+            controller.setItems((0..<400).map { TextItem(id: "m\($0)", text: "row \($0)") })
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            for _ in 0..<200 where document.alphaValue < 1 { try await Task.sleep(for: .milliseconds(10)) }
+            withExtendedLifetime(window) {
+                let clip = scrollView.contentView
+                clip.scroll(to: NSPoint(x: 0, y: 1_500))
+                document.prepareContent(in: document.bounds)
+                let ready = document.preparedContentRect
+                #expect(ready.contains(clip.documentVisibleRect) && ready.height < 4 * clip.documentVisibleRect.height)
+                let drawn = Set(document.mounter.mountedIDs)
+                #expect(controller.layout.indices(overlapping: ready).allSatisfy { drawn.contains(controller.items[$0].id) })
+            }
+        }
+
         /// The frame after a jump lays out the rows in view itself.
         @Test func jumpsLayOutEachRowOnce() async throws {
             let laidOut = Mutex<[String: Int]>([:])
