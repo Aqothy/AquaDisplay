@@ -71,8 +71,8 @@
             mounter.drawsSelection = false
             super.init(frame: .zero)
             mounter.regionHost.onReaderScroll = { [weak self] in
-                self?.notifySelectionGeometryIfChanged()
                 self?.controller.scrollableRegionDidScroll(itemID: $0, scrollX: $1)
+                self?.notifySelectionGeometryIfChanged()
             }
             delegate = self
             contentView.controller = controller

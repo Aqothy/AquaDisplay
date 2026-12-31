@@ -211,6 +211,22 @@ extension ReaderInputTests {
             #expect(delegate.calls.filter { $0.hasPrefix("text") } == ["textWillChange", "textDidChange"])
         }
 
+        /// UIKit only asks where the highlight is when it is told that it moved.
+        @Test
+        func theHighlightMovesWithCodeThatScrollsSideways() async {
+            let rig = await Self.makeRig([WideCodeTestItem(id: "code", code: String(repeating: "x", count: 200))])
+            defer { rig.detach() }
+            rig.controller.setSelection(
+                DisplaySelection(anchor: .init(itemID: "code", offset: 10), focus: .init(itemID: "code", offset: 14)))
+            let delegate = InputDelegate()
+            rig.view.contentView.inputDelegate = delegate
+            for x in [30.0, 50] {
+                delegate.calls = []
+                rig.scrollCode(to: x)
+                #expect(delegate.calls == ["selectionWillChange", "selectionDidChange"], "\(x)")
+            }
+        }
+
         /// Beside the selection of a view that is being edited, a long press places a cursor instead of selecting a word.
         @Test func aFocusedListIsNotBeingEdited() async throws {
             let rig = await Self.makeRig()
