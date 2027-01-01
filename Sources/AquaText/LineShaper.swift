@@ -89,7 +89,7 @@ extension PreparedText {
         while start > 0, !endsTextLine(start) { start -= 1 }
         while end < length, !endsTextLine(end) { end += 1 }
         if end < length, end > 0, string.character(at: end - 1) == 0x0D, string.character(at: end) == 0x0A { end += 1 }
-        let hasBiDiUnits = hasBiDiUnits && string.units(in: start..<end).contains(where: TextLayoutEngine.isBiDiCodeUnit)
+        let hasBiDiUnits = hasBiDiUnits && withUnits(in: start..<end) { $0.contains(where: TextLayoutEngine.isBiDiCodeUnit) }
         let found = TextLineInfo(
             range: start..<end, hasBiDiUnits: hasBiDiUnits,
             isRTL: hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(string, startingAt: start))

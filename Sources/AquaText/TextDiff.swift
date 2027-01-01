@@ -18,7 +18,9 @@ public enum TextDiff {
         let firstDiffUTF16 =
             before.prepared === after.prepared
             ? Int.max
-            : firstDifferingUTF16((before.prepared.text, before.prepared.runs), (after.prepared.text, after.prepared.runs))
+            : firstDifferingUTF16(
+                (before.prepared.text, before.prepared.runs), (after.prepared.text, after.prepared.runs),
+                knownLength: before.prepared.length)
         /// The top of line `index`, the first that differs. Where text runs in both directions, a change can turn the
         /// text above it around too, so there the top of its paragraph.
         func top(ofLine index: Int, _ line: TextLine) -> CGFloat {
@@ -45,8 +47,10 @@ public enum TextDiff {
     }
 
     /// Where the text or its style first differs, or `Int.max` if neither does.
-    static func firstDifferingUTF16(_ a: (text: String, runs: [StyledRun]), _ b: (text: String, runs: [StyledRun])) -> Int {
-        let text = firstDifferingUTF16(a.text, b.text)
+    static func firstDifferingUTF16(
+        _ a: (text: String, runs: [StyledRun]), _ b: (text: String, runs: [StyledRun]), knownLength: Int? = nil
+    ) -> Int {
+        let text = firstDifferingUTF16(a.text, b.text, knownLength: knownLength)
         guard let run = zip(a.runs, b.runs).first(where: { $0 != $1 }) else {
             let extra = (a.runs.count < b.runs.count ? b.runs[a.runs.count...] : a.runs[b.runs.count...]).first
             return min(text, extra?.range.lowerBound ?? .max)
@@ -60,7 +64,7 @@ public enum TextDiff {
     }
 
     /// Where the first character starts that isn't the same in both, or `Int.max` if they are equal.
-    package static func firstDifferingUTF16(_ a: String, _ b: String) -> Int {
+    package static func firstDifferingUTF16(_ a: String, _ b: String, knownLength: Int? = nil) -> Int {
         var (a, b) = (a, b)
         let byte = a.withUTF8 { a in
             b.withUTF8 { b -> Int? in
@@ -76,7 +80,13 @@ public enum TextDiff {
                 return same
             }
         }
-        return byte.map { a.utf16.distance(from: a.startIndex, to: a.utf8.index(a.startIndex, offsetBy: $0)) } ?? .max
+        return byte.map { byte in
+            let index = a.utf8.index(a.startIndex, offsetBy: byte)
+            if let knownLength, byte > a.utf8.count / 2 {
+                return knownLength - a.utf16.distance(from: index, to: a.endIndex)
+            }
+            return a.utf16.distance(from: a.startIndex, to: index)
+        } ?? .max
     }
 }
 

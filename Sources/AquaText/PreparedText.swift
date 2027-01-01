@@ -111,7 +111,7 @@ public final class PreparedText: Sendable {
     /// The lines of this text that `styled` begins with.
     private func settledLines(in styled: StyledText, _ paragraphs: [Paragraph], _ options: TextLayoutOptions) -> FittedLines? {
         guard options == self.options, let last = lastFit.withLock({ $0 }) else { return nil }
-        let changed = TextDiff.firstDifferingUTF16((text, runs), (styled.text, styled.runs))
+        let changed = TextDiff.firstDifferingUTF16((text, runs), (styled.text, styled.runs), knownLength: length)
         let same = zip(self.paragraphs, paragraphs).prefix { $0.styled == $1.styled }.count
         let end = min(changed, [self.paragraphs, paragraphs].compactMap { $0.dropFirst(same).first?.range.lowerBound }.min() ?? .max)
         // A line's direction can depend on all text up to the next paragraph separator, and a line feed that arrives
@@ -147,17 +147,28 @@ public final class PreparedText: Sendable {
             options: TextLayoutOptions(wraps: false, fixedLineHeight: lineHeight ?? font.lineHeight), previous: previous)
     }
 
+    func withUnits<Result>(in range: Range<Int>, _ body: (UnsafeBufferPointer<UInt16>) -> Result) -> Result {
+        let string = self.string
+        if let ptr = CFStringGetCharactersPtr(string) {
+            return withExtendedLifetime(string) { body(UnsafeBufferPointer(start: ptr + range.lowerBound, count: range.count)) }
+        }
+        return string.units(in: range).withUnsafeBufferPointer(body)
+    }
+
     /// Wraps this prepared text to `width`, which `.greatestFiniteMagnitude` or `.infinity` leaves unlimited.
     public func fit(width: CGFloat) -> TextLayout {
         guard length > 0 else { return .empty }
         let settled = settled?.width == width ? settled : nil
-        var breaker = LineBreaker(self, width: width, after: settled?.lines ?? [], overhang: settled?.overhang ?? GlyphOverhang())
-        breaker.addLines()
-        let lines = breaker.lines
-        lastFit.withLock { $0 = FittedLines(width: width, lines: lines, overhang: breaker.overhang) }
+        let (lines, overhang) = withUnits(in: 0..<length) { units in
+            var breaker = LineBreaker(
+                self, width: width, units: units, after: settled?.lines ?? [], overhang: settled?.overhang ?? GlyphOverhang())
+            breaker.addLines()
+            return (breaker.lines, breaker.overhang)
+        }
+        lastFit.withLock { $0 = FittedLines(width: width, lines: lines, overhang: overhang) }
         return TextLayout(
             prepared: self, availableWidth: width,
             size: CGSize(width: ceil(lines.lazy.map { $0.x + $0.width }.max() ?? 0), height: ceil(lines.last?.bottom ?? 0)),
-            minX: lines.lazy.map(\.x).min() ?? 0, lines: lines, overhang: breaker.overhang)
+            minX: lines.lazy.map(\.x).min() ?? 0, lines: lines, overhang: overhang)
     }
 }

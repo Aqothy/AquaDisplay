@@ -12,7 +12,7 @@ struct LineBreaker {
 
     private let prepared: PreparedText
     private let width: CGFloat
-    private let units: [UInt16]
+    private let units: UnsafeBufferPointer<UInt16>
     private var tables: [FontTable] = []
     /// Which of the tables each run has.
     private var tableIndices: [Int] = []
@@ -24,13 +24,14 @@ struct LineBreaker {
 
     /// Goes on after `lines`, which have `overhang`.
     init(
-        _ prepared: PreparedText, width: CGFloat, after lines: [TextLine] = [], overhang: GlyphOverhang = GlyphOverhang()
+        _ prepared: PreparedText, width: CGFloat, units: UnsafeBufferPointer<UInt16>, after lines: [TextLine] = [],
+        overhang: GlyphOverhang = GlyphOverhang()
     ) {
         self.prepared = prepared
         self.width = width
+        self.units = units
         self.lines = lines
         self.overhang = overhang
-        units = prepared.string.units(in: 0..<prepared.length)
         for run in prepared.runs {
             let table = FontTable.table(for: run.font)
             let index = tables.firstIndex { CFEqual($0.font, table.font) }

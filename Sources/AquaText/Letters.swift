@@ -97,40 +97,45 @@ struct Letters {
     /// `range` of `line`, which starts at `x`. Returns `nil` if only Core Text can tell how it is drawn.
     init?(_ range: Range<Int>, of line: TextLine, x: CGFloat, in prepared: PreparedText) {
         guard !range.isEmpty, !line.bidiIsRTL else { return nil }
-        let units = prepared.string.units(in: range)
-        var (x, offset, index) = (x, 0, StyledRun.firstIndex(endingAfter: range.lowerBound, in: prepared.runs))
-        var table = FontTable.table(for: prepared.runs[index].font)
-        while offset < units.count {
-            let styled = prepared.runs[index]
-            guard let pairs = table.pairs, let glyphs = table.letterGlyphs, styled.style.attachment == nil
-            else { return nil }
-            let end = min(units.count, styled.range.upperBound - range.lowerBound)
-            index += 1
-            // One in another font leaves the letters before it as they are.
-            var after: UInt16 = 0
-            let next = end < units.count ? FontTable.table(for: prepared.runs[index].font) : table
-            if CFEqual(next.font, table.font), end < units.count { after = units[end] }
-            var run = LineRun(
-                font: table.font, style: styled.style, start: styled.range.lowerBound, x: x, ascent: CTFontGetAscent(table.font),
-                descent: CTFontGetDescent(table.font))
-            run.glyphs.reserveCapacity(end - offset)
-            run.positions.reserveCapacity(end - offset)
-            while offset < end {
-                let unit = units[offset]
-                offset += 1
-                // It is as wide as nothing, but has a background.
-                if TextLayoutEngine.endsLine(unit) { continue }
-                let width = pairs[unit, offset < end ? units[offset] : after]
-                if width.isNaN { return nil }
-                if unit > 0x20 {
-                    run.glyphs.append(glyphs[Int(unit)])
-                    run.positions.append(CGPoint(x: x, y: -line.baseline))
+        guard
+            let built: [LineRun] = prepared.withUnits(in: range, { units in
+                var (runs, x, offset, index) = ([LineRun](), x, 0, StyledRun.firstIndex(endingAfter: range.lowerBound, in: prepared.runs))
+                var table = FontTable.table(for: prepared.runs[index].font)
+                while offset < units.count {
+                    let styled = prepared.runs[index]
+                    guard let pairs = table.pairs, let glyphs = table.letterGlyphs, styled.style.attachment == nil
+                    else { return nil }
+                    let end = min(units.count, styled.range.upperBound - range.lowerBound)
+                    index += 1
+                    // One in another font leaves the letters before it as they are.
+                    var after: UInt16 = 0
+                    let next = end < units.count ? FontTable.table(for: prepared.runs[index].font) : table
+                    if CFEqual(next.font, table.font), end < units.count { after = units[end] }
+                    var run = LineRun(
+                        font: table.font, style: styled.style, start: styled.range.lowerBound, x: x, ascent: CTFontGetAscent(table.font),
+                        descent: CTFontGetDescent(table.font))
+                    run.glyphs.reserveCapacity(end - offset)
+                    run.positions.reserveCapacity(end - offset)
+                    while offset < end {
+                        let unit = units[offset]
+                        offset += 1
+                        // It is as wide as nothing, but has a background.
+                        if TextLayoutEngine.endsLine(unit) { continue }
+                        let width = pairs[unit, offset < end ? units[offset] : after]
+                        if width.isNaN { return nil }
+                        if unit > 0x20 {
+                            run.glyphs.append(glyphs[Int(unit)])
+                            run.positions.append(CGPoint(x: x, y: -line.baseline))
+                        }
+                        x += width
+                    }
+                    run.width = x - run.x
+                    runs.append(run)
+                    table = next
                 }
-                x += width
-            }
-            run.width = x - run.x
-            runs.append(run)
-            table = next
-        }
+                return runs
+            })
+        else { return nil }
+        runs = built
     }
 }
