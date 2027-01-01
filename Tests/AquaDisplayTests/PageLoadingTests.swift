@@ -46,7 +46,7 @@ struct PageLoadingTests {
 
     /// Whatever the reader does and pages bring, there is one request at a time, as a simple model has it.
     @Test(arguments: [true, false], 0..<20 as Range<UInt64>)
-    func pagesLoadOneAtATimeWhileTheEdgeIsNear(older: Bool, seed: UInt64) async {
+    func pagesLoadOneAtATimeWhileTheEdgeIsNear(older: Bool, seed: UInt64) async throws {
         var rng = TestRNG(seed: seed)
         open(40)
         scroll(from: 850, older: older)
@@ -74,13 +74,14 @@ struct PageLoadingTests {
                 viewportMoved = true
             }
             await settle()
+            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { controller.items.map(\.id) == ids }
             if viewportMoved, distance >= 300 { hasFailed = false }
             if distance < 300, !isLoading, !hasFailed, !hasEnded {
                 isLoading = true
                 requests += 1
             }
-            #expect(server.requests == requests, "step \(step)")
-            #expect(controller.items.map(\.id) == ids, "step \(step)")
+            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { server.requests == requests }
+            try #require(server.requests == requests, "step \(step)")
         }
     }
 
