@@ -117,19 +117,21 @@ struct TextEngineAndRendererTests {
     }
 
     @Test func measuringAFontHoldsUpNoOtherFont() {
-        let (new, known) = (TextFont(font: CTFontCreateWithName("Menlo" as CFString, 31.25, nil)), TextTestFonts.code)
+        let (new, known) = (TextFont(font: CTFontCreateWithName("Menlo" as CFString, 31.3, nil)), TextTestFonts.code)
         _ = FontTable.table(for: known)
         let found = DispatchSemaphore(value: 0)
-        var isHeldUp = true
+        var isHeldUp: Bool?
         _ = FontTable.table(for: new) { font in
-            DispatchQueue.global().async {
+            // Other tests can keep all threads of the queues busy.
+            Thread.detachNewThread {
                 _ = FontTable.table(for: known)
                 found.signal()
             }
             isHeldUp = found.wait(timeout: .now() + 10) == .timedOut
             return FontTable(font: font)
         }
-        #expect(!isHeldUp)
+        // `nil` if another test measured it before.
+        #expect(isHeldUp == false)
     }
 
     @Test func edgeCasesRunSliceReuseColoredWideCodeBiDiCaretAndBridge() throws {
