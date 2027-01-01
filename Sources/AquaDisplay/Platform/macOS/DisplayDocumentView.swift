@@ -2,17 +2,17 @@
     public import AppKit
     import QuartzCore
 
-    // Layer-hosting NSView (layer set before wantsLayer) so AppKit doesn't synchronize sublayers with subviews.
-    final class DisplayItemsView: NSView {
-        let itemsLayer = CALayer()
-
+    /// As large as the document, and only what is in it takes clicks.
+    private class DisplayContainerView: NSView {
         nonisolated override var isFlipped: Bool { true }
+        override var wantsUpdateLayer: Bool { true }
 
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            itemsLayer.isGeometryFlipped = true
-            itemsLayer.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
-            layer = itemsLayer
+        init(layer: CALayer? = nil) {
+            super.init(frame: .zero)
+            autoresizingMask = [.width, .height]
+            layerContentsRedrawPolicy = .never
+            // AppKit leaves the sublayers of one that it is given alone.
+            self.layer = layer
             wantsLayer = true
         }
 
@@ -21,7 +21,12 @@
             fatalError("init(coder:) has not been implemented")
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateLayer() {}
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            return hit === self ? nil : hit
+        }
     }
 
     // Opted into AppKit responsive scrolling (no scrollWheel or draw overrides).
@@ -49,47 +54,20 @@
         public var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
         public var displayAccessibilityLabel: String = "Content"
 
-        private final class PassthroughView: NSView {
-            nonisolated override var isFlipped: Bool { true }
-            override var wantsUpdateLayer: Bool { true }
-
-            override init(frame frameRect: NSRect) {
-                super.init(frame: frameRect)
-                wantsLayer = true
-                layerContentsRedrawPolicy = .never
-            }
-
-            @available(*, unavailable)
-            required init?(coder: NSCoder) {
-                fatalError("init(coder:) has not been implemented")
-            }
-
-            override func updateLayer() {}
-
-            override func hitTest(_ point: NSPoint) -> NSView? {
-                let hit = super.hitTest(point)
-                return hit === self ? nil : hit
-            }
-        }
-
-        private let itemsView = DisplayItemsView()
-        private let regionsView = PassthroughView()
-        private let overlaysView = PassthroughView()
+        private let overlaysView = DisplayContainerView()
         let mounter: DisplayItemMounter
         var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         /// The address of the link under the mouse, while that is the tool tip.
         var linkToolTip: String?
-        private var hasResolvedAppearance = false
         private var displayLink: CADisplayLink?
-        private var memoryPressureSource: (any DispatchSourceMemoryPressure)?
         private var needsFrames = false
+        private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         private(set) var isWindowOccluded = false
         var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
         public private(set) var isLiveScrolling = false
         private var isScrollerTracking = false
         // Overridable by tests because synthetic events cannot set NSApplication.currentEvent.
         var currentEvent: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
-        private var isContentVisible = false
         private var isPlacingItems = false
         private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
         /// Where the last click was, what it selected, and in what units, for a shift-click to go on from.
@@ -118,13 +96,16 @@
         /// Creates a document view bound to `controller` for assignment to `NSScrollView.documentView`.
         public init(controller: DisplayController) {
             self.controller = controller
-            mounter = DisplayItemMounter(container: itemsView.itemsLayer, regions: regionsView, overlays: overlaysView)
+            let (items, regionsView) = (CALayer(), DisplayContainerView())
+            items.isGeometryFlipped = true
+            items.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            mounter = DisplayItemMounter(container: items, regions: regionsView, overlays: overlaysView)
             super.init(frame: .zero)
             wantsLayer = true
             layerContentsRedrawPolicy = .never
-            addSubview(itemsView)
-            addSubview(regionsView)
-            addSubview(overlaysView)
+            subviews = [DisplayContainerView(layer: items), regionsView, overlaysView]
+            memoryPressure.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.releaseOffscreenMemory() } }
+            memoryPressure.resume()
             alphaValue = 0
         }
 
@@ -145,68 +126,37 @@
 
         public override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self)
-            guard window != nil, let clip else {
-                isLiveScrolling = false
-                isScrollerTracking = false
-                isWindowOccluded = false
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            (isLiveScrolling, isScrollerTracking, isWindowOccluded) = (false, false, false)
+            guard let window, let scrollView = enclosingScrollView else {
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil
-                memoryPressureSource?.cancel()
-                memoryPressureSource = nil
                 mounter.releaseOffscreen(keeping: .null)
                 mounter.imageHost.tearDown()
                 accessibilityElementsByID.removeAll()
                 return
             }
+            let clip = scrollView.contentView
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(clipDidChange), name: NSView.boundsDidChangeNotification,
-                object: clip)
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(clipDidChange), name: NSView.frameDidChangeNotification,
-                object: clip)
-            if let scrollView = enclosingScrollView {
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(liveScrollWillStart(_:)),
-                    name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(liveScrollDidEnd),
-                    name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
-            }
+            let observed: [(Notification.Name, NSObject, Selector)] = [
+                (NSView.boundsDidChangeNotification, clip, #selector(clipDidChange)),
+                (NSView.frameDidChangeNotification, clip, #selector(clipDidChange)),
+                (NSScrollView.willStartLiveScrollNotification, scrollView, #selector(liveScrollWillStart)),
+                (NSScrollView.didEndLiveScrollNotification, scrollView, #selector(liveScrollDidEnd)),
+                (NSWindow.didBecomeKeyNotification, window, #selector(windowKeyStateDidChange)),
+                (NSWindow.didResignKeyNotification, window, #selector(windowKeyStateDidChange)),
+                (NSWindow.didChangeOcclusionStateNotification, window, #selector(windowOcclusionStateDidChange)),
+            ]
+            for (name, object, action) in observed { center.addObserver(self, selector: action, name: name, object: object) }
             updateAppearance()
-            if let window {
-                for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-                    NotificationCenter.default.addObserver(
-                        self, selector: #selector(windowKeyStateDidChange), name: name,
-                        object: window)
-                }
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(windowOcclusionStateDidChange),
-                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
-            }
             displayLink?.invalidate()
             let link = displayLink(target: self, selector: #selector(frameDidTick(_:)))
             link.add(to: .main, forMode: .common)
             displayLink = link
-            memoryPressureSource?.cancel()
-            let pressure = DispatchSource.makeMemoryPressureSource(
-                eventMask: [.warning, .critical], queue: .main)
-            pressure.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self else {
-                        pressure.cancel()
-                        return
-                    }
-                    self.releaseOffscreenMemory()
-                }
-            }
-            pressure.resume()
-            memoryPressureSource = pressure
             _ = Self.registerServicesSendTypes
-            isWindowOccluded = false
             controller.attach(self)
             updateFrameLink()
         }
@@ -223,7 +173,6 @@
         }
 
         private func updateAppearance() {
-            hasResolvedAppearance = true
             controller.setAppearance(controller.resolveAppearance(.system(for: effectiveAppearance)))
             updateSelectionColor()
             mounter.invalidate()
@@ -294,17 +243,6 @@
             }
         }
 
-        public override func setFrameSize(_ newSize: NSSize) {
-            super.setFrameSize(newSize)
-            attachItemsLayer()
-        }
-
-        private func attachItemsLayer() {
-            if itemsView.frame != bounds { itemsView.frame = bounds }
-            if regionsView.frame != bounds { regionsView.frame = bounds }
-            if overlaysView.frame != bounds { overlaysView.frame = bounds }
-        }
-
         public override func layout() {
             super.layout()
             placeItemsIfNeeded()
@@ -358,7 +296,6 @@
         }
 
         public func setContentVisible(_ visible: Bool) {
-            isContentVisible = visible
             alphaValue = visible ? 1 : 0
         }
 
@@ -403,23 +340,13 @@
         }
 
         private func placeItems() {
-            guard let clip, hasResolvedAppearance, controller.itemWidth > 0 else { return }
+            guard let clip, window != nil, controller.itemWidth > 0 else { return }
             // Preparing visible items can resize them, which requests placement again.
             isPlacingItems = true
             defer { isPlacingItems = false }
-            if isContentVisible {
-                controller.ensureVisibleItemsReady(in: clip.documentVisibleRect)
-            }
-            attachItemsLayer()
             updateSelectionColor()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
             mounter.keepsPlaceForVoiceOver = mounter.overlayHost.isVoiceOverOn()
-            mounter.place(
-                controller, visible: clip.documentVisibleRect, documentWidth: bounds.width,
-                appearance: controller.appearance,
-                scale: scale, colorSpace: colorSpace, showsContent: isContentVisible)
+            mounter.place(controller, for: self, visible: clip.documentVisibleRect)
         }
     }
 

@@ -39,13 +39,7 @@ import QuartzCore
         guard needsPlacement || mounter.needsPlacement(visible: visibleRect), !c.isUpdating, c.itemWidth > 0 else { return }
         needsPlacement = false
         mounter.invalidate()
-        if isContentVisible { c.ensureVisibleItemsReady(in: visibleRect) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        mounter.place(
-            c, visible: visibleRect, documentWidth: viewport!.size.width, appearance: c.appearance, scale: scale,
-            showsContent: isContentVisible)
-        CATransaction.commit()
+        mounter.place(c, for: self, visible: visibleRect)
     }
 
     func scroll(to top: CGFloat, _ c: DisplayController) {

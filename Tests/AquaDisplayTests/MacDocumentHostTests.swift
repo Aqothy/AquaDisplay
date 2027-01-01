@@ -190,7 +190,7 @@
             let (window, scrollView, document) = makeHostedView(controller: controller)
             for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
             func hidden() -> Int {
-                let layers = document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? []
+                let layers = document.mounter.container.sublayers ?? []
                 return layers.count { !$0.isHidden && !$0.frame.intersects(scrollView.documentVisibleRect) }
             }
             func scroll(to top: CGFloat) {
@@ -218,7 +218,7 @@
             controller.setItems((0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") })
             let (window, _, document) = makeHostedView(controller: controller)
             func mounted() -> [DisplayItemLayer] {
-                (document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
+                (document.mounter.container.sublayers ?? [])
                     .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
             }
             for _ in 0..<200 where mounted().isEmpty || !controller.isIdle {

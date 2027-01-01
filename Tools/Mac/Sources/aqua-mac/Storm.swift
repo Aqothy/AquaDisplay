@@ -166,7 +166,7 @@ import UniformTypeIdentifiers
     private func check(_ moment: String) async {
         let (controller, visible) = (list.controller, { self.list.scrollView.contentView.documentVisibleRect })
         func layers() -> [DisplayItemLayer] {
-            (list.document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
+            (list.document.mounter.container.sublayers ?? [])
                 .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
         }
         func pending() -> [String] {

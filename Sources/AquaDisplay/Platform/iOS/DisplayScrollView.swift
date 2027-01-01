@@ -30,16 +30,12 @@
         public var openURL: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
 
         let contentView = DisplayTextInputView()
-        private let itemsView = UIView()
-        private let scrollableRegionsView = PassthroughView()
         private let overlaysView = PassthroughView()
         let mounter: DisplayItemMounter
-        private var hasResolvedAppearance = false
         private var updateLink: UIUpdateLink?
         private var needsFrames = false
         private var wasLiveScrolling = false
         private static let offsetTolerance: CGFloat = 0.01
-        private var isContentVisible = false
         private var laidOutSize = CGSize.zero
         var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         let tapDelegate = DisplayTapGestureDelegate()
@@ -65,7 +61,8 @@
 
         public init(controller: DisplayController) {
             self.controller = controller
-            mounter = DisplayItemMounter(container: itemsView.layer, regions: scrollableRegionsView, overlays: overlaysView)
+            let (itemsView, regionsView) = (UIView(), PassthroughView())
+            mounter = DisplayItemMounter(container: itemsView.layer, regions: regionsView, overlays: overlaysView)
             mounter.drawsSelection = false
             super.init(frame: .zero)
             mounter.regionDidScroll = { [weak self] in self?.notifySelectionGeometryIfChanged() }
@@ -81,9 +78,10 @@
             automaticallyAdjustsScrollIndicatorInsets = false
             backgroundColor = .clear
             itemsView.isUserInteractionEnabled = false
-            contentView.addSubview(itemsView)
-            contentView.addSubview(scrollableRegionsView)
-            contentView.addSubview(overlaysView)
+            for view in [itemsView, regionsView, overlaysView] {
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                contentView.addSubview(view)
+            }
             contentView.alpha = 0
             addSubview(contentView)
             NotificationCenter.default.addObserver(
@@ -153,7 +151,6 @@
         private func updateAppearance() {
             let base = DisplayAppearance.system(for: traitCollection)
             let resolved = controller.resolveAppearance(base)
-            hasResolvedAppearance = true
             controller.setAppearance(resolved)
             mounter.invalidate()
             setNeedsLayout()
@@ -256,12 +253,7 @@
 
         private func matchContentWidth() {
             let frame = CGRect(x: 0, y: 0, width: bounds.width, height: contentSize.height)
-            if contentView.frame != frame {
-                contentView.frame = frame
-                itemsView.frame = contentView.bounds
-                scrollableRegionsView.frame = contentView.bounds
-                overlaysView.frame = contentView.bounds
-            }
+            if contentView.frame != frame { contentView.frame = frame }
         }
 
         private func restingOffset(_ y: CGFloat) -> CGFloat {
@@ -282,7 +274,6 @@
         }
 
         public func setContentVisible(_ visible: Bool) {
-            isContentVisible = visible
             contentView.alpha = visible ? 1 : 0
         }
 
@@ -294,7 +285,7 @@
 
         /// Without waiting for the layout pass, before which they would be laid out in the background too.
         private func prepareItemsInView() {
-            guard hasResolvedAppearance, isContentVisible else { return }
+            guard window != nil else { return }
             controller.ensureVisibleItemsReady(in: visibleRect)
         }
 
@@ -386,19 +377,9 @@
         }
 
         private func placeItems() {
-            guard hasResolvedAppearance, controller.itemWidth > 0 else { return }
-            prepareItemsInView()
+            guard window != nil, controller.itemWidth > 0 else { return }
             matchContentWidth()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            defer { CATransaction.commit() }
-            UIView.performWithoutAnimation {
-                mounter.place(
-                    controller, visible: visibleRect, documentWidth: bounds.width,
-                    appearance: controller.appearance,
-                    scale: scale,
-                    colorSpace: colorSpace, showsContent: isContentVisible)
-            }
+            UIView.performWithoutAnimation { mounter.place(controller, for: self, visible: visibleRect) }
             contentView.invalidateAccessibilityElements()
             notifySelectionGeometryIfChanged()
         }

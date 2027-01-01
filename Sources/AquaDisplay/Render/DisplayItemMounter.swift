@@ -111,6 +111,17 @@ final class DisplayItemMounter {
         return distance > Self.placementStepScreens * max(1, visible.height) || distance > 0 && RasterQueue.shared.isDrawing
     }
 
+    /// Lays out what is in view, and shows it.
+    func place(_ controller: DisplayController, for host: any DisplayViewportHost, visible: CGRect) {
+        controller.ensureVisibleItemsReady(in: visible)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        place(
+            controller, visible: visible, documentWidth: visible.width, appearance: controller.appearance, scale: host.scale,
+            colorSpace: host.colorSpace, showsContent: !controller.isAwaitingInitialAlignment)
+        CATransaction.commit()
+    }
+
     func place(
         _ controller: DisplayController, visible: CGRect, documentWidth: CGFloat,
         appearance: DisplayAppearance,
