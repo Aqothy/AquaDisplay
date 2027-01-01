@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -14,11 +15,9 @@ import QuartzCore
     var isContentVisible = false
     var needsFrameUpdates = false
     var needsPlacement = false
-    var inLiveResize = false
     var isLiveScrolling = false
-    var deliversFrameTicks = true
     let container = CALayer()
-    lazy var mounter = DisplayItemMounter(container: container)
+    lazy var mounter = DisplayItemMounter(container: container, regions: NSView(), overlays: NSView())
 
     init(width: CGFloat, height: CGFloat) { viewport = DisplayViewport(size: CGSize(width: width, height: height)) }
 
@@ -40,13 +39,7 @@ import QuartzCore
         guard needsPlacement || mounter.needsPlacement(visible: visibleRect), !c.isUpdating, c.itemWidth > 0 else { return }
         needsPlacement = false
         mounter.invalidate()
-        if isContentVisible { c.ensureVisibleItemsReady(in: visibleRect) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        mounter.place(
-            c, visible: visibleRect, documentWidth: viewport!.size.width, appearance: c.appearance, scale: scale,
-            showsContent: isContentVisible)
-        CATransaction.commit()
+        mounter.place(c, for: self)
     }
 
     func scroll(to top: CGFloat, _ c: DisplayController) {
@@ -67,11 +60,7 @@ func prose(_ n: Int) -> String {
     var quiet = 0
     while ContinuousClock.now < deadline {
         host.frame(c)
-        var backfillIdle = false
-        if case .idle = c.backfill { backfillIdle = true }
-        let idle =
-            !c.isAwaitingInitialAlignment && backfillIdle && c.activity == .idle
-            && c.layoutInbox.state.withLock { $0.items.isEmpty } && !c.hasPendingInboxDrain
+        let idle = !c.isAwaitingInitialAlignment && c.layoutAhead == nil && c.rest == nil
         quiet = idle ? quiet + 1 : 0
         if quiet > 3 { return }
         try? await Task.sleep(for: .milliseconds(1))

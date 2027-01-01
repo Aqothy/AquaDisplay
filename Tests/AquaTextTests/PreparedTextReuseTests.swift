@@ -1,10 +1,43 @@
 import CoreGraphics
+import CoreText
 import Testing
 
 @testable import AquaText
 
 /// What stays measured when a text changes must be what measuring all of it again gives.
 struct PreparedTextReuseTests {
+    /// A long line in Arabic takes milliseconds to shape, and all bands that show a part of it need that at once.
+    @Test func aTextLineIsShapedOnceForAllThreads() {
+        let text = PreparedText(StyledText(String(repeating: "مرحبا بالعالم ", count: 140), font: TextTestFonts.body))
+        // Other tests push lines out of the one that all share.
+        let cache = LineShaper.Cache()
+        let shaped = concurrentMap(Array(0..<16)) { _ in
+            let shaper = LineShaper.whole(text.textLine(at: 0), of: text, in: cache)
+            #expect(shaper.withLine(0..<text.length) { CTLineGetGlyphCount($0) } > 0)
+            return shaper
+        }
+        #expect(shaped.allSatisfy { $0 === shaped[0] })
+    }
+
+    /// Drawing some lines in the middle of a paragraph takes no longer if that is 32 times as long, or in Arabic, where
+    /// all of it is shaped first, not much longer.
+    @Test(arguments: [("Кириллица и текст ", 4_000, 128_000), ("مرحبا بالعالم ", 8_000, 32_000)])
+    func linesOfALongParagraphAreDrawnAsFast(word: String, short: Int, long: Int) throws {
+        func drawingTime(_ length: Int) throws -> UInt64 {
+            try (0..<4).map { _ in
+                let text = StyledText(String(repeating: word, count: length / word.utf16.count), font: TextTestFonts.body)
+                let layout = TextLayoutEngine.layout(text, width: 600)
+                let context = try #require(TextTestRender.bitmapContext(width: 600, height: 256))
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                TextRenderer.draw(
+                    layout, at: CGPoint(x: 0, y: -(layout.size.height / 2).rounded()), clip: CGRect(x: 0, y: 0, width: 600, height: 256),
+                    colors: TextColorMap.lightFallback, in: context)
+                return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            }.min() ?? 0
+        }
+        #expect(try drawingTime(long) < 5 * drawingTime(short))
+    }
+
     // One by one, as Core Text can stop for good when every thread for tasks asks for its first font at once.
     @Test(.serialized, arguments: 0..<UInt64(4 * fuzzScale))
     func aChangedTextIsAsMeasuredAnew(seed: UInt64) {
@@ -47,6 +80,20 @@ struct PreparedTextReuseTests {
             }
         }
     }
+
+    /// Text that runs from right to left changes only the text line that it is in.
+    @Test func aLineFromRightToLeftLeavesThoseBeforeItAlone() {
+        // The last digits of the sum of these widths depend on who adds them up, us or Core Text.
+        for tenths in 1..<10 {
+            var styled = StyledText()
+            styled.append(TextAttachment(size: CGSize(width: 65 + CGFloat(tenths) / 10.1, height: 20)), font: TextTestFonts.body)
+            styled.append("「引用」 word\r\n", font: TextTestFonts.body)
+            let before = PreparedText(styled).fit(width: 310)
+            styled.append("\u{645}\u{631}\u{62D}\u{628}\u{627}", font: TextTestFonts.body)
+            #expect(PreparedText(styled).fit(width: 310).lines[0] == before.lines[0])
+        }
+    }
+
     /// Core Text gives an emoji a height that differs by a hundredth of a point beside another one.
     private static func isAsSet(_ a: TextLayout, _ b: TextLayout) -> Bool {
         a.lines.elementsEqual(b.lines) {
@@ -54,12 +101,5 @@ struct PreparedTextReuseTests {
                 && abs($0.top - $1.top) < 0.02 && abs($0.baseline - $1.baseline) < 0.02 && $0.endsWithNewline == $1.endsWithNewline
                 && $0.paragraphIndex == $1.paragraphIndex && $0.bidiIsRTL == $1.bidiIsRTL && $0.columnWidth == $1.columnWidth
         }
-    }
-
-    @Test func replacingBiDiWithSameLengthNonBiDiClearsBiDiFlag() {
-        let before = PreparedText(StyledText("café שלום", font: TextTestFonts.body))
-        #expect(before.paragraphs[0].hasBiDiUnits)
-        let after = PreparedText(StyledText("café word", font: TextTestFonts.body), previous: before)
-        #expect(!after.paragraphs[0].hasBiDiUnits)
     }
 }

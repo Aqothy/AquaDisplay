@@ -48,7 +48,7 @@ import UniformTypeIdentifiers
         nextID += 1
         if pick(4) == 0 {
             return ImageItem(
-                id: "p\(nextID)", key: photos[pick(photos.count)], aspectRatio: 4 / 3, insets: DisplayEdgeInsets(all: 8))
+                id: "p\(nextID)", source: .key(photos[pick(photos.count)]), sizing: .aspectRatio(4 / 3), insets: DisplayEdgeInsets(all: 8))
         }
         return TextItem(id: "m\(nextID)", text: text(count), insets: DisplayEdgeInsets(all: 8))
     }
@@ -166,20 +166,13 @@ import UniformTypeIdentifiers
     private func check(_ moment: String) async {
         let (controller, visible) = (list.controller, { self.list.scrollView.contentView.documentVisibleRect })
         func layers() -> [DisplayItemLayer] {
-            (list.document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
+            (list.document.mounter.container.sublayers ?? [])
                 .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
         }
         func pending() -> [String] {
             var pending: [String] = []
-            if controller.desiredFrameUpdates {
-                pending.append(
-                    "frames (\(controller.activity), scrolling \(controller.isLiveScrolling), resizing \(controller.isLiveWidthResizing), "
-                        + "results \(controller.hasPendingInboxDrain))")
-            }
             if controller.isAwaitingInitialAlignment { pending.append("first alignment") }
-            if controller.selection == nil, controller.queue.isBackfillPaused || controller.backfill != .idle {
-                pending.append("offscreen work")
-            }
+            if controller.layoutAhead != nil || controller.rest != nil { pending.append("offscreen work") }
             let shown = layers().filter { $0.frame.intersects(visible()) }.flatMap(\.imageLayers)
             if !shown.allSatisfy({ $0.isShowingImage || $0.distance >= 0 }) { pending.append("photos") }
             return pending
@@ -201,7 +194,7 @@ import UniformTypeIdentifiers
                 fail("\(item.id) is at \(layer.frame), not \(frame)")
             }
             if item is ImageItem, layer.imageLayers.count != 1 { fail("\(item.id) has \(layer.imageLayers.count) photos") }
-            if (layer.content as? any SelectablePreparedItem)?.selectableString != (item as? TextItem)?.content.text {
+            if (layer.entry?.content as? any SelectablePreparedItem)?.selectableString != (item as? TextItem)?.content.text {
                 fail("\(item.id) shows old text")
             }
             let bands = (layer.sublayers ?? []).compactMap { $0 as? DisplayBandLayer }

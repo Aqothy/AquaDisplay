@@ -40,7 +40,9 @@ struct TextDocumentTests {
                 default:
                     text = rng.pick(TextDocumentTests.texts)
                     let isSelectable = rng.chance(70)
-                    items.append(TextItem(id: id, text: text, isSelectable: isSelectable))
+                    var item = TextItem(id: id, text: text)
+                    item.isSelectable = isSelectable
+                    items.append(item)
                     guard isSelectable else { continue }
                 }
                 if !starts.isEmpty { flat += "\n" }
@@ -180,7 +182,6 @@ struct TextDocumentTests {
             controller.setSelection(DisplaySelection(anchor: a, focus: b))
             let range = min(document.offset(a), document.offset(b))..<max(document.offset(a), document.offset(b))
             let rects = controller.currentSelectionRects()
-            #expect(controller.firstSelectionRect() == rects.first)
             #expect(controller.hasNonEmptySelection == !range.isEmpty)
             if range.isEmpty { #expect(rects.isEmpty) }
             for rect in rects where rect.width > 2 {

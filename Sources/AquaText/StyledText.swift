@@ -26,11 +26,18 @@ public struct StyledRun: Equatable, Sendable {
 
     /// The first of `runs` that ends after `offset`, or their count.
     static func firstIndex(endingAfter offset: Int, in runs: [StyledRun]) -> Int {
-        var low = 0
-        var high = runs.count
+        runs.indices.partitionPoint { runs[$0].range.upperBound > offset }
+    }
+}
+
+extension Range<Int> {
+    /// The first for which `isPast` is true, as it is for all after that, or the upper bound.
+    @inline(__always)
+    package func partitionPoint(_ isPast: (Int) -> Bool) -> Int {
+        var (low, high) = (lowerBound, upperBound)
         while low < high {
-            let mid = (low + high) / 2
-            if runs[mid].range.upperBound <= offset { low = mid + 1 } else { high = mid }
+            let middle = (low + high) / 2
+            if isPast(middle) { high = middle } else { low = middle + 1 }
         }
         return low
     }
@@ -42,9 +49,7 @@ public struct StyledRun: Equatable, Sendable {
 /// descriptors, and deduplicated link URLs. Colors remain semantic tokens until draw time so the
 /// same `StyledText` and ``PreparedText`` work in both Light and Dark appearances.
 public struct StyledText: Equatable, Sendable {
-    /// Attribute key storing the originating run index (`NSNumber`) when
-    /// ``attributedSlice(of:range:runs:colors:includeStyleIndex:baseWritingDirection:)`` is called
-    /// with `includeStyleIndex: true`.
+    /// The attribute with the index of the run that a character is in.
     static let styleKey = NSAttributedString.Key("AquaTextStyleIndex")
 
     public private(set) var text = ""
@@ -177,182 +182,47 @@ public struct StyledText: Equatable, Sendable {
         return index
     }
 
-    private static let clearColor = CGColor(gray: 0, alpha: 0)
-
-    /// Builds a Core Text `NSAttributedString` for a UTF-16 slice of `text`.
+    /// The text in `range` (UTF-16) of `text` for Core Text, which draws it in the fill color of the context.
     ///
-    /// Used internally to shape individual visible lines on demand and exposed for callers that
-    /// build custom Core Text lines from ``StyledRun`` arrays.
-    ///
-    /// - Parameters:
-    ///   - text: The full backing string.
-    ///   - range: The UTF-16 slice to extract.
-    ///   - runs: Ordered style runs covering `text`.
-    ///   - colors: Optional palette used to attach `kCTForegroundColorAttributeName`. Without it, the text is drawn
-    ///     in the fill color of the context.
-    ///   - includeStyleIndex: When `true`, attaches ``styleKey`` to each run so decorations and
-    ///     links can be recovered from the resulting `CTRun`s.
-    ///   - baseWritingDirection: Optional explicit Core Text base writing direction for the slice.
+    /// `runs` are those of all of `text`. Without a `baseWritingDirection`, that is the one of the first letter.
     public static func attributedSlice(
-        of text: NSString,
-        range: Range<Int>,
-        runs: [StyledRun],
-        colors: (any TextColorResolving)? = nil,
-        includeStyleIndex: Bool = false,
-        baseWritingDirection: CTWritingDirection? = nil
+        of text: NSString, range: Range<Int>, runs: [StyledRun], baseWritingDirection: CTWritingDirection? = nil
     ) -> NSAttributedString {
-        guard !range.isEmpty else { return NSAttributedString() }
-        let len = range.count
-        let cfSub = CFStringCreateWithSubstring(
-            nil, text as CFString, CFRange(location: range.lowerBound, length: len))
-        guard let attributed = CFAttributedStringCreateMutable(nil, len) else {
-            return NSAttributedString()
+        let slice = NSMutableAttributedString(string: text.substring(with: NSRange(range)))
+        slice.beginEditing()
+        var index = StyledRun.firstIndex(endingAfter: range.lowerBound, in: runs)
+        while index < runs.count, runs[index].range.lowerBound < range.upperBound {
+            let run = runs[index]
+            var attributes: [NSAttributedString.Key: Any] = [
+                .init(kCTFontAttributeName as String): run.font.font,
+                .init(kCTForegroundColorFromContextAttributeName as String): true, styleKey: index,
+            ]
+            if let room = run.style.attachment?.runDelegate { attributes[.init(kCTRunDelegateAttributeName as String)] = room }
+            if run.tabInterval > 0 || baseWritingDirection != nil {
+                attributes[.init(kCTParagraphStyleAttributeName as String)] =
+                    paragraphStyle(tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection ?? .natural)
+            }
+            let own = run.range.clamped(to: range)
+            slice.setAttributes(attributes, range: NSRange(location: own.lowerBound - range.lowerBound, length: own.count))
+            index += 1
         }
-        CFAttributedStringBeginEditing(attributed)
-        CFAttributedStringReplaceString(attributed, CFRange(location: 0, length: 0), cfSub)
-
-        let low = StyledRun.firstIndex(endingAfter: range.lowerBound, in: runs)
-        guard low < runs.count else {
-            CFAttributedStringEndEditing(attributed)
-            return attributed as NSAttributedString
-        }
-
-        let styleCFKey = Self.styleKey.rawValue as CFString
-        var idx = low
-        while idx < runs.count, runs[idx].range.lowerBound < range.upperBound {
-            let run = runs[idx]
-            let segLo = max(run.range.lowerBound, range.lowerBound)
-            var segHi = min(run.range.upperBound, range.upperBound)
-            let runIndex = idx
-            idx += 1
-            guard segLo < segHi else { continue }
-
-            // Coalesce adjacent runs with identical effective attributes when per-run style indices aren't needed.
-            if !includeStyleIndex {
-                let runFont = run.font.font
-                let runColor = colors != nil ? run.style.color : .primary
-                let runTab = run.tabInterval
-                let runTracking = run.style.tracking
-                let runBaselineOffset = run.style.baselineOffset
-                while idx < runs.count, runs[idx].range.lowerBound == segHi,
-                    runs[idx].range.lowerBound < range.upperBound
-                {
-                    let next = runs[idx]
-                    guard run.style.attachment == nil, next.style.attachment == nil, next.tabInterval == runTab,
-                        next.style.tracking == runTracking,
-                        next.style.baselineOffset == runBaselineOffset,
-                        colors == nil || next.style.color == runColor,
-                        next.font.font === runFont || CFEqual(next.font.font, runFont)
-                    else { break }
-                    segHi = min(next.range.upperBound, range.upperBound)
-                    idx += 1
-                }
-            }
-
-            let cfRange = CFRange(location: segLo - range.lowerBound, length: segHi - segLo)
-            CFAttributedStringSetAttribute(attributed, cfRange, kCTFontAttributeName, run.font.font)
-            if let colors {
-                let cgColor = colors.resolve(run.style.color) ?? Self.clearColor
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTForegroundColorAttributeName, cgColor)
-            } else {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue)
-            }
-            if run.style.tracking != 0 {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTTrackingAttributeName,
-                    NSNumber(value: Double(run.style.tracking)))
-            }
-            if run.style.baselineOffset != 0 {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTBaselineOffsetAttributeName,
-                    NSNumber(value: Double(run.style.baselineOffset)))
-            }
-            if let delegate = run.style.attachment?.runDelegate {
-                CFAttributedStringSetAttribute(attributed, cfRange, kCTRunDelegateAttributeName, delegate)
-            }
-            if includeStyleIndex {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, styleCFKey, NSNumber(value: runIndex))
-            }
-            if let pStyle = paragraphStyle(
-                tabInterval: run.tabInterval, baseWritingDirection: baseWritingDirection)
-            {
-                CFAttributedStringSetAttribute(
-                    attributed, cfRange, kCTParagraphStyleAttributeName, pStyle)
-            }
-        }
-        CFAttributedStringEndEditing(attributed)
-        return attributed as NSAttributedString
+        slice.endEditing()
+        return slice
     }
 
-    private nonisolated(unsafe) static let ltrParagraphStyle: CTParagraphStyle = makeParagraphStyle(
-        tabInterval: 0, baseWritingDirection: .leftToRight)
-    private nonisolated(unsafe) static let rtlParagraphStyle: CTParagraphStyle = makeParagraphStyle(
-        tabInterval: 0, baseWritingDirection: .rightToLeft)
-
-    private struct TabStyleKey: Hashable {
-        let intervalBits: UInt64
-        let direction: Int8
-    }
-
-    private struct CachedParagraphStyle: @unchecked Sendable {
-        let style: CTParagraphStyle
-    }
-
-    private static let maxCachedTabStyles = 32
-    private static let tabStyleCache = Mutex<[TabStyleKey: CachedParagraphStyle]>([:])
-
-    static func paragraphStyle(
-        tabInterval: CGFloat, baseWritingDirection: CTWritingDirection?
-    ) -> CTParagraphStyle? {
-        if tabInterval <= 0 {
-            guard let dir = baseWritingDirection else { return nil }
-            switch dir {
-            case .leftToRight: return ltrParagraphStyle
-            case .rightToLeft: return rtlParagraphStyle
-            default: return makeParagraphStyle(tabInterval: 0, baseWritingDirection: dir)
-            }
-        }
-        let key = TabStyleKey(
-            intervalBits: Double(tabInterval).bitPattern,
-            direction: (baseWritingDirection ?? .natural).rawValue)
-        if let hit = tabStyleCache.withLock({ $0[key] }) { return hit.style }
-        let style = makeParagraphStyle(
-            tabInterval: tabInterval, baseWritingDirection: baseWritingDirection)
-        tabStyleCache.withLock { cache in
-            if cache.count >= maxCachedTabStyles { cache.removeAll(keepingCapacity: true) }
-            cache[key] = CachedParagraphStyle(style: style)
-        }
-        return style
-    }
-
-    private static func makeParagraphStyle(
-        tabInterval: CGFloat, baseWritingDirection: CTWritingDirection?
-    ) -> CTParagraphStyle {
-        let stops = [] as CFArray
-        let dir = baseWritingDirection ?? .natural
-        return withUnsafePointer(to: stops) { stopsPtr in
-            withUnsafePointer(to: tabInterval) { intervalPtr in
-                withUnsafePointer(to: dir) { dirPtr in
-                    var settings: [CTParagraphStyleSetting] = []
+    private static func paragraphStyle(tabInterval: CGFloat, baseWritingDirection: CTWritingDirection) -> CTParagraphStyle {
+        withUnsafePointer(to: baseWritingDirection) { direction in
+            withUnsafePointer(to: tabInterval) { interval in
+                withUnsafePointer(to: [] as CFArray) { stops in
+                    var settings = [
+                        CTParagraphStyleSetting(
+                            spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction)
+                    ]
                     if tabInterval > 0 {
-                        settings.append(
-                            CTParagraphStyleSetting(
-                                spec: .tabStops, valueSize: MemoryLayout<CFArray>.size,
-                                value: stopsPtr))
-                        settings.append(
-                            CTParagraphStyleSetting(
-                                spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size,
-                                value: intervalPtr))
-                    }
-                    if baseWritingDirection != nil {
-                        settings.append(
-                            CTParagraphStyleSetting(
-                                spec: .baseWritingDirection,
-                                valueSize: MemoryLayout<CTWritingDirection>.size,
-                                value: dirPtr))
+                        settings += [
+                            CTParagraphStyleSetting(spec: .tabStops, valueSize: MemoryLayout<CFArray>.size, value: stops),
+                            CTParagraphStyleSetting(spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: interval),
+                        ]
                     }
                     return CTParagraphStyleCreate(settings, settings.count)
                 }

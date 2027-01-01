@@ -2,26 +2,21 @@ import AquaText
 import IOSurface
 import QuartzCore
 
+/// Shows a part of an item as a bitmap.
 final class DisplayBandLayer: CALayer {
+    /// Counts what it is to show, so that a bitmap of what that was before isn't put in.
     private(set) var generation = 0
-    private(set) var shownGeneration: Int?
-    var pendingGeneration: Int?
-    /// What a frame that showed the band didn't wait for.
-    var lateGeneration: Int?
-    private var oldestWanted = 0
-    private var shownColorSpaceKey: ColorSpaceKey?
-
-    var isCurrent: Bool { shownGeneration == generation }
-    var isPending: Bool { pendingGeneration == generation }
-    var isLate: Bool { lateGeneration == generation }
+    private(set) var isCurrent = false
+    /// Whether its bitmap is drawn in the background.
+    var isPending = false
+    private var bitmap: BandBitmap?
 
     override init() {
         super.init()
         needsDisplayOnBoundsChange = false
         isOpaque = false
-        // Bitmaps can be larger than the band (pooled surface sizes) or stale after a resize: pin their
-        // top-left corner and clip. Gravity "bottom" is minimum Y, the visual top in UIKit and in the
-        // flipped AppKit layer tree.
+        // The bitmap can be larger, or of an earlier size: its top left shows. Gravity "bottom" is minimum Y, which is
+        // the visual top in UIKit and in the flipped AppKit layer tree.
         contentsGravity = .bottomLeft
         masksToBounds = true
     }
@@ -37,370 +32,213 @@ final class DisplayBandLayer: CALayer {
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
+    /// What it shows isn't what it is to show any more.
     func invalidate() {
-        generation &+= 1
-    }
-
-    func wants(_ generation: Int) -> Bool {
-        generation >= oldestWanted && shownGeneration.map { generation > $0 } ?? true
+        generation += 1
+        (isCurrent, isPending) = (false, false)
     }
 
     @MainActor
-    func show(_ bitmap: BandBitmap?, generation: Int) {
-        replaceContents(with: bitmap)
-        shownGeneration = generation
-        if pendingGeneration == generation { pendingGeneration = nil }
+    func show(_ bitmap: BandBitmap?) {
+        contents = bitmap?.surface
+        if let old = self.bitmap { SpareBitmaps.shared.add(old) }
+        self.bitmap = bitmap
+        (isCurrent, isPending) = (true, false)
     }
 
     @MainActor
     func release() {
-        replaceContents(with: nil)
-        shownGeneration = nil
-        pendingGeneration = nil
-        generation &+= 1
-        oldestWanted = generation
-    }
-
-    // Batch retired IOSurfaces on MainActor and recycle/release them off-main on the next runloop turn,
-    // after CA::Transaction::commit() has dropped its own reference so the background thread holds
-    // the final reference and VM teardown never stalls the main thread.
-    @MainActor private static var retiredSurfaces: [BandBitmap] = []
-    @MainActor private static var isSurfaceDrainScheduled = false
-
-    @MainActor
-    static func discardRetiredSurfaces() {
-        guard !retiredSurfaces.isEmpty else { return }
-        let batch = retiredSurfaces
-        retiredSurfaces.removeAll(keepingCapacity: true)
-        releaseOffMain(consume batch)
-    }
-
-    @MainActor
-    private func replaceContents(with bitmap: BandBitmap?) {
-        let previousColorSpace = shownColorSpaceKey
-        shownColorSpaceKey = bitmap?.colorSpaceKey
-        let old: BandBitmap? = autoreleasepool {
-            let previous = (contents as? IOSurface).flatMap { surface in
-                previousColorSpace.map { BandBitmap(surface: surface, colorSpaceKey: $0) }
-            }
-            contents = bitmap?.surface
-            return previous
-        }
-        guard let old else { return }
-        Self.retiredSurfaces.append(old)
-        guard !Self.isSurfaceDrainScheduled else { return }
-        Self.isSurfaceDrainScheduled = true
-        Task { @MainActor in
-            Self.isSurfaceDrainScheduled = false
-            guard !Self.retiredSurfaces.isEmpty else { return }
-            let batch = Self.retiredSurfaces
-            Self.retiredSurfaces.removeAll(keepingCapacity: true)
-            BandRasterizer.recycleOffMain(consume batch)
-        }
+        show(nil)
+        invalidate()
     }
 }
 
 final class DisplayItemLayer: CALayer {
     static let bandWidth: CGFloat = 768
     static let bandHeight: CGFloat = 256
-    // Keep CAShapeLayer backing textures under Metal's 16,384 px limit even at 3x scale.
-    static let maxSelectionLayerDimension: CGFloat = 4096
 
-    private struct TileKey: Hashable {
-        let col: Int
+    /// Where a band is among the others.
+    private struct BandPlace: Hashable {
+        let column: Int
         let row: Int
     }
 
-    /// All per-mounted-item state bundled into one value so `resetForReuse()` cannot forget a field.
-    struct MountedState {
-        var itemID: String?
-        var layoutKey: LayoutKey?
-        var content: any DisplayPreparedItem = EmptyPreparedItem()
-        var paintedRect: CGRect = .zero
-        var colCount = 0
-        var rowCount = 0
-        var selectedRange: Range<Int>?
-        var selectionColor: CGColor?
-        var selectionWindow: CGRect = .null
-        var drawnSelectionRect: CGRect = .null
-        var appearance: DisplayAppearance?
-        var bandColorSpace: CGColorSpace?
-        var placedFrame: CGRect = .null
-        var hasScrollableRegion = false
-        var hasOverlays = false
-        var overlaysKey: LayoutKey?
-        var overlaysVisualRevision = 0
-        var overlaysOrigin: CGPoint?
-        /// The app's overlays that weren't shown yet.
-        var overlaysToShow: [DisplayOverlaySlot]?
-    }
-
-    var mounted = MountedState()
-    var itemID: String? { mounted.itemID }
-    var layoutKey: LayoutKey? { mounted.layoutKey }
-    var content: any DisplayPreparedItem { mounted.content }
-    // The painted bounds split into a grid of bands, created only where drawn.
-    private var tiles: [TileKey: DisplayBandLayer] = [:]
+    private(set) var entry: PreparedEntry?
+    var itemID: String? { entry?.itemID }
+    private var appearance: DisplayAppearance?
+    private var colorSpace: CGColorSpace?
+    /// The part that is drawn.
+    private var painted: CGRect = .null
+    /// What was near the view, as bands are made only where something shows.
+    private var bands: [BandPlace: DisplayBandLayer] = [:]
+    private var selection: (range: Range<Int>, color: CGColor)?
+    /// The part that has a highlight: what shows and a screen around it, as a layer can only be 16,384 pixels tall.
+    private var selectionRect: CGRect = .null
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
-    private(set) var imageLayers: [DisplayImageLayer] = []
     private var selectionLayer: CAShapeLayer?
-    var placementStamp = 0
+    private(set) var imageLayers: [DisplayImageLayer] = []
+
+    override init() {
+        super.init()
+        // So that its frame is exactly the one it was given.
+        anchorPoint = .zero
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func action(forKey event: String) -> (any CAAction)? { nil }
 
-    @MainActor
+    /// Whether that is not what it showed already.
+    @MainActor @discardableResult
     func show(
-        itemID: String, entry: PreparedEntry, appearance: DisplayAppearance,
-        scale: CGFloat,
-        colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
-    ) {
-        let sameItem =
-            mounted.itemID == itemID && mounted.appearance === appearance
-            && contentsScale == scale
-            && mounted.bandColorSpace == colorSpace
-        guard
-            !sameItem || mounted.layoutKey != entry.key
-                || mounted.content.visualRevision != entry.content.visualRevision
-        else {
-            return
-        }
-        let unchanged = sameItem ? entry.content.unchangedHeight(from: mounted.content) : 0
-        let isSameWidth = mounted.layoutKey?.width == entry.key.width
-        mounted.itemID = itemID
-        mounted.layoutKey = entry.key
-        mounted.appearance = appearance
-        contentsScale = scale
-        mounted.bandColorSpace = colorSpace
-        mounted.content = entry.content
-        configureShape(appearance: appearance)
-        configureBands(
-            bounds: entry.content.paintedBounds(
-                in: CGSize(width: bounds.width, height: entry.size.height)),
-            scale: scale, unchangedHeight: unchanged, isSameWidth: isSameWidth)
-        if mounted.selectedRange != nil { drawSelection() }
+        _ entry: PreparedEntry, appearance: DisplayAppearance, scale: CGFloat, colorSpace: CGColorSpace = DisplayRasterizer.defaultColorSpace
+    ) -> Bool {
+        let looksSame =
+            self.entry?.itemID == entry.itemID && self.appearance === appearance && contentsScale == scale
+            && self.colorSpace == colorSpace
+        guard !looksSame || self.entry?.key != entry.key || self.entry?.content.visualRevision != entry.content.visualRevision
+        else { return false }
+        let unchangedHeight = looksSame ? self.entry.map { entry.content.unchangedHeight(from: $0.content) } ?? 0 : 0
+        let isSameWidth = self.entry?.key.width == entry.key.width
+        (self.entry, self.appearance, self.colorSpace, contentsScale) = (entry, appearance, colorSpace, scale)
+        showShape(entry.content.backgroundShape, appearance)
+        let bounds = entry.content.paintedBounds(in: CGSize(width: self.bounds.width, height: entry.size.height))
+        let area = bounds.width * bounds.height
+        painted = area > 0 && area.isFinite ? bounds : .null
+        keepBands(above: unchangedHeight, isSameWidth: isSameWidth)
+        drawSelection()
+        return true
     }
 
     func showSelection(_ range: Range<Int>?, color: CGColor) {
-        guard range != mounted.selectedRange || color != mounted.selectionColor else { return }
-        mounted.selectedRange = range
-        mounted.selectionColor = color
+        guard range != selection?.range || range != nil && color != selection?.color else { return }
+        selection = range.map { ($0, color) }
         drawSelection()
     }
 
-    private var exceedsSelectionLayerCap: Bool {
-        bounds.width > Self.maxSelectionLayerDimension
-            || bounds.height > Self.maxSelectionLayerDimension
-    }
-
-    private func clampedSelectionWindow(for rect: CGRect, visible: CGRect) -> CGRect {
-        let base = rect.intersection(bounds)
-        guard !base.isNull, !base.isEmpty else { return .null }
-        let limit = Self.maxSelectionLayerDimension
-        let w = min(base.width, limit)
-        let h = min(base.height, limit)
-        let centerX = visible.isNull ? base.midX : visible.midX
-        let centerY = visible.isNull ? base.midY : visible.midY
-        let x =
-            base.width <= limit
-            ? base.minX
-            : min(max(bounds.minX, centerX - w / 2), bounds.maxX - w)
-        let y =
-            base.height <= limit
-            ? base.minY
-            : min(max(bounds.minY, centerY - h / 2), bounds.maxY - h)
-        return CGRect(x: x, y: y, width: w, height: h)
-    }
-
     private func drawSelection() {
-        let hasRegion = (mounted.content as? any ScrollableRegionPreparedItem)?.scrollableRegion != nil
-        guard let range = mounted.selectedRange, let color = mounted.selectionColor,
-            !hasRegion,
-            let selectable = mounted.content as? any SelectablePreparedItem
-        else {
-            selectionLayer?.isHidden = true
-            selectionLayer?.path = nil
-            mounted.drawnSelectionRect = .null
-            return
-        }
-        let oversized = exceedsSelectionLayerCap
-        let frame: CGRect
-        if !oversized {
-            frame = bounds
-        } else if !mounted.selectionWindow.isNull {
-            frame = mounted.selectionWindow
-        } else {
-            frame = CGRect(
-                x: bounds.minX, y: bounds.minY,
-                width: min(bounds.width, Self.maxSelectionLayerDimension),
-                height: min(bounds.height, Self.maxSelectionLayerDimension))
-        }
+        selectionLayer?.path = nil
+        let rect = selectionRect
+        // A region that scrolls sideways draws its own.
+        guard let selection, !rect.isNull, let entry, entry.scrollableRegion == nil,
+            let text = entry.content as? any SelectablePreparedItem
+        else { return }
         let path = CGMutablePath()
-        if oversized {
-            for rect in selectable.selectionRects(for: range) {
-                let clipped = rect.intersection(frame)
-                guard !clipped.isNull, !clipped.isEmpty else { continue }
-                path.addRect(clipped.offsetBy(dx: -frame.minX, dy: -frame.minY))
-            }
-        } else {
-            for rect in selectable.selectionRects(for: range) { path.addRect(rect) }
+        for line in text.selectionRects(for: selection.range) where line.intersects(rect) {
+            path.addRect(line.intersection(rect).offsetBy(dx: -rect.minX, dy: -rect.minY))
         }
         let layer = selectionLayer ?? makeSelectionLayer()
-        layer.frame = frame
-        layer.fillColor = color
+        layer.frame = rect
+        layer.fillColor = selection.color
         layer.path = path
-        layer.isHidden = false
-        mounted.drawnSelectionRect = frame
     }
 
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
-        if exceedsSelectionLayerCap {
-            mounted.selectionWindow = clampedSelectionWindow(for: rect, visible: visible)
-            if mounted.selectedRange != nil {
-                let required =
-                    visible.isNull ? mounted.selectionWindow : visible.intersection(mounted.selectionWindow)
-                if !required.isNull, !required.isEmpty, !mounted.drawnSelectionRect.contains(required) {
-                    drawSelection()
-                }
-            }
+        let shown = visible.intersection(bounds)
+        if !shown.isEmpty, !selectionRect.contains(shown) {
+            selectionRect = visible.insetBy(dx: -visible.width, dy: -visible.height).intersection(bounds)
+            drawSelection()
         }
-        guard let appearance = mounted.appearance, !rect.isNull, !rect.isEmpty else { return }
+        guard let entry, let appearance, let colorSpace else { return }
         let draws = frameDraws ?? FrameBandDraws()
-        defer { if frameDraws == nil { draws.draw() } }
-        let minCol = max(0, Int(floor((rect.minX - mounted.paintedRect.minX) / Self.bandWidth)))
-        let maxCol = min(
-            mounted.colCount - 1,
-            Int(floor((rect.maxX - mounted.paintedRect.minX) / Self.bandWidth)))
-        let minRow = max(0, Int(floor((rect.minY - mounted.paintedRect.minY) / Self.bandHeight)))
-        let maxRow = min(
-            mounted.rowCount - 1,
-            Int(floor((rect.maxY - mounted.paintedRect.minY) / Self.bandHeight)))
-        guard minCol <= maxCol, minRow <= maxRow else { return }
-        for row in minRow...maxRow {
-            for col in minCol...maxCol {
-                let frame = tileFrame(col: col, row: row)
-                guard frame.intersects(rect) else { continue }
-                submitBand(
-                    tile(TileKey(col: col, row: row), frame: frame), appearance: appearance,
-                    visible: visible, draws: draws)
+        for place in places(in: rect) {
+            let band = bands[place] ?? makeBand(at: place)
+            let isVisible = band.frame.intersects(visible)
+            guard !band.isCurrent, isVisible || !band.isPending else { continue }
+            let raster = BandRaster(
+                content: entry.content, appearance: appearance, rect: band.frame, scale: contentsScale, colorSpace: colorSpace)
+            if isVisible {
+                draws.add(band, raster)
+            } else {
+                RasterQueue.shared.submit(band, raster, distance: visible.isNull ? 0 : band.frame.verticalDistance(to: visible))
             }
         }
-    }
-
-    @MainActor
-    private func submitBand(
-        _ band: DisplayBandLayer, appearance: DisplayAppearance, visible: CGRect,
-        draws: FrameBandDraws
-    ) {
-        guard !band.isCurrent, !band.isLate else { return }
-        let syncForVisible = !visible.isNull && band.frame.intersects(visible)
-        guard syncForVisible || !band.isPending else { return }
-        let raster = BandRaster(
-            content: mounted.content, appearance: appearance, rect: band.frame,
-            scale: contentsScale,
-            colorSpace: mounted.bandColorSpace ?? DisplayRasterizer.defaultColorSpace)
-        if syncForVisible {
-            draws.add(band, raster)
-            return
-        }
-        let distance: CGFloat
-        if visible.isNull {
-            distance = 0
-        } else {
-            let dy = max(0, band.frame.minY - visible.maxY, visible.minY - band.frame.maxY)
-            let dx = max(0, band.frame.minX - visible.maxX, visible.minX - band.frame.maxX)
-            distance = dx + dy
-        }
-        RasterQueue.shared.submit(band, raster: raster, priority: distance)
+        if frameDraws == nil { draws.draw() }
     }
 
     @MainActor
     func releaseBands(outside rect: CGRect) {
-        for (key, band) in tiles where !band.frame.intersects(rect) { remove(band, at: key) }
+        for (place, band) in bands where !band.frame.intersects(rect) { remove(band, at: place) }
+    }
+
+    /// Those of the bands that show `rect`.
+    private func places(in rect: CGRect) -> [BandPlace] {
+        let rect = rect.intersection(painted)
+        guard !rect.isEmpty else { return [] }
+        func steps(from start: CGFloat, to end: CGFloat, by length: CGFloat) -> Range<Int> {
+            Int(start / length)..<Int((end / length).rounded(.up))
+        }
+        let columns = steps(from: rect.minX - painted.minX, to: rect.maxX - painted.minX, by: Self.bandWidth)
+        return steps(from: rect.minY - painted.minY, to: rect.maxY - painted.minY, by: Self.bandHeight).flatMap { row in
+            columns.map { BandPlace(column: $0, row: row) }
+        }
+    }
+
+    private func frame(ofBandAt place: BandPlace) -> CGRect {
+        CGRect(
+            x: painted.minX + CGFloat(place.column) * Self.bandWidth, y: painted.minY + CGFloat(place.row) * Self.bandHeight,
+            width: Self.bandWidth, height: Self.bandHeight
+        ).intersection(painted)
     }
 
     @MainActor
-    func resetForReuse() {
-        mounted = MountedState()
-        selectionLayer?.isHidden = true
-        selectionLayer?.path = nil
-        releaseBands(outside: .null)
-        syncImageLayers(for: [])
-        shape?.isHidden = true
-    }
-
-    private func tileFrame(col: Int, row: Int) -> CGRect {
-        let left = mounted.paintedRect.minX + CGFloat(col) * Self.bandWidth
-        let top = mounted.paintedRect.minY + CGFloat(row) * Self.bandHeight
-        return CGRect(
-            x: left, y: top,
-            width: min(Self.bandWidth, mounted.paintedRect.maxX - left),
-            height: min(Self.bandHeight, mounted.paintedRect.maxY - top))
-    }
-
-    @MainActor
-    private func tile(_ key: TileKey, frame: CGRect) -> DisplayBandLayer {
-        if let existing = tiles[key] { return existing }
+    private func makeBand(at place: BandPlace) -> DisplayBandLayer {
         let band = DisplayBandLayer()
-        band.frame = frame
+        band.frame = frame(ofBandAt: place)
         band.contentsScale = contentsScale
-        band.invalidate()
-        tiles[key] = band
+        bands[place] = band
         addSublayer(band)
         return band
     }
 
     @MainActor
-    private func remove(_ band: DisplayBandLayer, at key: TileKey) {
-        tiles[key] = nil
+    private func remove(_ band: DisplayBandLayer, at place: BandPlace) {
+        bands[place] = nil
         band.release()
         band.removeFromSuperlayer()
     }
 
+    /// Keeps the drawings of bands that end above `unchangedHeight`, and has the others drawn again.
     @MainActor
-    private func configureBands(bounds: CGRect, scale: CGFloat, unchangedHeight: CGFloat, isSameWidth: Bool) {
-        let hasPaint =
-            !bounds.isNull && !bounds.isInfinite
-            && bounds.width.isFinite && bounds.height.isFinite
-            && bounds.width > 0 && bounds.height > 0
-        mounted.paintedRect = hasPaint ? bounds : .zero
-        mounted.rowCount = hasPaint ? Int(ceil(bounds.height / Self.bandHeight)) : 0
-        mounted.colCount = hasPaint ? Int(ceil(bounds.width / Self.bandWidth)) : 0
-        for (key, band) in tiles {
-            guard key.row < mounted.rowCount, key.col < mounted.colCount else {
-                remove(band, at: key)
+    private func keepBands(above unchangedHeight: CGFloat, isSameWidth: Bool) {
+        for (place, band) in bands {
+            let (old, new) = (band.frame, frame(ofBandAt: place))
+            guard !new.isEmpty else {
+                remove(band, at: place)
                 continue
             }
-            let frame = tileFrame(col: key.col, row: key.row)
-            // A single-column band keeps its bitmap when only the painted width changed: its lines did not. A wider item
+            // A band of the only column keeps its bitmap when only the painted width changed: its lines did not. A wider item
             // may show what the edge of the narrower one cut off.
-            let widthMatches = band.frame.width == frame.width || mounted.colCount == 1 && isSameWidth
-            if band.isCurrent || band.isPending, band.frame.origin == frame.origin,
-                band.frame.height == frame.height,
-                widthMatches, frame.maxY <= unchangedHeight
-            {
-                if band.frame.width != frame.width { band.frame = frame }
-                continue
+            let isAsWide = old.width == new.width || painted.width <= Self.bandWidth && isSameWidth
+            let isKept =
+                (band.isCurrent || band.isPending) && old.origin == new.origin && old.height == new.height && isAsWide
+                && new.maxY <= unchangedHeight
+            if old != new { band.frame = new }
+            if !isKept {
+                band.contentsScale = contentsScale
+                band.invalidate()
             }
-            if band.frame != frame { band.frame = frame }
-            band.contentsScale = scale
-            band.invalidate()
         }
     }
 
-    private func configureShape(appearance: DisplayAppearance) {
-        guard let bg = content.backgroundShape else {
-            shape?.isHidden = true
-            return
-        }
+    private func showShape(_ background: DisplayBackgroundShape?, _ appearance: DisplayAppearance) {
+        shape?.isHidden = background == nil
+        guard let background else { return }
         let shape = self.shape ?? makeShape()
-        shape.isHidden = false
-        shape.frame = bg.frame
-        shape.backgroundColor = appearance.colors.resolve(bg.fill)
-        shape.cornerRadius = bg.cornerRadius
-        shape.borderWidth = bg.borderWidth
-        shape.borderColor = bg.borderColor.flatMap(appearance.colors.resolve)
+        shape.frame = background.frame
+        shape.backgroundColor = appearance.colors.resolve(background.fill)
+        shape.cornerRadius = background.cornerRadius
+        shape.borderWidth = background.borderWidth
+        shape.borderColor = background.borderColor.flatMap(appearance.colors.resolve)
     }
 
     private func makeShape() -> CALayer {
@@ -437,7 +275,7 @@ final class DisplayItemLayer: CALayer {
         let layer = CAShapeLayer()
         layer.masksToBounds = true
         layer.actions = [
-            "path": NSNull(), "hidden": NSNull(), "bounds": NSNull(), "position": NSNull(),
+            "path": NSNull(), "bounds": NSNull(), "position": NSNull(),
             "fillColor": NSNull(),
         ]
         let baseIndex = (shape == nil ? 0 : 1) + imageLayers.count

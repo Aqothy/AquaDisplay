@@ -42,14 +42,14 @@ struct TextAttachmentTests {
             framesetter, CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 100_000), transform: nil), nil)
     }
 
-    private static func randomText(_ rng: inout TextTestRNG, raises: Bool = false) -> StyledText {
+    private static func randomText(_ rng: inout TextTestRNG) -> StyledText {
         var text = StyledText()
         for _ in 0..<rng.int(in: 2..<24) {
             if rng.int(in: 0..<3) == 0 {
                 let size = CGSize(width: rng.int(in: 1..<90), height: rng.int(in: 1..<60))
                 text.append(
                     TextAttachment(size: size, descent: CGFloat(rng.int(in: -5..<20)), text: "a", content: Flag()),
-                    font: TextTestFonts.body, style: TextRunStyle(baselineOffset: raises ? rng.pick([0, 0, 6, -6]) : 0))
+                    font: TextTestFonts.body)
             } else {
                 text.append(rng.pick(pieces), font: TextTestFonts.body)
             }
@@ -97,17 +97,17 @@ struct TextAttachmentTests {
         }
     }
 
-    /// Drawn where ``TextLayout/attachments`` says, on lines that are cut, justified, or run from right to left too.
+    /// Drawn where ``TextLayout/attachments`` says, on lines that run from right to left too.
     @Test(arguments: 0..<UInt64(2 * fuzzScale))
     func attachmentsAreDrawnInTheirFrames(seed: UInt64) throws {
         var rng = TextTestRNG(seed: 77 ^ seed)
         for _ in 0..<12 {
-            var text = Self.randomText(&rng, raises: true)
+            var text = Self.randomText(&rng)
             // Long lines with a tab are measured only once they are broken.
             if rng.int(in: 0..<4) == 0 { text.append(String(repeating: "word ", count: 60) + "\t", font: TextTestFonts.body) }
             text.append(" end", font: TextTestFonts.body)
-            text.paragraphs = [StyledParagraph(start: 0, alignment: rng.pick([.natural, .center, .justified]))]
-            let options = TextLayoutOptions(fixedLineHeight: rng.pick([nil, nil, 22]), maximumNumberOfLines: rng.pick([0, 0, 1, 2]))
+            text.paragraphs = [StyledParagraph(start: 0, alignment: rng.pick([.natural, .center]))]
+            let options = TextLayoutOptions(fixedLineHeight: rng.pick([nil, nil, 22]))
             let layout = TextLayoutEngine.layout(text, width: CGFloat(rng.int(in: 95..<300)), options: options)
             let (width, height) = (800, (Int(layout.size.height) + 60) * 2)
             let origin = CGPoint(x: 4, y: 24)

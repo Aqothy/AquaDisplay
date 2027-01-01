@@ -41,7 +41,7 @@ import Testing
             case 0:
                 let custom = rng.chance(50)
                 let (ids, groups, newSpans) = randomRun(rng.int(in: 0..<30), customGroups: custom)
-                index.replaceAll(ids: ids, groups: custom ? groups : nil)
+                index.replace(0..<n, ids: ids, groups: groups)
                 spans.forget(after: 0)
                 modelIDs = ids
                 modelGroups = groups
@@ -65,7 +65,7 @@ import Testing
             #expect(index.ids == modelIDs, "seed \(seed) step \(step)")
             let wrongIDs = idPool.filter { index.index(for: $0) != modelIDs.firstIndex(of: $0) }
             #expect(wrongIDs.isEmpty, "seed \(seed) step \(step)")
-            let wrongGroups = groupPool.filter { index.groupStart(for: $0) != modelGroups.firstIndex(of: $0) }
+            let wrongGroups = groupPool.filter { index.first(ofGroup: $0) != modelGroups.firstIndex(of: $0) }
             #expect(wrongGroups.isEmpty, "seed \(seed) step \(step)")
             let m = modelIDs.count
             for _ in 0..<rng.pick([0, 3]) {
@@ -130,49 +130,6 @@ import Testing
             #expect(layout.index(at: point) == frames.firstIndex { $0.contains(point) }, "seed \(seed) step \(step) \(point)")
         }
     }
-
-    @Test func layoutQueueMailboxPreservesStrictFIFOOrdering() async {
-        // Every combination of urgent / backfill / cancel issued through the synchronous FIFO mailbox
-        // must execute in exact issue order without needing caller-side synchronization.
-        let delivered = Mutex<[String]>([])
-        let queue = LayoutQueue(concurrency: 1) { result, _, _, _ in
-            if case .prepared(let entry) = result {
-                delivered.withLock { $0.append(entry.itemID) }
-            }
-        }
-        let gate = Gate()
-        func job(_ item: any DisplayItem) -> LayoutQueue.Job {
-            LayoutQueue.Job(
-                id: item.id,
-                work: .prepare(
-                    LayoutQueue.PrepareRequest(
-                        item: item, key: LayoutKey(contentVersion: 1, width: 300, themeVersion: 0),
-                        context: DisplayContext(), previous: nil)),
-                priority: 0)
-        }
-        queue.enqueueUrgent([job(GatedItem(id: "hold", gate: gate))], generation: 1)
-        let deadline = ContinuousClock.now + .seconds(60)
-        while gate.runs == 0, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        // Rapid burst: gen 2 urgent, gen 2 cancel, gen 3 urgent + backfill — strict FIFO must leave only gen 3.
-        queue.enqueueUrgent([job(GatedItem(id: "stale-u2"))], generation: 2)
-        queue.enqueueBackfill([job(GatedItem(id: "stale-b2"))], generation: 2)
-        queue.enqueueCancelAll(urgentGeneration: 3, backfillGeneration: 3)
-        queue.enqueueUrgent([job(GatedItem(id: "keep-u4"))], generation: 4)
-        queue.enqueueBackfill([job(GatedItem(id: "keep-b4"))], generation: 4)
-        await queue.drainMailbox()
-        gate.open()
-
-        let waitEnd = ContinuousClock.now + .seconds(60)
-        while delivered.withLock({ !Set($0).isSuperset(of: ["hold", "keep-u4", "keep-b4"]) }),
-            ContinuousClock.now < waitEnd
-        {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        let got = Set(delivered.withLock { $0 })
-        #expect(got == ["hold", "keep-u4", "keep-b4"])
-    }
 }
 
 /// Random calls to `DisplayController` in every state a host can bring it to, also those a real view
@@ -192,9 +149,8 @@ struct StateMachineFuzzTests {
         case jumpToEnd
         case scrollToItem(frac: Int)
         case resizeWidth(CGFloat)
-        case liveResizeToggle
         case liveScrollToggle
-        case silentTouch(themeBump: Bool, ticks: Int)
+        case silentTouch(themeBump: Bool)
         case viewportNilToggle
         case themeBump
         case appearanceColorOnly
@@ -202,14 +158,14 @@ struct StateMachineFuzzTests {
         case detachReattach
         case storeOrphanedEntry
         case dropFar
-        case tick(Int)
+        case wait(Int)
         case waitReveal
         case mountAndPlace
     }
 
     private static func generateActions(seed: UInt64, count: Int) -> [Action] {
         var rng = TestRNG(seed: 0x570A_0000 ^ seed)
-        var actions: [Action] = [.append(count: 14, customGroup: false), .waitReveal, .tick(4), .mountAndPlace]
+        var actions: [Action] = [.append(count: 14, customGroup: false), .waitReveal, .wait(4), .mountAndPlace]
         for _ in 0..<count {
             let roll = rng.int(in: 0..<100)
             let action: Action =
@@ -227,8 +183,7 @@ struct StateMachineFuzzTests {
                 case 60..<68:
                     // Explicitly includes narrow widths <= 2 * horizontalPadding (itemWidth == 0).
                     .resizeWidth(rng.pick([20, 36, 260, 380, 520, 720]))
-                case 68..<72: .liveResizeToggle
-                case 72..<76: .liveScrollToggle
+                case 68..<76: .liveScrollToggle
                 case 76..<80: .viewportNilToggle
                 case 80..<83: .themeBump
                 case 83..<86: .appearanceColorOnly
@@ -236,9 +191,9 @@ struct StateMachineFuzzTests {
                 case 89..<92: .detachReattach
                 case 92..<94: .storeOrphanedEntry
                 case 94..<96: .dropFar
-                case 96..<97: .silentTouch(themeBump: rng.chance(50), ticks: rng.int(in: 0..<3))
+                case 96..<97: .silentTouch(themeBump: rng.chance(50))
                 case 97..<98: .mountAndPlace
-                default: .tick(rng.int(in: 1..<5))
+                default: .wait(rng.int(in: 1..<5))
                 }
             actions.append(action)
         }
@@ -249,37 +204,23 @@ struct StateMachineFuzzTests {
         _ actions: [Action], pinsToEnd: Bool, isAlwaysLate: Bool
     ) async -> String? {
         let host = FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 400, height: 300)))
-        host.deliversFrameTicks = true
         let controller = DisplayController(
             configuration: DisplayConfiguration(
                 layout: ListLayout(horizontalPadding: 20),
                 laysOutItems: true,
-                concurrency: 2,
                 scrollBehavior: ScrollBehavior(
                     anchorEdge: pinsToEnd ? .bottom : .top, pinsToEnd: pinsToEnd)))
-        if isAlwaysLate { controller.frameShare = 0 }
+        if isAlwaysLate { controller.longestWait = 0 }
         controller.attach(host)
-        func progress() -> (isShown: Bool, urgent: Int, backfill: Int, state: DisplayController.BackfillState) {
-            (
-                !controller.isAwaitingInitialAlignment, controller.urgentGeneration, controller.backfillGeneration,
-                controller.backfill
-            )
-        }
-        var last = progress()
+        var wasShown = false
         func checkTransition(_ step: String) -> String? {
-            let (old, new) = (last, progress())
-            last = new
-            if old.isShown, !new.isShown { return "\(step): hidden again" }
-            if !old.isShown, new.isShown,
+            defer { wasShown = !controller.isAwaitingInitialAlignment }
+            if wasShown, controller.isAwaitingInitialAlignment { return "\(step): hidden again" }
+            if !wasShown, !controller.isAwaitingInitialAlignment,
                 controller.items.isEmpty || host.viewport == nil || controller.itemWidth <= 0
             {
                 return "\(step): shown without items, viewport, or width"
             }
-            if new.urgent < old.urgent || new.backfill < old.backfill { return "\(step): \(old) went back to \(new)" }
-            if old.state != .running, new.state == .running, new.backfill == old.backfill {
-                return "\(step): offscreen work started in an old generation"
-            }
-            if !new.isShown, new.state != .idle { return "\(step): offscreen work before the first screen" }
             return nil
         }
         let mounter = DisplayItemMounter(container: CALayer())
@@ -300,7 +241,7 @@ struct StateMachineFuzzTests {
             let visible = CGRect(
                 x: 0, y: host.viewportTop - vp.topInset, width: vp.size.width, height: vp.size.height)
             if host.isContentVisible {
-                controller.ensureVisibleItemsReady(in: visible, within: controller.frameBudget)
+                controller.ensureVisibleItemsReady(in: visible)
             }
             mounter.invalidate()
             mounter.place(
@@ -398,19 +339,11 @@ struct StateMachineFuzzTests {
                 host.viewport = savedViewport
                 controller.viewportDidChange()
 
-            case .liveResizeToggle:
-                host.inLiveResize.toggle()
-                if !host.inLiveResize { controller.liveResizeDidEnd() }
-
             case .liveScrollToggle:
                 host.isLiveScrolling.toggle()
-                if host.isLiveScrolling {
-                    controller.noteActivity()
-                } else {
-                    controller.liveScrollDidEnd()
-                }
+                if !host.isLiveScrolling { controller.liveScrollDidEnd() }
 
-            case .silentTouch(let themeBump, let ticks):
+            case .silentTouch(let themeBump):
                 // UIScrollView tracks a resting finger without telling its delegate, and anything
                 // can run between the lift and the next frame.
                 guard !host.isLiveScrolling else { break }
@@ -418,10 +351,7 @@ struct StateMachineFuzzTests {
                 if themeBump {
                     controller.setTheme(nil, version: controller.appearance.themeVersion + 1)
                 }
-                for _ in 0..<ticks where host.needsFrameUpdates {
-                    controller.frameDidTick()
-                    try? await Task.sleep(for: .milliseconds(1))
-                }
+                try? await Task.sleep(for: .milliseconds(1))
                 if let error = checkTransition("step \(step) (touch held)") {
                     return error
                 }
@@ -466,19 +396,16 @@ struct StateMachineFuzzTests {
                         content: EmptyPreparedItem(width: 300, height: 40)))
 
             case .dropFar:
-                controller.dropFarPreparedItems(from: controller.viewportTop, screen: savedViewport.visibleHeight)
+                controller.dropFarPreparedItems()
 
-            case .tick(let count):
-                for _ in 0..<count where host.needsFrameUpdates {
-                    controller.frameDidTick()
-                }
+            case .wait(let milliseconds):
+                try? await Task.sleep(for: .milliseconds(milliseconds))
 
             case .waitReveal:
                 let revealEnd = ContinuousClock.now + .milliseconds(300)
                 while controller.isAwaitingInitialAlignment, !controller.items.isEmpty,
                     ContinuousClock.now < revealEnd
                 {
-                    if host.needsFrameUpdates { controller.frameDidTick() }
                     try? await Task.sleep(for: .milliseconds(2))
                 }
 
@@ -497,27 +424,20 @@ struct StateMachineFuzzTests {
             if host.selectedTextWillChangeCount != host.selectedTextDidChangeCount {
                 return "step \(step) (\(action)): mismatched willChange (\(host.selectedTextWillChangeCount)) vs didChange (\(host.selectedTextDidChangeCount))"
             }
-            if host.needsFrameUpdates != controller.desiredFrameUpdates {
-                return "step \(step) (\(action)): host.needsFrameUpdates (\(host.needsFrameUpdates)) != desired (\(controller.desiredFrameUpdates))"
-            }
             // Verify mounted layers never show stale content for their claimed key.
             for case let layer as DisplayItemLayer in (mounter.container.sublayers ?? []) {
                 guard let id = layer.itemID else { continue }
                 guard let idx = controller.itemIndex.index(for: id) else { continue }
-                if let key = layer.layoutKey, key == controller.currentKey(forItemAt: idx),
-                    let entry = controller.preparedEntry(forItemID: id), entry.key == key,
-                    abs(entry.size.height - layer.content.size.height) > 0.01
+                if let shown = layer.entry, shown.key == controller.currentKey(forItemAt: idx),
+                    let entry = controller.preparedEntry(forItemID: id), entry.key == shown.key,
+                    abs(entry.size.height - shown.size.height) > 0.01
                 {
-                    return "step \(step) (\(action)): mounted layer \(id) height \(layer.content.size.height) != cached \(entry.size.height)"
+                    return "step \(step) (\(action)): mounted layer \(id) height \(shown.size.height) != cached \(entry.size.height)"
                 }
             }
         }
 
         // End-of-run convergence check: end gestures, restore positive viewport, clear selection, settle.
-        if host.inLiveResize {
-            host.inLiveResize = false
-            controller.liveResizeDidEnd()
-        }
         if host.isLiveScrolling {
             host.isLiveScrolling = false
             controller.liveScrollDidEnd()
@@ -530,36 +450,23 @@ struct StateMachineFuzzTests {
         }
         controller.setSelection(nil)
 
-        // Last, a finger that only rests while the theme changes. UIKit doesn't report that it lifts, so
-        // the work it held back has to resume by itself.
+        // Last, a finger that only rests while the theme changes. UIKit doesn't report that it lifts.
         host.isLiveScrolling = true
         controller.setTheme(nil, version: controller.appearance.themeVersion + 1)
-        for _ in 0..<3 where host.needsFrameUpdates {
-            controller.frameDidTick()
-            try? await Task.sleep(for: .milliseconds(1))
-        }
         host.isLiveScrolling = false
         controller.updating {}
 
-        // On a busy machine time passes without any frames, so both must run out.
         let deadline = ContinuousClock.now + .seconds(60)
-        var (frames, quietFrames) = (0, 0)
-        while frames < 500 || ContinuousClock.now < deadline {
-            frames += 1
-            if host.needsFrameUpdates { controller.frameDidTick() }
-            let inboxEmpty = controller.layoutInbox.state.withLock { $0.items.isEmpty && !$0.isDrainScheduled }
-            let quiet =
-                inboxEmpty && !controller.hasPendingInboxDrain && controller.activity == .idle
-                && !host.needsFrameUpdates && controller.lateItems.isEmpty
-                && controller.backfill == .idle && controller.deferredBackfillResults.isEmpty
-                && (controller.items.isEmpty || !controller.isAwaitingInitialAlignment)
-            if quiet {
-                quietFrames += 1
-                if quietFrames >= 8 { break }
-            } else {
-                quietFrames = 0
+        while !controller.isIdle, !controller.items.isEmpty, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        if !controller.items.isEmpty, !controller.isIdle { return "convergence: still busy" }
+        // What is near the view is ready, also what came near as rows got their real heights.
+        if !controller.items.isEmpty, let viewport = host.viewport {
+            for index in controller.layout.indices(overlapping: controller.viewRect(viewport).insetBy(dx: 0, dy: -300))
+            where controller.preparedEntry(forItemAt: index)?.key != controller.currentKey(forItemAt: index) {
+                return "convergence: \(controller.items[index].id) near the view is not laid out"
             }
-            try? await Task.sleep(for: .milliseconds(2))
         }
 
         if let error = checkTransition("final convergence") {
@@ -568,15 +475,6 @@ struct StateMachineFuzzTests {
         let finalViolations = controller.checkInvariants(checkFullIndex: true)
         if !finalViolations.isEmpty {
             return "final invariants: \(finalViolations.joined(separator: "; "))"
-        }
-        if host.needsFrameUpdates { return "convergence: needsFrameUpdates stayed true" }
-        if controller.activity != .idle { return "convergence: activity stuck at \(controller.activity)" }
-        if controller.backfill != .idle { return "convergence: backfill stuck at \(controller.backfill)" }
-        if !controller.deferredBackfillResults.isEmpty {
-            return "convergence: \(controller.deferredBackfillResults.count) deferred backfill results stranded"
-        }
-        if !controller.items.isEmpty, controller.isAwaitingInitialAlignment {
-            return "convergence: stuck awaiting initial alignment"
         }
         return nil
     }

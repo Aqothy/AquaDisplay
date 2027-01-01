@@ -7,6 +7,18 @@ import Testing
 @testable import AquaDisplay
 @testable import AquaText
 
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
+
+extension DisplayItemMounter {
+    convenience init(container: CALayer, overlays: DisplayPlatformView = DisplayPlatformView(frame: .zero)) {
+        self.init(container: container, regions: DisplayPlatformView(frame: .zero), overlays: overlays)
+    }
+}
+
 struct TestRNG: RandomNumberGenerator {
     private var state: UInt64
 
@@ -70,12 +82,23 @@ extension DisplayAppearance {
     }
 }
 
+extension DisplayController {
+    /// Whether all there is to lay out near the view is.
+    var isIdle: Bool { layoutAhead == nil && rest == nil && lateLayouts.isEmpty && !isAwaitingInitialAlignment }
+
+    /// Makes each frame wait for all that is in view, so that a test sees the same on a busy Mac.
+    func waitsForLayouts() { longestWait = 600 }
+
+    func attach(_ host: FakeDisplayHost) {
+        if longestWait > 0 { waitsForLayouts() }
+        attach(host as any DisplayViewportHost)
+    }
+}
+
 @MainActor
 final class FakeDisplayHost: DisplayViewportHost {
     var viewport: DisplayViewport?
-    var inLiveResize = false
     var isLiveScrolling = false
-    var deliversFrameTicks = false
     var viewportTop: CGFloat = 0
     var scale: CGFloat = 2
     var documentHeight: CGFloat = 0
@@ -234,6 +257,7 @@ final class Gate: Sendable {
 
     var runs: Int { state.withLock { $0.runs } }
     func open() { state.withLock { $0.isOpen = true } }
+    func close() { state.withLock { $0.isOpen = false } }
 
     func pass() {
         state.withLock { $0.runs += 1 }
@@ -505,9 +529,7 @@ enum TestImageHelpers {
 
     /// An image of the size the decoder gives a source of `size` for `request`.
     static func decoded(from size: CGSize, for request: DisplayImageRequest) throws -> CGImage {
-        let long = DisplayImageDecoder.targetMaxPixelSize(
-            sourceSize: size, targetSize: request.targetPixelSize, contentMode: request.contentMode,
-            maxAspectFillMultiplier: DisplayImageDecoder.Options.defaultMaxAspectFillMultiplier)
+        let long = DisplayImageDecoder.longSide(of: size, for: request)
         let scale = CGFloat(long) / max(size.width, size.height)
         return try makeSolidImage(
             width: max(1, Int((size.width * scale).rounded())), height: max(1, Int((size.height * scale).rounded())))
@@ -562,15 +584,15 @@ struct ColumnsTestItem: SelectableDisplayItem, Equatable {
     ) -> any DisplayPreparedItem {
         let width = constraint.width / CGFloat(columns.count)
         var segments: [TextSegment] = []
-        for (index, column) in columns.enumerated() {
-            let layout = TextLayoutEngine.layout(StyledText(column, font: .system()), width: width - 12)
+        let layouts = columns.map { TextLayoutEngine.layout(StyledText($0, font: .system()), width: width - 12) }
+        let height = layouts.map(\.size.height).max() ?? 1
+        for (index, layout) in layouts.enumerated() {
             let x = CGFloat(index) * width
             segments.append(
                 TextSegment(
                     layout: layout, origin: CGPoint(x: x, y: 0), start: segments.last.map { $0.end + 1 } ?? 0,
-                    hitRect: hasHitRects ? CGRect(x: x, y: 0, width: width, height: layout.size.height) : nil))
+                    hitRect: hasHitRects ? CGRect(x: x, y: 0, width: width, height: height) : nil))
         }
-        let height = segments.map(\.layout.size.height).max() ?? 1
         return Prepared(
             textSegments: segments, selectableString: text, size: CGSize(width: constraint.width, height: height))
     }

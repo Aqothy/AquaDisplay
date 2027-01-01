@@ -31,8 +31,6 @@ public protocol DisplayViewportHost: AnyObject {
     var viewportTop: CGFloat { get }
     /// Backing pixel scale factor of the display (for example `2` or `3`).
     var scale: CGFloat { get }
-    /// How many frames per second the display shows at most.
-    var maximumFramesPerSecond: Int { get }
     /// Target display color space used to tag rasterized `IOSurface` bands.
     var colorSpace: CGColorSpace { get }
     /// Updates the scrollable document height to `height` points without triggering user-scroll handling.
@@ -56,31 +54,24 @@ public protocol DisplayViewportHost: AnyObject {
     func selectedTextDidChange()
     /// Cancels any active scroll deceleration before starting a programmatic jump.
     func stopDeceleration()
-    /// Whether the user is resizing the window, as `NSView.inLiveResize` and, from iPadOS 26,
-    /// `UIWindowScene.Geometry.isInteractivelyResizing` report. Offscreen work waits until the host
-    /// calls ``DisplayController/liveResizeDidEnd()``.
-    var inLiveResize: Bool { get }
     /// Whether the user is in an active OS scroll gesture or momentum deceleration, such as
-    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. Offscreen work
-    /// waits until the first display frame after this turns false; hosts that don't deliver frame
-    /// ticks call ``DisplayController/liveScrollDidEnd()`` instead.
+    /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. The host calls
+    /// ``DisplayController/liveScrollDidEnd()`` when this turns false.
     var isLiveScrolling: Bool { get }
-    /// Whether the host calls ``DisplayController/frameDidTick()`` on each display frame while
-    /// ``setNeedsFrameUpdates(_:)`` is `true`. Hosts that deliver display ticks let offscreen work
-    /// yield while the viewport or content changes and resume on quiet frames without timers.
-    var deliversFrameTicks: Bool { get }
 }
 
 extension DisplayViewportHost {
-    public var maximumFramesPerSecond: Int { 60 }
     public var colorSpace: CGColorSpace { DisplayRasterizer.defaultColorSpace }
     public func setNeedsSelectionDisplay() {}
     public func selectedTextWillChange() {}
     public func selectedTextDidChange() {}
     public func stopDeceleration() {}
-    public var inLiveResize: Bool { false }
     public var isLiveScrolling: Bool { false }
-    public var deliversFrameTicks: Bool { false }
+
+    /// The part of the document that is in the view, also under its insets.
+    var shownRect: CGRect {
+        viewport.map { CGRect(origin: CGPoint(x: 0, y: viewportTop - $0.topInset), size: $0.size) } ?? .null
+    }
 }
 
 /// Scroll-anchoring and live-follow policy for a ``DisplayController``.
@@ -220,37 +211,6 @@ enum ScrollFollowPolicy {
         let stop = clamped(to)
         guard abs(stop - start) > tolerance else { return nil }
         return stop > start && isNearBottom ? .reachedEnd : .awayFromEnd
-    }
-
-    /// Which way the reader last dragged or flung, and what streamed in since they turned to the end: a gesture that
-    /// stops near where the end would be without that follows it again.
-    struct LiveScrollCredit: Equatable, Sendable {
-        enum Direction: Equatable, Sendable {
-            case none
-            case up
-            case down
-        }
-
-        var direction: Direction = .none
-        var growth: CGFloat = 0
-
-        mutating func noteReaderMove(from: CGFloat, to: CGFloat) {
-            if to > from {
-                direction = .down
-            } else {
-                direction = .up
-                growth = 0
-            }
-        }
-
-        mutating func noteEndChange(oldEnd: CGFloat, newEnd: CGFloat, anchorShift: CGFloat) {
-            guard direction != .up else { return }
-            growth = max(0, growth + (newEnd - oldEnd) - anchorShift)
-        }
-
-        func shouldReattach(top: CGFloat, endTop: CGFloat) -> Bool {
-            direction == .down && (endTop - top - growth) <= ScrollFollowPolicy.nearEndDistance
-        }
     }
 }
 

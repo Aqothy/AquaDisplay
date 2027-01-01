@@ -57,7 +57,7 @@ struct MixedDirectionTests {
         /// `UITextView` puts the caret before a line break after the last word, also where that is inside the line, and
         /// that at a wrapped line's start before its first word.
         private static func isElsewhereOnIOS(_ offset: Int, in line: TextLine) -> Bool {
-            line.endsWithNewline && offset == line.range.upperBound - 1 || !line.isParagraphStart && offset == line.range.lowerBound
+            line.endsWithNewline && offset == line.range.upperBound - 1 || offset > 0 && offset == line.range.lowerBound
         }
         private typealias NativeFont = UIFont
         @MainActor private final class Native {
@@ -120,7 +120,7 @@ struct MixedDirectionTests {
             let native = view.selectionRects(for: try #require(view.selectedTextRange)).map(\.rect).filter { $0.width > 0 }
         #endif
         #expect(!native.isEmpty && gaps(native) < 0.5)
-        let rects = TextLayoutEngine.layout(StyledText(attributedString: text, defaultFont: .system()), width: Self.width)
+        let rects = TextLayoutEngine.layout(StyledText(text, font: .system()), width: Self.width)
             .selectionRects(for: selected.location..<NSMaxRange(selected))
         #expect(rects.count > 4 && gaps(rects) == 0)
     }
@@ -163,11 +163,8 @@ struct MixedDirectionTests {
             }
             let layout = PreparedText(text).fit(width: Self.width)
             let backwards = PreparedText(text).fit(width: Self.width)
-            func glyphs(_ line: TextLine, isMeasured: Bool, in layout: TextLayout) -> [(CGGlyph, CGFloat)] {
-                var shaper = LineShaper(layout)
-                defer { shaper.finish() }
-                // Measuring doesn't need the styles, so text with them was shaped apart.
-                return (CTLineGetGlyphRuns(shaper.shape(line, includeStyleIndex: !isMeasured).line) as? [CTRun] ?? []).flatMap { run in
+            func glyphs(_ line: CTLine) -> [(CGGlyph, CGFloat)] {
+                (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).flatMap { run in
                     var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
                     var positions = [CGPoint](repeating: .zero, count: glyphs.count)
                     CTRunGetGlyphs(run, CFRange(), &glyphs)
@@ -175,11 +172,14 @@ struct MixedDirectionTests {
                     return Array(zip(glyphs, positions.map(\.x)))
                 }
             }
-            let shapedBackwards = Array(backwards.lines.reversed().map { glyphs($0, isMeasured: false, in: backwards) }.reversed())
+            func kept(_ line: TextLine, in layout: TextLayout) -> [(CGGlyph, CGFloat)] {
+                LineShaper.around(line, of: layout.prepared).withLine(line.range, glyphs)
+            }
+            let shapedBackwards = Array(backwards.lines.reversed().map { kept($0, in: backwards) }.reversed())
             for (index, line) in layout.lines.enumerated() where !line.range.isEmpty {
-                let measured = glyphs(line, isMeasured: true, in: layout)
+                let measured = glyphs(layout.shaped(line))
                 #expect(
-                    [glyphs(line, isMeasured: false, in: layout), shapedBackwards[index]].allSatisfy { shaped in
+                    [kept(line, in: layout), shapedBackwards[index]].allSatisfy { shaped in
                         measured.elementsEqual(shaped) { $0.0 == $1.0 && abs($0.1 - $1.1) < 0.05 }
                     },
                     "\(line.range) of \(text.text.debugDescription), paragraphs from \(text.paragraphs.map(\.start))")

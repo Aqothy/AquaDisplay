@@ -1,10 +1,9 @@
 public import CoreGraphics
 import Foundation
 public import Observation
-import Synchronization
 
-/// Main-actor coordinator that owns the item list, virtualized ``ListLayout``, off-main layout
-/// queue, scroll anchoring, and cross-item text selection.
+/// Main-actor coordinator that owns the item list, virtualized ``ListLayout``, background
+/// layout, scroll anchoring, and cross-item text selection.
 ///
 /// Create one `DisplayController` per scrollable surface, populate it with
 /// ``setItems(_:measuredSizes:)`` (or incremental splices via ``replaceItems(_:with:sizes:prepared:)``
@@ -16,34 +15,6 @@ import Synchronization
 @MainActor
 @Observable
 public final class DisplayController {
-    // Nonisolated to avoid the Swift isolated-deinit back-deployment runtime bug (swiftlang/swift#88036).
-    nonisolated deinit {
-        let retained: [any Sendable] = [
-            preparedCache.takeAll(), deferredBackfillResults, items, itemVersions, layout,
-            measuredItemSizes, rememberedSizes,
-        ]
-        let index = itemIndex.take()
-        deferredBackfillResults = []
-        items = []
-        itemVersions = []
-        layout = ListLayout()
-        measuredItemSizes = [:]
-        rememberedSizes = nil
-        releaseOffMain(consume retained)
-        // Noncopyable, so the task takes `index` by move.
-        Task.detached(priority: .utility) { withExtendedLifetime(index) {} }
-    }
-
-    final class LayoutInbox: Sendable {
-        typealias Item = (result: LayoutQueue.Result, isBackfill: Bool)
-        struct State {
-            var items: [Item] = []
-            var isDrainScheduled = false
-            var finishedBackfillGeneration: Int?
-        }
-        let state = Mutex<State>(State())
-    }
-
     /// Observed property indicating whether the document bottom is within 24 points of the bottom
     /// of the visible viewport.
     public internal(set) var isEndVisible = true
@@ -58,28 +29,22 @@ public final class DisplayController {
     @ObservationIgnored var selectableSpans = SelectableSpans()
     @ObservationIgnored public internal(set) var layout: ListLayout
     @ObservationIgnored var follow: FollowState
-    @ObservationIgnored var liveScrollCredit = ScrollFollowPolicy.LiveScrollCredit()
-    /// The newest content when ``liveScrollCredit`` was last empty.
-    @ObservationIgnored var creditedVersion = 0
+    /// Where the document ended when the reader last turned toward the end, for ``liveScrollDidEnd()``.
+    @ObservationIgnored var endAhead: ReadingPlace?
     @ObservationIgnored var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
-    struct DeferredUpdates: OptionSet {
-        let rawValue: UInt8
-        static let placement = Self(rawValue: 1 << 0)
-        static let work = Self(rawValue: 1 << 1)
-        static let backfill = Self(rawValue: 1 << 2)
-    }
-
     struct RevealState {
         var pendingRestore: DisplaySavedPlace?
         /// How ``DisplayController/scrollToItem(_:alignment:offset:)`` asked for `pendingRestore`, if it did.
         var pendingAlignment: DisplayScrollAlignment?
         var opensAtEnd = false
-        var clockStart: ContinuousClock.Instant?
-        var timeoutTask: Task<Void, Never>?
+        /// Set while the app holds the first screen back.
+        var timeout: Task<Void, Never>?
+        var isDue = false
     }
 
-    @ObservationIgnored var deferredUpdates: DeferredUpdates = []
+    @ObservationIgnored private var needsPlacement = false
+    @ObservationIgnored private var needsWork = false
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
     // Owned by the controller during a drag so item mutations keep the drag anchor on its text.
     @ObservationIgnored var dragAnchor: DisplaySelection?
@@ -96,21 +61,13 @@ public final class DisplayController {
     @ObservationIgnored var reveal: RevealState? = RevealState()
     /// One made without a viewport, to be made again in the next, where the rows it goes to get their real heights.
     @ObservationIgnored var unseenJump: UnseenJump?
-    @ObservationIgnored private var externalNeedsFrameUpdates = false
-    /// How often ``reloadFailedImages()`` was called.
-    @ObservationIgnored private(set) var failedImageReloads = 0
-    @ObservationIgnored var lastRequestedFrameUpdates = false
+    @ObservationIgnored private(set) var needsFrameUpdates = false
     @ObservationIgnored let olderPages = PageLoader()
     @ObservationIgnored let newerPages = PageLoader()
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
     public var isAwaitingInitialAlignment: Bool { reveal != nil }
-
-    /// Stays idle before the first screen is shown, and when the app lays out the items.
-    @ObservationIgnored var backfill: BackfillState = .idle {
-        didSet { if reveal != nil || !configuration.laysOutItems { backfill = .idle } }
-    }
 
     /// Colors and theme items are prepared and drawn with; change it through
     /// ``setAppearance(_:)`` or ``setTheme(_:version:)`` so affected items re-measure.
@@ -125,81 +82,27 @@ public final class DisplayController {
     /// When `nil`, ``environmentDidChange()`` automatically increments ``DisplayAppearance/themeVersion``.
     @ObservationIgnored public var onEnvironmentChange: (@MainActor () -> Void)?
     /// Most recent viewport width in points applied to ``layout``.
-    @ObservationIgnored public internal(set) var viewportWidth: CGFloat = 0
+    public var viewportWidth: CGFloat { layout.viewportWidth }
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
-    /// The part of a frame that layout and drawing together can wait for while the reader scrolls.
-    @ObservationIgnored var frameShare = 0.5
-    /// Shared by all placements and drawing passes of the current frame.
-    @ObservationIgnored var currentFrameBudget: FrameBudget?
-    /// The items that are being laid out for a frame that didn't wait for them.
-    @ObservationIgnored var lateItems: Set<String> = []
+    /// How many seconds a scroll waits for the layout of what comes into view. Only a huge message takes longer, and is
+    /// empty until it is ready. What already shows something, such as its old lines while the window is resized, is waited
+    /// for half as long, a frame at 120 Hz, and shows that until then.
+    @ObservationIgnored var longestWait = 1.0 / 60
+    /// The items that took longer, and are still being laid out.
+    @ObservationIgnored var lateLayouts: Set<String> = []
     static let fallbackViewportWidth: CGFloat = 600
     static let fallbackScreenHeight: CGFloat = 800
     static let scrollDirectionThreshold: CGFloat = 4
-    static let maxExpandedItemsPerFrame = 32
     static let edgeMinimumDistance: CGFloat = 240
     @ObservationIgnored var rememberedSizes: DisplayMeasuredSizes?
-    @ObservationIgnored let layoutInbox = LayoutInbox()
-    @ObservationIgnored var urgentGeneration = 0
-    @ObservationIgnored var backfillGeneration = 0
-    @ObservationIgnored var lastScheduledTop: CGFloat = 0
-    @ObservationIgnored var lastScheduledHeight: CGFloat = 0
     @ObservationIgnored var isScrollingDown = true
-    // Initial alignment reveals unconditionally once `revealTimeout` elapses so slow items cannot leave the view blank.
-    static let revealTimeout: Duration = .seconds(1)
-    @ObservationIgnored var revealTimeout: Duration = DisplayController.revealTimeout
-    enum Activity: Equatable {
-        case idle
-        case active(quietFramesRemaining: Int, widthChanged: Bool, jumped: Bool)
-
-        var widthChanged: Bool {
-            if case .active(_, let changed, _) = self { return changed }
-            return false
-        }
-
-        /// The reader last moved by more than a screen, as when dragging the scroller.
-        var jumped: Bool {
-            if case .active(_, _, let jumped) = self { return jumped }
-            return false
-        }
-
-        /// The next width or jump would leave behind whatever is drawn beyond the view. It is drawn once the view rests.
-        var drawsOnlyVisible: Bool { widthChanged || jumped }
-    }
-
-    enum BackfillState: Equatable {
-        case idle
-        case running
-        case needsRebuild
-    }
-
-    /// Display ticks without activity required before offscreen backfill resumes. Input or streaming at 60 Hz
-    /// has one between its updates on a 120 Hz display.
-    static let quietFramesToResume = 3
-    /// Backfill results coalesced in ``LayoutInbox`` before waking the main actor, unless urgent
-    /// work arrives or backfill finishes/pauses a batch.
-    nonisolated static let backfillDrainBatchSize = 32
-    @ObservationIgnored var activity: Activity = .idle
-    @ObservationIgnored var liveResizeChangedWidth = false
-    @ObservationIgnored var hasPendingInboxDrain = false
-    @ObservationIgnored var deferredBackfillResults: [LayoutQueue.Result] = []
-    @ObservationIgnored lazy var queue = LayoutQueue(concurrency: configuration.concurrency) {
-        [weak self, inbox = layoutInbox] result, isBackfill, backfillStopped, finishedGeneration in
-        let shouldSchedule = inbox.state.withLock { s -> Bool in
-            s.items.append((result, isBackfill))
-            if let finishedGeneration {
-                s.finishedBackfillGeneration = max(
-                    s.finishedBackfillGeneration ?? 0, finishedGeneration)
-            }
-            guard !s.isDrainScheduled else { return false }
-            guard !isBackfill || backfillStopped || s.items.count >= Self.backfillDrainBatchSize
-            else { return false }
-            s.isDrainScheduled = true
-            return true
-        }
-        if shouldSchedule { Task { @MainActor [weak self] in self?.drainInbox() } }
-    }
+    /// How long the app can hold back the first screen.
+    @ObservationIgnored var revealTimeout: Duration = .seconds(1)
+    /// What ``prepareAhead()`` waits for.
+    @ObservationIgnored var layoutAhead: Task<Void, Never>?
+    /// Set while the view changes too fast to prepare what is beyond it. See ``drawsOnlyVisible``.
+    @ObservationIgnored var rest: Task<Void, Never>?
 
     @ObservationIgnored var scrollableRegionOffsets: [String: CGFloat] = [:]
     /// Active cross-item text selection, or `nil` when nothing is selected. Change it with
@@ -262,8 +165,7 @@ public final class DisplayController {
     @ObservationIgnored public var onImageLoad: ((_ key: DisplayImageKey, _ size: CGSize) -> Void)?
     /// Callback invoked once when initial alignment finishes and content becomes visible.
     @ObservationIgnored public var onDidShow: (() -> Void)?
-    /// Callback invoked whenever all currently visible items have up-to-date prepared entries
-    /// (for example to start UI tests or measurements once the screen is fully rendered).
+    /// Called after ``onDidShow``.
     @ObservationIgnored public var onVisibleItemsReady: (() -> Void)?
     /// Optional predicate that holds the initial reveal while it returns `true`, for at most one
     /// second. Receives the saved place passed to ``restoreSavedPlace(_:)``, if any, so a caller can
@@ -283,7 +185,7 @@ public final class DisplayController {
     public var context: DisplayContext { DisplayContext(appearance: appearance) }
     /// Current item constraint width in points for ``viewportWidth``.
     public var itemWidth: CGFloat { layout.constraint(forViewportWidth: viewportWidth).width }
-    public var preparedCount: Int { preparedCache.count }
+    public var preparedCount: Int { preparedCache.entries.count }
     public var preparedRetainedBytes: Int { preparedCache.entries.values.reduce(0) { $0 + $1.content.retainedBytes } }
     public var hasMeasuredSizes: Bool { !measuredItemSizes.isEmpty }
     var effectiveViewportWidth: CGFloat { viewportWidth > 0 ? viewportWidth : Self.fallbackViewportWidth }
@@ -291,44 +193,10 @@ public final class DisplayController {
     /// Changes the width and padding of the column, and keeps prepared items that are still as wide.
     public func setLayout(_ newLayout: ListLayout) {
         updating {
-            var next = newLayout
-            next.setViewportWidth(viewportWidth)
-            let currentWidth = effectiveViewportWidth
-            let constraint = next.constraint(forViewportWidth: currentWidth)
-            let newConstraint = next.constraint(forViewportWidth: viewportWidth)
-            var reusedSizes: [String: CGSize] = [:]
-            var stale: [PreparedEntry] = []
-            for (index, item) in items.enumerated() {
-                guard let entry = preparedCache[item.id] else { continue }
-                let expectedKey = LayoutKey(
-                    contentVersion: itemVersions[index], constraint: newConstraint,
-                    themeVersion: appearance.themeVersion)
-                if viewportWidth > 0, entry.key == expectedKey {
-                    reusedSizes[item.id] = entry.size
-                } else if let dropped = preparedCache.remove(item.id) {
-                    // The new layout estimates this item. Kept, the entry would turn current again
-                    // when the width returns to its constraint, and nothing would replace the estimate.
-                    stale.append(dropped)
-                }
-            }
-            releaseOffMain(consume stale)
-            clearMeasuredItemSizes(replacingWith: reusedSizes)
-            changeGeometry {
-                let current = items
-                let sizes = current.map { item in
-                    reusedSizes[item.id] ?? item.estimatedSize(for: constraint, context: context)
-                }
-                next.replaceSizes(in: 0..<next.count, with: sizes)
-                layout = next
-            }
-            applyRememberedSizesIfMatching()
-            if configuration.laysOutItems {
-                requestWork()
-                scheduleBackfill()
-            }
+            keepingLine { setColumn(maxWidth: newLayout.maxWidth, padding: newLayout.horizontalPadding, viewportWidth: viewportWidth) }
+            requestWork()
         }
     }
-
     func resolveAppearance(_ base: DisplayAppearance) -> DisplayAppearance {
         let baseWithTheme = base.with(theme: appearance.theme, themeVersion: appearance.themeVersion)
         return appearanceProvider?(baseWithTheme) ?? baseWithTheme
@@ -360,85 +228,28 @@ public final class DisplayController {
     private func finishUpdate() {
         finishSelectionEdit()
         alignInitialIfPossible()
-        let pending = deferredUpdates
-        deferredUpdates = []
-        updateFrameUpdates()
-        // Place before scheduling off-main work: a host that places synchronously (macOS) prepares
-        // visible items in `ensureVisibleItemsReady`, so `scheduleWork()` and `scheduleBackfill()`
-        // skip them instead of duplicating them in the background.
-        if pending.contains(.placement) { host?.setNeedsItemPlacement() }
-        if pending.contains(.work) { scheduleWork() }
-        if pending.contains(.backfill) { scheduleBackfill() }
-        #if DEBUG
-            assertInvariants()
-        #endif
+        let (needsPlacement, needsWork) = (needsPlacement, needsWork)
+        (self.needsPlacement, self.needsWork) = (false, false)
+        // Placing lays out the items in view, so that is done first.
+        if needsPlacement { host?.setNeedsItemPlacement() }
+        if needsWork { prepareAhead() }
         loadPagesIfNeeded(viewportMoved: false)
     }
 
     func requestPlacement() {
-        if updateDepth > 0 {
-            deferredUpdates.insert(.placement)
-        } else {
-            host?.setNeedsItemPlacement()
-        }
+        if updateDepth > 0 { needsPlacement = true } else { host?.setNeedsItemPlacement() }
     }
 
     func requestWork() {
-        if updateDepth > 0 {
-            deferredUpdates.insert(.work)
-        } else {
-            scheduleWork()
-        }
-    }
-
-    /// Loads the images on and near the screen again that couldn't be loaded, for example when the reader taps one
-    /// or pulls to refresh.
-    public func reloadFailedImages() {
-        failedImageReloads += 1
-        requestPlacement()
+        if updateDepth > 0 { needsWork = true } else { prepareAhead() }
     }
 
     /// Requests or cancels continuous per-frame ``onFrameTick`` callbacks from the attached host.
     public func setNeedsFrameUpdates(_ needed: Bool) {
-        externalNeedsFrameUpdates = needed
-        updateFrameUpdates()
-    }
-
-    var desiredFrameUpdates: Bool {
-        let needsActivityTicks =
-            activity != .idle || hasPendingInboxDrain
-            || (!isAwaitingInitialAlignment && (isLiveWidthResizing || isLiveScrolling || isBackfillHeldForNothing))
-        return externalNeedsFrameUpdates || needsActivityTicks
-    }
-
-    func updateFrameUpdates() {
-        let needed = desiredFrameUpdates
-        lastRequestedFrameUpdates = needed
+        needsFrameUpdates = needed
         host?.setNeedsFrameUpdates(needed)
     }
 
-    func updateFrameUpdatesIfNeeded() {
-        if desiredFrameUpdates != lastRequestedFrameUpdates { updateFrameUpdates() }
-    }
-
-    /// Invokes ``onFrameTick``, drains any remaining batched
-    /// layout results, and tracks quiet frames so offscreen work resumes once motion and updates
-    /// stop. Called by the platform host on each display link tick.
-    public func frameDidTick() {
-        onFrameTick?()
-        if hasPendingInboxDrain { drainInbox() }
-        advanceActivityQuiescence()
-    }
-
-    func startRevealClockIfNeeded() {
-        guard let reveal, reveal.timeoutTask == nil else { return }
-        let start = reveal.clockStart ?? .now
-        self.reveal?.clockStart = start
-        let timeout = revealTimeout
-        self.reveal?.timeoutTask = Task { [weak self] in
-            try? await Task.sleep(until: start + timeout, clock: .continuous)
-            guard !Task.isCancelled else { return }
-            self?.alignInitialIfPossible()
-        }
-    }
+    /// Called by the platform host on each frame.
+    public func frameDidTick() { onFrameTick?() }
 }

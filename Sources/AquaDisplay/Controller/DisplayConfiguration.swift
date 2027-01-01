@@ -12,25 +12,18 @@ public struct LayoutKey: Hashable, Sendable {
     /// added or ``DisplayItem/isContentEqual(to:)`` returns `false`.
     let contentVersion: Int
     public let width: CGFloat
-    public let maxHeight: CGFloat?
     public let themeVersion: Int
 
-    public var constraint: DisplaySizeConstraint {
-        DisplaySizeConstraint(width: width, maxHeight: maxHeight)
-    }
+    public var constraint: DisplaySizeConstraint { DisplaySizeConstraint(width: width) }
 
-    init(contentVersion: Int, width: CGFloat, maxHeight: CGFloat? = nil, themeVersion: Int) {
+    init(contentVersion: Int, width: CGFloat, themeVersion: Int) {
         self.contentVersion = contentVersion
         self.width = width
-        self.maxHeight = maxHeight
         self.themeVersion = themeVersion
     }
 
     init(contentVersion: Int, constraint: DisplaySizeConstraint, themeVersion: Int) {
-        self.contentVersion = contentVersion
-        self.width = constraint.width
-        self.maxHeight = constraint.maxHeight
-        self.themeVersion = themeVersion
+        self.init(contentVersion: contentVersion, width: constraint.width, themeVersion: themeVersion)
     }
 }
 
@@ -42,6 +35,7 @@ public struct PreparedEntry: Sendable {
     public let content: any DisplayPreparedItem
 
     public var height: CGFloat { size.height }
+    var scrollableRegion: DisplayScrollableRegion? { (content as? any ScrollableRegionPreparedItem)?.scrollableRegion }
 
     public init(itemID: String, key: LayoutKey, content: any DisplayPreparedItem) {
         self.itemID = itemID
@@ -55,25 +49,21 @@ public struct PreparedEntry: Sendable {
 public struct DisplayConfiguration: Sendable {
     /// The width and padding of the column, which ``DisplayController/setLayout(_:)`` changes later.
     public var layout: ListLayout
-    /// Whether the controller runs its background layout queue to prepare and expand items.
+    /// Whether the controller lays out and expands items.
     ///
     /// Set to `false` only in geometry-only harnesses that push pre-measured sizes directly.
     public var laysOutItems: Bool
-    /// Maximum concurrent background layout workers (defaults to ``defaultConcurrency``).
-    public var concurrency: Int
     /// All but two cores, which stay free for the main thread and the render server, from 2 to 4.
-    public static let defaultConcurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
+    static let defaultConcurrency = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
     public var scrollBehavior: ScrollBehavior
 
     public init(
         layout: ListLayout = ListLayout(),
         laysOutItems: Bool = true,
-        concurrency: Int = defaultConcurrency,
         scrollBehavior: ScrollBehavior = .default
     ) {
         self.layout = layout
         self.laysOutItems = laysOutItems
-        self.concurrency = concurrency
         self.scrollBehavior = scrollBehavior
     }
 }

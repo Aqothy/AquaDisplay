@@ -195,7 +195,7 @@ struct EngineFuzzTests {
 
             if ordered.0 != ordered.1 {
                 let colRects = controller.columnSelectionRects(
-                    from: ordered.0, to: ordered.1, scrollX: { _ in 0 })
+                    from: ordered.0, to: ordered.1)
                 #expect(!colRects.isEmpty)
                 #expect(colRects.filter(\.isStart).count <= 1)
                 #expect(colRects.filter(\.isEnd).count <= 1)
@@ -216,7 +216,7 @@ struct EngineFuzzTests {
                 for: DisplaySizeConstraint(width: 420), context: context, previous: nil))
         let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
-        layer.show(itemID: "f", entry: entry, appearance: .testAppearance, scale: 2)
+        layer.show(entry, appearance: .testAppearance, scale: 2)
 
         for _ in 0..<(20 * fuzzScale) {
             let maxY = max(1, Int(entry.height) - 300)

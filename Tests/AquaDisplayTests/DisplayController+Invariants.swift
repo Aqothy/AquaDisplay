@@ -1,0 +1,82 @@
+import CoreGraphics
+import Foundation
+
+@testable import AquaDisplay
+
+extension DisplayController {
+    /// What in the controller's state disagrees with the rest of it.
+    func checkInvariants(checkFullIndex: Bool = false) -> [String] {
+        var violations: [String] = []
+        let count = items.count
+        if itemVersions.count != count {
+            violations.append("itemVersions.count \(itemVersions.count) != items.count \(count)")
+        }
+        if itemIndex.count != count {
+            violations.append("itemIndex.count \(itemIndex.count) != items.count \(count)")
+        }
+        if layout.count != count {
+            violations.append("layout.count \(layout.count) != items.count \(count)")
+        }
+        guard violations.isEmpty else { return violations }
+
+        for (id, entry) in preparedCache.entries {
+            if entry.itemID != id {
+                violations.append("preparedCache[\(id)] stores entry for \(entry.itemID)")
+            }
+            if itemIndex.index(for: id) == nil {
+                violations.append("preparedCache holds orphaned entry for absent item \(id)")
+            }
+        }
+        for id in measuredItemSizes.keys where itemIndex.index(for: id) == nil {
+            violations.append("measuredItemSizes holds absent item \(id)")
+        }
+        for id in scrollableRegionOffsets.keys where itemIndex.index(for: id) == nil {
+            violations.append("scrollableRegionOffsets holds absent item \(id)")
+        }
+
+        // Selection validity (including collapsed carets and endpoints on non-selectable items).
+        if let selection {
+            for endpoint in [selection.anchor, selection.focus] {
+                guard let idx = itemIndex.index(for: endpoint.itemID) else {
+                    violations.append("selection endpoint \(endpoint.itemID) absent from items")
+                    continue
+                }
+                if isSelectable(at: idx), let len = selectableLength(ofItemAt: idx),
+                    // An unexpanded placeholder can have more text than it says.
+                    endpoint.offset < 0 || endpoint.offset > len
+                        && endpoint.offset > selectionSource(ofItemAt: idx)?.text.utf16.count ?? 0
+                {
+                    violations.append(
+                        "selection offset \(endpoint.offset) outside 0...\(len) in \(endpoint.itemID)"
+                    )
+                }
+            }
+        }
+
+        if checkFullIndex || count <= 512 {
+            var firstID: [String: Int] = [:]
+            var firstGroup: [String: Int] = [:]
+            firstID.reserveCapacity(count)
+            firstGroup.reserveCapacity(count)
+            for (i, item) in items.enumerated() {
+                if firstID[item.id] == nil { firstID[item.id] = i }
+                if firstGroup[item.groupID] == nil { firstGroup[item.groupID] = i }
+                if itemIndex.ids[i] != item.id {
+                    violations.append("itemIndex.ids[\(i)] != items[\(i)].id")
+                }
+                if itemIndex.groupID(at: i) != item.groupID {
+                    violations.append("itemIndex.groupID(at: \(i)) != items[\(i)].groupID")
+                }
+            }
+            if checkFullIndex {
+                for (id, expected) in firstID where itemIndex.index(for: id) != expected {
+                    violations.append("itemIndex.index(for: \(id)) mismatch")
+                }
+                for (group, expected) in firstGroup where itemIndex.first(ofGroup: group) != expected {
+                    violations.append("itemIndex.first(ofGroup: \(group)) mismatch")
+                }
+            }
+        }
+        return violations
+    }
+}

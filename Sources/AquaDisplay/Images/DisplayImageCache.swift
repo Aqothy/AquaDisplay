@@ -24,18 +24,14 @@ public final class DisplayImageCache: @unchecked Sendable {
 
     /// The image kept for `request`, or `nil` if there is none, or decoding it again would look better.
     public func image(for request: DisplayImageRequest) -> CGImage? {
-        guard let image = images.object(forKey: Key(request.asset)), image.covers(request) else { return nil }
-        return image.cgImage
+        images.object(forKey: Key(request.asset)).flatMap { $0.covers(request) ? $0.cgImage : nil }
     }
 
-    /// Keeps `image`, which was decoded for `request`, unless a larger one of the same picture is there.
+    /// Keeps `image`, which was decoded for `request`, unless one is there that is good enough for that.
     public func insert(_ image: CGImage, for request: DisplayImageRequest) {
-        // The picture has no more pixels than these.
-        let isWhole =
-            CGFloat(image.width) < request.targetPixelSize.width && CGFloat(image.height) < request.targetPixelSize.height
-        let (key, new) = (Key(request.asset), SharedCGImage(image, for: request, isFullResolution: isWhole))
-        let best = images.object(forKey: key)?.merged(with: new) ?? new
-        images.setObject(best, forKey: key, cost: best.cgImage.bytesPerRow * best.cgImage.height)
+        guard self.image(for: request) == nil else { return }
+        images.setObject(
+            SharedCGImage(image, for: request), forKey: Key(request.asset), cost: image.bytesPerRow * image.height)
     }
 
     public func removeAll() {

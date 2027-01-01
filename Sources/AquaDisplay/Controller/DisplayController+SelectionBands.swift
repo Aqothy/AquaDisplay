@@ -26,16 +26,16 @@ extension DisplayController {
     /// The highlight from `start` to `end`, as wide as the column, with one band for all text between two items that
     /// can't be selected. So UIKit gets few, however much is selected. With `firstOnly`, it stops at the first.
     func columnSelectionRects(
-        from start: TextPosition, to end: TextPosition, scrollX: (String) -> CGFloat = { _ in 0 },
+        from start: TextPosition, to end: TextPosition,
         firstOnly: Bool = false
     ) -> [SelectionBand] {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID),
             first <= last
         else { return [] }
         let column = layout.frame(forItemAt: first)
-        let from = selectionEnd(start, in: start.offset..<(first == last ? end.offset : .max), column: column, scrollX: scrollX)
+        let from = selectionEnd(start, in: start.offset..<(first == last ? end.offset : .max), column: column)
         let to = selectionEnd(
-            end, in: (first == last ? start.offset : 0)..<end.offset, column: column, isEnd: true, scrollX: scrollX)
+            end, in: (first == last ? start.offset : 0)..<end.offset, column: column, isEnd: true)
         if let from, let to, abs(from.caret.minY - to.caret.minY) < 0.5 {
             let band = CGRect(
                 x: min(from.x, to.x), y: from.caret.minY, width: abs(to.x - from.x), height: from.caret.height)
@@ -75,11 +75,10 @@ extension DisplayController {
 
     /// The end of a selection at `position`, which has `selected` of that item's text.
     private func selectionEnd(
-        _ position: TextPosition, in selected: Range<Int>, column: CGRect, isEnd: Bool = false,
-        scrollX: (String) -> CGFloat
+        _ position: TextPosition, in selected: Range<Int>, column: CGRect, isEnd: Bool = false
     ) -> SelectionEnd? {
         guard let index = itemIndex.index(for: position.itemID),
-            let (content, dx, region) = selectableContent(ofItemAt: index, scrollX: scrollX),
+            let (content, dx, region) = selectableContent(ofItemAt: index),
             var caret = caretRect(at: position.offset, ofItemAt: index, in: content, dx: dx)
         else { return nil }
         var (offset, hasLineBreak) = (position.offset, false)
@@ -134,7 +133,7 @@ extension DisplayController {
 
     /// Whether the paragraph at `position` runs from right to left.
     func isRightToLeft(at position: TextPosition) -> Bool {
-        itemIndex.index(for: position.itemID).flatMap { selectableContent(ofItemAt: $0, scrollX: { _ in 0 }) }?
+        itemIndex.index(for: position.itemID).flatMap { selectableContent(ofItemAt: $0) }?
             .content.isRightToLeft(at: position.offset) ?? false
     }
 }

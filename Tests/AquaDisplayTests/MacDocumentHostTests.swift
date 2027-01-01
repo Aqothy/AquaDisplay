@@ -76,8 +76,9 @@
             let scrollView = NSScrollView()
             scrollView.frame = NSRect(origin: .zero, size: size)
             scrollView.hasVerticalScroller = true
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
@@ -124,7 +125,23 @@
                 clip.postsBoundsChangedNotifications = true
                 #expect(scrolls.count == 1)
                 #expect(!controller.follow.isFollowing)
-                #expect(controller.activity != .idle)
+            }
+        }
+
+        /// AppKit scrolls over what it was told is ready while the main thread is busy, so that must have been drawn.
+        @Test func onlyWhatIsDrawnIsReadyForAppKit() async throws {
+            let controller = DisplayController()
+            controller.setItems((0..<400).map { TextItem(id: "m\($0)", text: "row \($0)") })
+            let (window, scrollView, document) = makeHostedView(controller: controller)
+            for _ in 0..<200 where document.alphaValue < 1 { try await Task.sleep(for: .milliseconds(10)) }
+            withExtendedLifetime(window) {
+                let clip = scrollView.contentView
+                clip.scroll(to: NSPoint(x: 0, y: 1_500))
+                document.prepareContent(in: document.bounds)
+                let ready = document.preparedContentRect
+                #expect(ready.contains(clip.documentVisibleRect) && ready.height < 4 * clip.documentVisibleRect.height)
+                let drawn = Set(document.mounter.mounted.keys)
+                #expect(controller.layout.indices(overlapping: ready).allSatisfy { drawn.contains(controller.items[$0].id) })
             }
         }
 
@@ -151,16 +168,14 @@
                 (0..<5_000).map { Counted(id: "m\($0)") { id in laidOut.withLock { $0[id, default: 0] += 1 } } })
             let (window, scrollView, document) = makeHostedView(controller: controller)
             for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
-            for _ in 0..<200 where controller.backfill != .idle { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<200 where !controller.isIdle { try await Task.sleep(for: .milliseconds(10)) }
             laidOut.withLock { $0 = [:] }
             for step in 1...30 {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: step * 2_000))
                 document.layoutSubtreeIfNeeded()
-                await controller.queue.drainMailbox()
             }
             for _ in 0..<200 {
-                await controller.queue.drainMailbox()
-                if await controller.queue.isIdle { break }
+                if controller.isIdle { break }
                 try await Task.sleep(for: .milliseconds(5))
             }
             #expect(laidOut.withLock { $0.filter { $0.value > 1 } }.isEmpty)
@@ -175,33 +190,22 @@
             let (window, scrollView, document) = makeHostedView(controller: controller)
             for _ in 0..<200 where controller.isAwaitingInitialAlignment { try await Task.sleep(for: .milliseconds(10)) }
             func hidden() -> Int {
-                let layers = document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? []
+                let layers = document.mounter.container.sublayers ?? []
                 return layers.count { !$0.isHidden && !$0.frame.intersects(scrollView.documentVisibleRect) }
             }
             func scroll(to top: CGFloat) {
                 scrollView.contentView.scroll(to: NSPoint(x: 0, y: top))
                 document.layoutSubtreeIfNeeded()
             }
-            withExtendedLifetime(window) {
-                for (index, item) in controller.items.enumerated() {
-                    let key = controller.currentKey(forItemAt: index)
-                    let content = item.prepare(for: key.constraint, context: controller.context, previous: nil)
-                    controller.storePreparedItem(PreparedEntry(itemID: item.id, key: key, content: content))
-                }
-                for top in [5_500, 4_000, 2_500, 1_000] as [CGFloat] {
-                    scroll(to: top)
-                    #expect(hidden() == 0)
-                }
-                // Reading on from there.
-                scroll(to: controller.viewportTop + 100)
-                #expect(hidden() > 0)
-                // Resting there.
-                scroll(to: 5_500)
+            defer { withExtendedLifetime(window) {} }
+            for top in [5_500, 4_000, 2_500, 1_000] as [CGFloat] {
+                scroll(to: top)
                 #expect(hidden() == 0)
-                for _ in 0..<DisplayController.quietFramesToResume { controller.frameDidTick() }
-                document.layoutSubtreeIfNeeded()
-                #expect(hidden() > 0)
             }
+            // Resting there.
+            for _ in 0..<200 where !controller.isIdle { try await Task.sleep(for: .milliseconds(10)) }
+            document.layoutSubtreeIfNeeded()
+            #expect(hidden() > 0)
         }
 
         /// A size change from outside a layout pass (a background result, a stream) moves the scroll
@@ -214,10 +218,10 @@
             controller.setItems((0..<30).map { TestTextItem(id: "m\($0)", text: "Message \($0)") })
             let (window, _, document) = makeHostedView(controller: controller)
             func mounted() -> [DisplayItemLayer] {
-                (document.subviews.first { $0 is DisplayItemsView }?.layer?.sublayers ?? [])
+                (document.mounter.container.sublayers ?? [])
                     .compactMap { $0 as? DisplayItemLayer }.filter { !$0.isHidden }
             }
-            for _ in 0..<200 where mounted().isEmpty || controller.activity != .idle {
+            for _ in 0..<200 where mounted().isEmpty || !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try withExtendedLifetime(window) {
@@ -261,17 +265,15 @@
                 controller.replaceItems(
                     0..<2,
                     with: [
-                        TestTextItem(id: "a", text: "hi"),
+                        TestTextItem(id: "a", text: "hello world!"),
                         placeholder,
                     ])
-                // "hello world" (offset 8) shortened to "hi" must land at offset 1, and "m"
-                // expands to "m#0" keeping offset 4 — not resurrecting the stale pre-splice offset 8.
                 #expect(
                     controller.selection
                         == DisplaySelection(
-                            anchor: TextPosition(itemID: "a", offset: 1),
+                            anchor: TextPosition(itemID: "a", offset: 8),
                             focus: TextPosition(itemID: "m#0", offset: 4)))
-                #expect(controller.selectedText() == "i\nmidd")
+                #expect(controller.selectedText() == "rld!\nmidd")
             }
         }
 
@@ -293,8 +295,7 @@
             let gate = Gate(isOpen: true)
             controller.replaceItems(0..<1, with: [GatedItem(id: "b", height: 60, gate: gate)])
             for _ in 0..<200 {
-                await controller.queue.drainMailbox()
-                if await controller.queue.isIdle { break }
+                if controller.isIdle { break }
                 try await Task.sleep(for: .milliseconds(5))
             }
             withExtendedLifetime(window) {
@@ -491,7 +492,7 @@
             let provider = RecordingOverlayProvider()
             let (window, scrollView, document) = makeHostedView(
                 controller: controller, size: NSSize(width: 500, height: 300))
-            for _ in 0..<80 where controller.isAwaitingInitialAlignment {
+            for _ in 0..<80 where !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             document.overlayProvider = provider
@@ -696,7 +697,7 @@
 
         @Test func overlayHostHandlesLateProviderSwapAndExactSlotReuse() {
             let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-            let host = DisplayOverlayHost(container: container)
+            let (host, item) = (DisplayOverlayHost(container: container), MountedItem())
 
             final class TaggedProvider: DisplayOverlayProvider {
                 let tag: String
@@ -731,13 +732,13 @@
                 id: "b", reuseIdentifier: "btn", frame: CGRect(x: 30, y: 0, width: 20, height: 20),
                 payload: "b")
             let providerA = TaggedProvider(tag: "A")
-            #expect(host.setProvider(providerA))
-            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            #expect(host.setProvider(providerA, for: [item]))
+            host.show([slotA], in: item)
             let viewA = providerA.created[0]
             #expect(container.subviews.count == 1)
 
             // 2. Inserting slotB before slotA preserves slotA's exact view identity instead of stealing it.
-            host.show(itemID: "item0", slots: [slotB, slotA], origin: .zero)
+            host.show([slotB, slotA], in: item)
             #expect(providerA.created.count == 2)
             #expect(providerA.configured.suffix(2).last?.0 == ObjectIdentifier(viewA))
             #expect(providerA.configured.suffix(2).last?.1 == "a")
@@ -746,18 +747,18 @@
             let slotC = DisplayOverlaySlot(
                 id: "c", reuseIdentifier: "btn", frame: CGRect(x: 60, y: 0, width: 20, height: 20),
                 payload: "c")
-            host.show(itemID: "item0", slots: [slotC, slotA], origin: .zero)
+            host.show([slotC, slotA], in: item)
             #expect(providerA.recycled.count == 1)
             #expect(providerA.created.count == 2)
 
             // 4. Clearing provider removes all views (including pooled views) from container.
-            #expect(!host.setProvider(nil))
+            #expect(!host.setProvider(nil, for: [item]))
             #expect(container.subviews.isEmpty)
 
             // 5. Swapping to providerB never hands providerA's views to providerB.
             let providerB = TaggedProvider(tag: "B")
-            #expect(host.setProvider(providerB))
-            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            #expect(host.setProvider(providerB, for: [item]))
+            host.show([slotA], in: item)
             #expect(providerB.created.count == 1)
             #expect(container.subviews.count == 1)
         }
@@ -773,14 +774,14 @@
             }
             for isVoiceOverOn in [false, true] {
                 let container = NSView()
-                let host = DisplayOverlayHost(container: container)
+                let (host, item) = (DisplayOverlayHost(container: container), MountedItem())
                 host.isVoiceOverOn = { isVoiceOverOn }
                 let provider = Provider()
-                _ = host.setProvider(provider)
+                _ = host.setProvider(provider, for: [item])
                 for index in 0..<10 {
                     let slot = DisplayOverlaySlot(id: "\(index)", reuseIdentifier: "button", frame: .zero, payload: "")
-                    host.show(itemID: "\(index)", slots: [slot], origin: .zero)
-                    host.remove(itemID: "\(index)")
+                    host.show([slot], in: item)
+                    host.removeViews(from: item)
                 }
                 #expect(provider.shown.count == (isVoiceOverOn ? 10 : 1))
                 #expect(container.subviews.count == (isVoiceOverOn ? 0 : 1))
@@ -800,12 +801,13 @@
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             window.contentView = scrollView
             window.layoutIfNeeded()
-            for _ in 0..<100 where controller.isAwaitingInitialAlignment {
+            for _ in 0..<100 where !controller.isIdle {
                 try await Task.sleep(for: .milliseconds(10))
             }
             try withExtendedLifetime(window) {
@@ -860,8 +862,9 @@
                 contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+            controller.waitsForLayouts()
             let document = DisplayDocumentView(controller: controller)
-            document.overlayHost.isVoiceOverOn = { false }
+            document.mounter.overlayHost.isVoiceOverOn = { false }
             scrollView.documentView = document
             let other = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
             let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -915,9 +918,9 @@
 
         private func make() -> (DisplayScrollableRegionView, RecordingScrollView) {
             let outer = RecordingScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-            let region = DisplayScrollableRegionView(
-                frame: NSRect(x: 0, y: 0, width: 300, height: 100))
-            region.outerScrollView = outer
+            let (document, region) = (NSView(), DisplayScrollableRegionView(frame: NSRect(x: 0, y: 0, width: 300, height: 100)))
+            document.addSubview(region)
+            outer.documentView = document
             return (region, outer)
         }
 

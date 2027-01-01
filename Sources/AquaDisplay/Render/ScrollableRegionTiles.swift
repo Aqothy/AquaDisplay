@@ -1,80 +1,36 @@
 import QuartzCore
 
-// The bands of a horizontally scrolling region on both platforms: drawn one band width beyond
-// the visible columns and redrawn only after a quarter band of horizontal scrolling.
+/// The bands of a part that scrolls sideways, drawn one band width beyond the visible columns.
 @MainActor
 final class ScrollableRegionTiles {
-    private static let redrawStep = DisplayItemLayer.bandWidth / 4
-    static let maxPooledScrollers = 8
     static let minimumScrollChange: CGFloat = 0.5
 
     let layer = DisplayItemLayer()
-    private var drawnY: CGRect = .null
-    private var visibleY: CGRect = .null
-    private var contentWidth: CGFloat = 0
-    private var drawnX: CGFloat = .nan
-    private var drawnSpan: ClosedRange<CGFloat>?
+    private var drawn: CGRect = .null
+    private var visible: CGRect = .null
 
     func show(
-        itemID: String, region: DisplayScrollableRegion, key: LayoutKey,
-        appearance: DisplayAppearance,
-        scale: CGFloat,
-        colorSpace: CGColorSpace, drawn: CGRect, visible: CGRect, columns: ClosedRange<CGFloat>,
-        frameDraws: FrameBandDraws?
+        _ region: DisplayScrollableRegion, of entry: PreparedEntry, at frame: CGRect, columns: ClosedRange<CGFloat>,
+        _ placement: Placement
     ) {
-        let frame = CGRect(x: 0, y: 0, width: region.contentWidth, height: region.frame.height)
-        if layer.frame != frame { layer.frame = frame }
+        let bounds = CGRect(x: 0, y: 0, width: region.contentWidth, height: region.frame.height)
+        if layer.frame != bounds { layer.frame = bounds }
         layer.show(
-            itemID: itemID, entry: PreparedEntry(itemID: itemID, key: key, content: region.content),
-            appearance: appearance, scale: scale, colorSpace: colorSpace)
-        drawnY = drawn
-        visibleY = visible
-        contentWidth = region.contentWidth
-        draw(columns: columns, frameDraws: frameDraws)
+            PreparedEntry(itemID: entry.itemID, key: entry.key, content: region.content), appearance: placement.appearance,
+            scale: placement.scale, colorSpace: placement.colorSpace)
+        drawn = placement.drawn.offsetBy(dx: 0, dy: -frame.minY)
+        visible = placement.shown.offsetBy(dx: 0, dy: -frame.minY)
+        draw(columns: columns, frameDraws: placement.frameDraws)
     }
 
-    func scrolled(to columns: ClosedRange<CGFloat>) {
-        guard contentWidth > 0, !drawnY.isNull else { return }
-        if let span = drawnSpan, columns.lowerBound >= span.lowerBound,
-            columns.upperBound <= span.upperBound,
-            abs(columns.lowerBound - drawnX) <= Self.redrawStep
-        {
-            return
+    func draw(columns: ClosedRange<CGFloat>, frameDraws: FrameBandDraws? = nil) {
+        func part(of rect: CGRect) -> CGRect {
+            guard !rect.isNull else { return .null }
+            return CGRect(x: columns.lowerBound, y: rect.minY, width: columns.upperBound - columns.lowerBound, height: rect.height)
         }
-        draw(columns: columns, frameDraws: nil)
-    }
-
-    func releaseOffscreen(keeping visible: CGRect) {
-        layer.releaseBands(outside: visible)
-        drawnX = .nan
-        drawnSpan = nil
-    }
-
-    func reset() {
-        drawnY = .null
-        visibleY = .null
-        contentWidth = 0
-        drawnX = .nan
-        drawnSpan = nil
-        layer.resetForReuse()
-    }
-
-    private func draw(columns: ClosedRange<CGFloat>, frameDraws: FrameBandDraws?) {
-        let maxX = max(0, min(contentWidth, columns.upperBound + DisplayItemLayer.bandWidth))
-        let minX = min(maxX, max(0, columns.lowerBound - DisplayItemLayer.bandWidth))
-        drawnX = columns.lowerBound
-        drawnSpan = minX...maxX
-        let rect = CGRect(
-            x: minX, y: drawnY.minY, width: max(0, maxX - minX), height: drawnY.height)
-        let visible =
-            visibleY.isNull
-            ? .null
-            : CGRect(
-                x: columns.lowerBound, y: visibleY.minY,
-                width: columns.upperBound - columns.lowerBound,
-                height: visibleY.height)
-        layer.drawBands(in: rect, visible: visible, frameDraws: frameDraws)
-        let marginY = visibleY.isNull ? DisplayItemLayer.bandHeight : max(DisplayItemLayer.bandHeight, visibleY.height)
-        layer.releaseBands(outside: rect.insetBy(dx: -DisplayItemLayer.bandWidth, dy: -marginY))
+        let rect = part(of: drawn).insetBy(dx: -DisplayItemLayer.bandWidth, dy: 0)
+        layer.drawBands(in: rect, visible: part(of: visible), frameDraws: frameDraws)
+        layer.releaseBands(
+            outside: rect.insetBy(dx: -DisplayItemLayer.bandWidth, dy: -max(DisplayItemLayer.bandHeight, visible.height)))
     }
 }

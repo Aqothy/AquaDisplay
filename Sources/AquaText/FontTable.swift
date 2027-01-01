@@ -42,17 +42,11 @@ final class FontTable: @unchecked Sendable {
     struct Piece {
         let range: Range<Int>
         /// How much wider the line gets by each of them, and by those around them.
-        private(set) var advances: [CGFloat]
+        let advances: [CGFloat]
         let metrics: LineFontMetrics
         /// From where the first of them starts on the baseline.
         let ink: CGRect
         let isInOneFont: Bool
-
-        func copy() -> Piece {
-            var piece = self
-            piece.advances.withUnsafeMutableBufferPointer { _ in }
-            return piece
-        }
 
         /// Of the characters in `range` of `text`.
         init(_ range: Range<Int>, of text: NSAttributedString) {
@@ -91,24 +85,10 @@ final class FontTable: @unchecked Sendable {
     let letterGlyphs: [CGGlyph]?
     private let pieces: Mutex<[Key: Piece]>
 
-    /// What it is a copy of.
-    private let original: FontTable?
-
-    /// Shares nothing with this one that is used often, and asks it for the pieces that it doesn't have.
-    func copy() -> FontTable { FontTable(copying: self) }
-
-    private init(copying other: FontTable) {
-        (font, metrics, letterWidths) = (other.font, other.metrics, other.letterWidths)
-        (columnWidth, letterInk, pairs) = (other.columnWidth, other.letterInk, other.pairs.map { $0.copy() })
-        letterGlyphs = other.letterGlyphs
-        original = other
-        pieces = Mutex([:])
-    }
-
     /// What Core Text measures for `key`, kept as most come again.
     func piece(_ key: Key, measure: () -> Piece) -> Piece {
         if let piece = pieces.withLock({ $0[key] }) { return piece }
-        let piece = original?.piece(key, measure: measure).copy() ?? measure()
+        let piece = measure()
         pieces.withLock { pieces in
             if pieces.count == Self.maxPieces { pieces.removeAll(keepingCapacity: true) }
             pieces[key] = piece
@@ -119,6 +99,7 @@ final class FontTable: @unchecked Sendable {
     /// Whether the width of a character only depends on the next one. A line break has none.
     func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
 
+    /// Another one for the same font once there were too many, so compare their fonts.
     static func table(for font: TextFont) -> FontTable {
         cache.withLock { tables in
             if let table = tables[font] { return table }
@@ -131,7 +112,6 @@ final class FontTable: @unchecked Sendable {
 
     private init(font: CTFont) {
         self.font = font
-        original = nil
         pieces = Mutex([:])
         metrics = LineFontMetrics(
             ascent: Float(CTFontGetAscent(font)), descent: Float(CTFontGetDescent(font)), leading: Float(CTFontGetLeading(font)))
@@ -157,12 +137,6 @@ final class FontTable: @unchecked Sendable {
     /// through all the kerning of the system's font for each letter.
     struct Pairs {
         private var widths: [CGFloat]
-
-        func copy() -> Pairs {
-            var pairs = self
-            pairs.widths.withUnsafeMutableBufferPointer { _ in }
-            return pairs
-        }
 
         init(_ width: CGFloat? = nil) {
             widths = Array(repeating: .nan, count: 0x80 * 0x80)

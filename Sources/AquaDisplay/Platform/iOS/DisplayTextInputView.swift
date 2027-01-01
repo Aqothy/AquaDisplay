@@ -55,11 +55,7 @@
 
     final class DisplayTextInputView: UIView, UITextInput {
         weak var controller: DisplayController?
-        weak var overlaysView: UIView?
-        var scrollX: (String) -> CGFloat = { _ in 0 }
-        var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
-        var onTapItem: ((String, CGPoint) -> Bool)?
-        var onOpenLink: ((URL, CGPoint) -> Void)?
+        weak var list: DisplayScrollView?
 
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
@@ -87,14 +83,16 @@
         }
 
         weak var inputDelegate: (any UITextInputDelegate)?
-        private lazy var baseTokenizer = UITextInputStringTokenizer(textInput: self)
-        var tokenizer: any UITextInputTokenizer { self }
+        private(set) lazy var tokenizer: any UITextInputTokenizer = DisplayTextTokenizer(self)
         // Zero-size inputView prevents UIKeyboardSceneDelegate XPC negotiation when selecting non-editable text.
         private let emptyInputView = UIView(frame: .zero)
 
         override var inputView: UIView? { emptyInputView }
         override var canBecomeFirstResponder: Bool { true }
         var isEditable: Bool { false }
+        /// UIKit takes any other first responder for one that is being edited, and a long press near its selection then
+        /// places a cursor.
+        @objc var isEditing: Bool { false }
 
         override func willMove(toWindow newWindow: UIWindow?) {
             super.willMove(toWindow: newWindow)
@@ -148,12 +146,12 @@
         ) -> UITextPosition? {
             switch direction {
             case .left, .right:
-                let isBackward = storageDirection(of: .layout(direction), at: position) == .storage(.backward)
-                return self.position(from: position, offset: isBackward ? -offset : offset)
+                let isRightToLeft = baseWritingDirection(for: position, in: .forward) == .rightToLeft
+                return self.position(from: position, offset: (direction == .left) == isRightToLeft ? offset : -offset)
             case .up, .down:
                 guard let start = self.position(position) else { return nil }
                 return controller?.positionVertically(
-                    from: start, lineOffset: direction == .up ? -offset : offset, scrollX: scrollX
+                    from: start, lineOffset: direction == .up ? -offset : offset
                 ).map { DisplayTextPosition($0) }
             @unknown default:
                 return self.position(from: position, offset: offset)
@@ -225,38 +223,48 @@
         func firstRect(for range: UITextRange) -> CGRect {
             guard let range = range as? DisplayTextRange, let controller else { return .null }
             return controller.columnSelectionRects(
-                from: range.from.position, to: range.to.position, scrollX: scrollX, firstOnly: true
+                from: range.from.position, to: range.to.position, firstOnly: true
             ).first?.rect
-                ?? controller.caretRect(for: range.from.position, scrollX: scrollX)
+                ?? controller.caretRect(for: range.from.position)
                 ?? .null
         }
 
         func caretRect(for position: UITextPosition) -> CGRect {
             guard let position = position as? DisplayTextPosition else { return .null }
-            return controller?.caretRect(for: position.position, isLineEnd: position.isLineEnd, scrollX: scrollX) ?? .null
+            return controller?.caretRect(for: position.position, isLineEnd: position.isLineEnd) ?? .null
         }
 
         func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
             guard let range = range as? DisplayTextRange, let controller else { return [] }
-            return controller.columnSelectionRects(from: range.from.position, to: range.to.position, scrollX: scrollX)
+            return controller.columnSelectionRects(from: range.from.position, to: range.to.position)
                 .map(DisplaySelectionRect.init)
         }
 
         func closestPosition(to point: CGPoint) -> UITextPosition? {
-            guard let controller, let position = controller.textPosition(atDocumentPoint: point, scrollX: scrollX) else { return nil }
-            let caret = controller.caretRect(for: position, scrollX: scrollX)
+            guard let controller, let position = controller.textPosition(atDocumentPoint: point) else { return nil }
+            let caret = controller.caretRect(for: position)
             return DisplayTextPosition(position, isLineEnd: caret.map { point.y < $0.minY } ?? false)
         }
 
         func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
-            guard let closest = closestPosition(to: point) else { return nil }
-            if compare(closest, to: range.start) == .orderedAscending { return range.start }
-            if compare(closest, to: range.end) == .orderedDescending { return range.end }
-            return closest
+            closestPosition(to: point).map { clamped($0, to: range) }
+        }
+
+        func clamped(_ position: UITextPosition, to range: UITextRange) -> UITextPosition {
+            if compare(position, to: range.start) == .orderedAscending { return range.start }
+            return compare(position, to: range.end) == .orderedDescending ? range.end : position
+        }
+
+        /// The item or table cell that `position` is in, which its words and sentences end with.
+        func tokenBounds(at position: UITextPosition) -> DisplayTextRange? {
+            guard let position = self.position(position), let bounds = controller?.tokenBoundaryRange(for: position) else { return nil }
+            return DisplayTextRange(
+                from: TextPosition(itemID: position.itemID, offset: bounds.lowerBound),
+                to: TextPosition(itemID: position.itemID, offset: bounds.upperBound))
         }
 
         func characterRange(at point: CGPoint) -> UITextRange? {
-            guard let controller, let position = controller.characterPosition(atDocumentPoint: point, scrollX: scrollX),
+            guard let controller, let position = controller.characterPosition(atDocumentPoint: point),
                 let cluster = controller.characterRange(around: position)
             else { return nil }
             return DisplayTextRange(from: cluster.anchor, to: cluster.focus)
@@ -284,7 +292,7 @@
         func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement])
             -> UIMenu?
         {
-            guard let provider = menuActions, let context = controller?.selectionContext() else {
+            guard let provider = list?.menuActions, let context = controller?.selectionContext() else {
                 return UIMenu(children: suggestedActions)
             }
             let custom = provider(context)
@@ -321,11 +329,76 @@
 
         func baseWritingDirection(
             for position: UITextPosition, in direction: UITextStorageDirection
-        ) -> NSWritingDirection { .natural }
+        ) -> NSWritingDirection {
+            self.position(position).flatMap { controller?.isRightToLeft(at: $0) } == true ? .rightToLeft : .leftToRight
+        }
 
         func setBaseWritingDirection(
             _ writingDirection: NSWritingDirection, for range: UITextRange
         ) {}
+    }
+
+    /// UIKit's own doesn't know what is left and right, and takes the text of all items for one.
+    private final class DisplayTextTokenizer: UITextInputStringTokenizer {
+        private weak var input: DisplayTextInputView?
+
+        init(_ input: DisplayTextInputView) {
+            self.input = input
+            super.init(textInput: input)
+        }
+
+        /// Left and right as backward and forward, by the direction of the paragraph at `position`.
+        private func storageDirection(of direction: UITextDirection, at position: UITextPosition) -> UITextDirection {
+            guard direction == .layout(.left) || direction == .layout(.right) else { return direction }
+            let isRightToLeft = input?.baseWritingDirection(for: position, in: .forward) == .rightToLeft
+            return .storage((direction == .layout(.left)) == isRightToLeft ? .forward : .backward)
+        }
+
+        private func bounds(at position: UITextPosition, _ granularity: UITextGranularity) -> DisplayTextRange? {
+            granularity == .word || granularity == .sentence ? input?.tokenBounds(at: position) : nil
+        }
+
+        private func isAtEdge(_ position: UITextPosition, _ granularity: UITextGranularity, _ direction: UITextDirection) -> Bool {
+            guard let bounds = bounds(at: position, granularity) else { return false }
+            let isBackward = direction == .storage(.backward) || direction == .layout(.up)
+            return input?.compare(position, to: isBackward ? bounds.start : bounds.end) == .orderedSame
+        }
+
+        override func rangeEnclosingPosition(
+            _ position: UITextPosition, with granularity: UITextGranularity, inDirection direction: UITextDirection
+        ) -> UITextRange? {
+            let direction = storageDirection(of: direction, at: position)
+            let range = super.rangeEnclosingPosition(position, with: granularity, inDirection: direction)
+            guard let input, let range, let bounds = bounds(at: position, granularity) else { return range }
+            let clamped = input.textRange(from: input.clamped(range.start, to: bounds), to: input.clamped(range.end, to: bounds))
+            return clamped?.isEmpty == false ? clamped : nil
+        }
+
+        override func isPosition(
+            _ position: UITextPosition, atBoundary granularity: UITextGranularity, inDirection direction: UITextDirection
+        ) -> Bool {
+            let direction = storageDirection(of: direction, at: position)
+            return isAtEdge(position, granularity, direction)
+                || super.isPosition(position, atBoundary: granularity, inDirection: direction)
+        }
+
+        override func isPosition(
+            _ position: UITextPosition, withinTextUnit granularity: UITextGranularity, inDirection direction: UITextDirection
+        ) -> Bool {
+            let direction = storageDirection(of: direction, at: position)
+            return !isAtEdge(position, granularity, direction)
+                && super.isPosition(position, withinTextUnit: granularity, inDirection: direction)
+        }
+
+        override func position(
+            from position: UITextPosition, toBoundary granularity: UITextGranularity, inDirection direction: UITextDirection
+        ) -> UITextPosition? {
+            let direction = storageDirection(of: direction, at: position)
+            guard !isAtEdge(position, granularity, direction) else { return nil }
+            let moved = super.position(from: position, toBoundary: granularity, inDirection: direction)
+            guard let input, let moved, let bounds = bounds(at: position, granularity) else { return moved }
+            return input.clamped(moved, to: bounds)
+        }
     }
 
     extension DisplayTextInputView: UITextInteractionDelegate {
@@ -337,111 +410,6 @@
 
         func interactionWillBegin(_ interaction: UITextInteraction) {
             if !isFirstResponder { _ = becomeFirstResponder() }
-        }
-    }
-
-    // Clamp word and sentence tokenization to the current item or cell so double-tap does not bleed across items.
-    extension DisplayTextInputView: UITextInputTokenizer {
-        /// Left and right as backward and forward, by the direction of the paragraph at `position`.
-        private func storageDirection(of direction: UITextDirection, at position: UITextPosition) -> UITextDirection {
-            guard direction == .layout(.left) || direction == .layout(.right) else { return direction }
-            let isRightToLeft = self.position(position).flatMap { controller?.isRightToLeft(at: $0) } ?? false
-            return .storage((direction == .layout(.left)) == isRightToLeft ? .forward : .backward)
-        }
-
-        private func isBackward(_ direction: UITextDirection) -> Bool {
-            direction == .storage(.backward) || direction == .layout(.up)
-        }
-
-        func rangeEnclosingPosition(
-            _ position: UITextPosition, with granularity: UITextGranularity,
-            inDirection direction: UITextDirection
-        ) -> UITextRange? {
-            let direction = storageDirection(of: direction, at: position)
-            guard granularity == .word || granularity == .sentence else {
-                return baseTokenizer.rangeEnclosingPosition(
-                    position, with: granularity, inDirection: direction)
-            }
-            guard
-                let raw = baseTokenizer.rangeEnclosingPosition(
-                    position, with: granularity, inDirection: direction),
-                let rawRange = raw as? DisplayTextRange,
-                let anchor = self.position(position),
-                let controller,
-                let bounds = controller.tokenBoundaryRange(for: anchor)
-            else { return nil }
-            let boundStart = TextPosition(itemID: anchor.itemID, offset: bounds.lowerBound)
-            let boundEnd = TextPosition(itemID: anchor.itemID, offset: bounds.upperBound)
-            let clampedStart =
-                controller.isBefore(rawRange.from.position, boundStart) == true
-                ? boundStart : rawRange.from.position
-            let clampedEnd =
-                controller.isBefore(boundEnd, rawRange.to.position) == true
-                ? boundEnd : rawRange.to.position
-            guard controller.isBefore(clampedStart, clampedEnd) == true else { return nil }
-            return DisplayTextRange(from: clampedStart, to: clampedEnd)
-        }
-
-        func isPosition(
-            _ position: UITextPosition, atBoundary granularity: UITextGranularity,
-            inDirection direction: UITextDirection
-        ) -> Bool {
-            let direction = storageDirection(of: direction, at: position)
-            if granularity == .word || granularity == .sentence,
-                let pos = self.position(position),
-                let bounds = controller?.tokenBoundaryRange(for: pos)
-            {
-                let atEdge =
-                    isBackward(direction)
-                    ? pos.offset == bounds.lowerBound : pos.offset == bounds.upperBound
-                if atEdge { return true }
-            }
-            return baseTokenizer.isPosition(
-                position, atBoundary: granularity, inDirection: direction)
-        }
-
-        func position(
-            from position: UITextPosition, toBoundary granularity: UITextGranularity,
-            inDirection direction: UITextDirection
-        ) -> UITextPosition? {
-            let direction = storageDirection(of: direction, at: position)
-            guard granularity == .word || granularity == .sentence else {
-                return baseTokenizer.position(
-                    from: position, toBoundary: granularity, inDirection: direction)
-            }
-            guard let startPos = self.position(position),
-                let bounds = controller?.tokenBoundaryRange(for: startPos)
-            else { return nil }
-            let backward = isBackward(direction)
-            let edge = backward ? bounds.lowerBound : bounds.upperBound
-            if startPos.offset == edge { return nil }
-            guard
-                let moved = baseTokenizer.position(
-                    from: position, toBoundary: granularity, inDirection: direction),
-                let movedPos = self.position(moved)
-            else { return nil }
-            if movedPos.itemID != startPos.itemID || movedPos.offset < bounds.lowerBound
-                || movedPos.offset > bounds.upperBound
-            {
-                return DisplayTextPosition(TextPosition(itemID: startPos.itemID, offset: edge))
-            }
-            return moved
-        }
-
-        func isPosition(
-            _ position: UITextPosition, withinTextUnit granularity: UITextGranularity,
-            inDirection direction: UITextDirection
-        ) -> Bool {
-            let direction = storageDirection(of: direction, at: position)
-            if granularity == .word || granularity == .sentence,
-                let pos = self.position(position),
-                let bounds = controller?.tokenBoundaryRange(for: pos)
-            {
-                if isBackward(direction), pos.offset == bounds.lowerBound { return false }
-                if !isBackward(direction), pos.offset == bounds.upperBound { return false }
-            }
-            return baseTokenizer.isPosition(
-                position, withinTextUnit: granularity, inDirection: direction)
         }
     }
 
@@ -518,14 +486,14 @@
                     old.firstIndex { $0.url == link.url }.map { old.remove(at: $0) }
                     ?? DisplayAccessibilityRow(accessibilityContainer: self)
                 row.url = link.url
-                let rects = controller.textRects(link.range, inItem: item.id, scrollX: scrollX)
+                let rects = controller.textRects(link.range, inItem: item.id)
                 let frame = rects.isEmpty ? item.frame : rects.reduce(.null) { $0.union($1) }
                 row.accessibilityFrameInContainerSpace = frame
                 row.accessibilityLabel = link.text
                 row.accessibilityTraits = .link
                 let point = rects.first ?? frame
                 row.onActivate = { [weak self] in
-                    self?.onOpenLink?(link.url, CGPoint(x: point.midX, y: point.midY))
+                    self?.list?.openLink(link.url, at: CGPoint(x: point.midX, y: point.midY))
                 }
                 return row
             }
@@ -551,7 +519,7 @@
                 case .disclosure(let isExpanded):
                     element.accessibilityTraits = .button
                     element.accessibilityExpandedStatus = isExpanded ? .expanded : .collapsed
-                    element.onActivate = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
+                    element.onActivate = { [weak self] in _ = self?.list?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.accessibilityTraits = .staticText
                 case .image:
@@ -568,7 +536,7 @@
             }
             itemElements = kept
             let span = items.reduce(CGRect.null) { $0.union($1.frame) }
-            for view in overlaysView?.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
+            for view in list?.overlaysView.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
                 ordered.append((view.frame.origin, view))
             }
             return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)

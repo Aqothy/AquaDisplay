@@ -43,19 +43,19 @@ extension ReaderInputTests {
                 let index = try #require(controller.index(forItemID: a.itemID))
                 for granularity in [UITextGranularity.word, .sentence] {
                     for direction in [UITextDirection.storage(.forward), .storage(.backward)] {
-                        let unit = input.rangeEnclosingPosition(from, with: granularity, inDirection: direction)
+                        let unit = input.tokenizer.rangeEnclosingPosition(from, with: granularity, inDirection: direction)
                         if let unit = unit as? DisplayTextRange {
                             #expect(unit.from.position.itemID == a.itemID && unit.to.position.itemID == a.itemID)
                             #expect(input.compare(unit.from, to: from) != .orderedDescending)
                             #expect(input.compare(unit.to, to: from) != .orderedAscending)
                         }
-                        let edge = input.position(from: from, toBoundary: granularity, inDirection: direction)
+                        let edge = input.tokenizer.position(from: from, toBoundary: granularity, inDirection: direction)
                         if let edge = edge as? DisplayTextPosition { #expect(edge.position.itemID == a.itemID) }
                         // At the item's own end in this direction, a word or sentence always stops.
                         let isBackward = direction == .storage(.backward)
                         if a.offset == (isBackward ? 0 : controller.selectableLength(ofItemAt: index)) {
-                            #expect(input.isPosition(from, atBoundary: granularity, inDirection: direction))
-                            #expect(!input.isPosition(from, withinTextUnit: granularity, inDirection: direction))
+                            #expect(input.tokenizer.isPosition(from, atBoundary: granularity, inDirection: direction))
+                            #expect(!input.tokenizer.isPosition(from, withinTextUnit: granularity, inDirection: direction))
                         }
                     }
                 }
@@ -211,6 +211,35 @@ extension ReaderInputTests {
             #expect(delegate.calls.filter { $0.hasPrefix("text") } == ["textWillChange", "textDidChange"])
         }
 
+        /// UIKit only asks where the highlight is when it is told that it moved.
+        @Test
+        func theHighlightMovesWithCodeThatScrollsSideways() async {
+            let rig = await Self.makeRig([WideCodeTestItem(id: "code", code: String(repeating: "x", count: 200))])
+            defer { rig.detach() }
+            rig.controller.setSelection(
+                DisplaySelection(anchor: .init(itemID: "code", offset: 10), focus: .init(itemID: "code", offset: 14)))
+            let delegate = InputDelegate()
+            rig.view.contentView.inputDelegate = delegate
+            for x in [30.0, 50] {
+                delegate.calls = []
+                rig.scrollCode(to: x)
+                #expect(delegate.calls == ["selectionWillChange", "selectionDidChange"], "\(x)")
+            }
+        }
+
+        /// Beside the selection of a view that is being edited, a long press places a cursor instead of selecting a word.
+        @Test func aFocusedListIsNotBeingEdited() async throws {
+            let rig = await Self.makeRig()
+            defer { rig.detach() }
+            let native = UITextView()
+            native.isEditable = false
+            rig.view.addSubview(native)
+            for view in [native, rig.view.contentView] {
+                try #require(view.becomeFirstResponder())
+                #expect(view.value(forKey: "isEditing") as? Bool == false, "\(type(of: view))")
+            }
+        }
+
         @Test
         func leavingTheWindowClearsTheSelection() async {
             let rig = await Self.makeRig()
@@ -300,7 +329,7 @@ extension ReaderInputTests {
             interaction.handle.name = "UITextInteractionNameRangeAdjustment"
             rig.view.addGestureRecognizer(interaction.handle)
             let scroller = SelectionEdgeScroller(rig.view, following: interaction)
-            let shown = try #require(controller.strictTextPosition(atDocumentPoint: CGPoint(x: 20, y: rig.view.contentOffset.y + 150)))
+            let shown = try #require(controller.textPosition(atDocumentPoint: CGPoint(x: 20, y: rig.view.contentOffset.y + 150)))
             let (start, end) = (TextPosition(itemID: shown.itemID, offset: 0), TextPosition(itemID: shown.itemID, offset: 5))
             controller.setSelection(DisplaySelection(anchor: start, focus: end))
             let caret = try #require(controller.caretRect(for: goesDown ? end : start))

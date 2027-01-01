@@ -41,6 +41,7 @@ final class HostRig {
         scale: CGFloat = 2, isRightToLeft: Bool = false
     ) {
         self.controller = controller
+        if controller.longestWait > 0 { controller.waitsForLayouts() }
         // Fixed colors, so a run doesn't depend on the machine's appearance settings.
         controller.appearanceProvider = { [weak controller] base in
             HostRig.appearance(
@@ -59,7 +60,7 @@ final class HostRig {
             view.frame = window.bounds
         #endif
         #if os(macOS)
-            view.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
+            view.mounter.overlayHost.isVoiceOverOn = { [weak self] in self?.isVoiceOverOn ?? false }
         #endif
         if isRightToLeft {
             #if os(macOS)
@@ -272,7 +273,7 @@ final class HostRig {
         while quiet < 4 {
             frames += 1
             if frames > 500, ContinuousClock.now > deadline { return "did not settle: \(pendingWork)" }
-            if controller.desiredFrameUpdates { controller.frameDidTick() }
+            if controller.needsFrameUpdates { controller.frameDidTick() }
             layOut()
             quiet = pendingWork.isEmpty ? quiet + 1 : 0
             try? await Task.sleep(for: .milliseconds(1))
@@ -284,14 +285,12 @@ final class HostRig {
         let c = controller
         var pending: [String] = []
         if c.isAwaitingInitialAlignment, !c.items.isEmpty, c.itemWidth > 0 { pending.append("reveal") }
-        if c.desiredFrameUpdates { pending.append("frames") }
-        if !c.layoutInbox.state.withLock({ $0.items.isEmpty && !$0.isDrainScheduled }) { pending.append("inbox") }
-        // A selection holds offscreen work back on purpose.
-        if c.selection == nil, c.backfill != .idle { pending.append("backfill \(c.backfill)") }
-        if c.selection == nil, !c.deferredBackfillResults.isEmpty { pending.append("held results") }
+        if c.needsFrameUpdates { pending.append("frames") }
+        if c.layoutAhead != nil { pending.append("layout ahead") }
+        if c.rest != nil { pending.append("rest") }
         // Bands in view are drawn before they show; ones just outside may still be drawing.
-        if bands.contains(where: { ($0.isPending || $0.isLate) && !$0.isCurrent }) { pending.append("bands") }
-        if !c.lateItems.isEmpty { pending.append("late items") }
+        if bands.contains(where: { $0.isPending && !$0.isCurrent }) { pending.append("bands") }
+        if !c.lateLayouts.isEmpty { pending.append("late layouts") }
         if !view.mounter.imageHost.loads.isEmpty { pending.append("images") }
         return pending.joined(separator: ", ")
     }
@@ -501,7 +500,7 @@ struct HostSnapshot {
             func drawImages(inText: Bool) {
                 for slot in (content as? any ImagePreparedItem)?.imageSlots() ?? [] where (content is TextItem.Prepared) == inText {
                     guard case .key(let key, _) = slot.source else { continue }
-                    guard let color = PictureProvider.color(of: key) ?? slot.failureColor.flatMap(context.colors.resolve)
+                    guard let color = PictureProvider.color(of: key) ?? slot.placeholderColor.flatMap(context.colors.resolve)
                     else { continue }
                     canvas.setFillColor(color)
                     canvas.fill(slot.frame)
@@ -558,8 +557,10 @@ struct HostSnapshot {
     }
 }
 
-/// Pictures of one color each, some of which can't be loaded, and none of which it keeps.
+/// Pictures of one color each, some of which can't be loaded.
 final class PictureProvider: DisplayImageProvider {
+    private let cache = DisplayImageCache()
+
     static func key(_ number: Int) -> DisplayImageKey { DisplayImageKey("\(number)") }
 
     static func color(of key: DisplayImageKey) -> CGColor? {
@@ -573,10 +574,14 @@ final class PictureProvider: DisplayImageProvider {
         // Some take long enough for the next events to come first.
         if (Int(request.key.rawValue) ?? 0).isMultiple(of: 4) { try? await Task.sleep(for: .milliseconds(3)) }
         guard let color = Self.color(of: request.key)?.components else { return nil }
-        return try? TestImageHelpers.makeSolidImage(
+        let image = try? TestImageHelpers.makeSolidImage(
             width: Int(request.targetPixelSize.width), height: Int(request.targetPixelSize.height), r: color[0],
             g: color[1], b: color[2])
+        if let image { cache.insert(image, for: request) }
+        return image
     }
+
+    func cachedImage(for request: DisplayImageRequest) -> CGImage? { cache.image(for: request) }
 }
 
 /// Overlay views that carry their slot's payload, so a snapshot can tell a stale one.

@@ -101,136 +101,99 @@ extension SelectablePreparedItem {
     /// Returns the nearest UTF-16 offset to `point` (in item coordinates), snapping to the closest
     /// segment even when `point` lies in whitespace outside text bounds.
     public func textOffset(closestTo point: CGPoint) -> Int? {
-        nearestSegment(to: point).map { $0.start + $0.layout.offset(closestTo: $1) }
+        nearestSegment(to: point).map { $0.start + $0.layout.offset(closestTo: $0.local(point)) }
     }
 
     /// Returns the UTF-16 offset of the character drawn at `point` (in item coordinates), or nearest to it.
     func characterOffset(at point: CGPoint) -> Int? {
-        nearestSegment(to: point).map { $0.start + $0.layout.characterOffset(at: $1) }
+        nearestSegment(to: point).map { $0.start + $0.layout.characterOffset(at: $0.local(point)) }
     }
 
-    /// The segment closest to `point`, and `point` in its coordinates.
-    private func nearestSegment(to point: CGPoint) -> (TextSegment, CGPoint)? {
+    /// The segment closest to `point`. One beside it is closer than any above or below it.
+    private func nearestSegment(to point: CGPoint) -> TextSegment? {
+        func distance(_ segment: TextSegment) -> (CGFloat, CGFloat) {
+            let box = segment.box
+            return (max(box.minY - point.y, 0, point.y - box.maxY), max(box.minX - point.x, 0, point.x - box.maxX))
+        }
         let segments = textSegments
-        let segment =
-            segments.first { $0.hitRect?.contains(point) == true }
-            ?? segments.min { Self.distance(point, $0) < Self.distance(point, $1) }
-        return segment.map { ($0, CGPoint(x: point.x - $0.origin.x, y: point.y - $0.origin.y)) }
+        return segments.first { $0.hitRect?.contains(point) == true } ?? segments.min { distance($0) < distance($1) }
     }
 
-    /// Returns the UTF-16 offset at `point` only when `point` falls directly over glyphs or an
-    /// explicit `TextSegment.hitRect`, or `nil` in surrounding whitespace.
-    public func strictTextOffset(at point: CGPoint) -> Int? {
-        guard
-            let segment = textSegments.first(where: { segment in
-                (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size))
-                    .contains(point)
-            })
-        else { return nil }
-        let segmentLocal = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
-        if segment.hitRect == nil {
-            guard let lineIdx = segment.layout.lineIndex(nearestY: segmentLocal.y) else {
-                return nil
-            }
-            let line = segment.layout.lines[lineIdx]
-            guard segmentLocal.y >= line.top, segmentLocal.y <= line.bottom,
-                segmentLocal.x >= line.x, segmentLocal.x <= line.x + line.width
-            else { return nil }
-        }
-        return segment.start + segment.layout.offset(closestTo: segmentLocal)
+    /// Whether `point` (in item coordinates) is over a line of text, or where ``TextSegment/hitRect`` says that it is.
+    func isOnText(at point: CGPoint) -> Bool {
+        guard let segment = textSegments.first(where: { $0.box.contains(point) }) else { return false }
+        let (layout, local) = (segment.layout, segment.local(point))
+        return segment.hitRect != nil
+            || layout.lineIndex(nearestY: local.y).map { layout.lines[$0] }.map { line in
+                (line.top...line.bottom).contains(local.y) && (line.x...line.x + line.width).contains(local.x)
+            } == true
     }
 
-    /// Returns whether `point` (in item coordinates) falls inside any selectable segment's bounds.
-    public func containsSelectablePoint(_ point: CGPoint) -> Bool {
-        textSegments.contains { segment in
-            (segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)).contains(
-                point)
-        }
+    /// The segment with a line that `utf16Offset` is on.
+    private func segment(at utf16Offset: Int) -> TextSegment? {
+        textSegments.first { !$0.layout.lines.isEmpty && ($0.start...$0.end).contains(utf16Offset) }
     }
 
     /// Returns the caret rectangle in item coordinates for `utf16Offset`, or `nil` if out of range.
     public func caretRect(for utf16Offset: Int) -> CGRect? {
-        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
-            let local = utf16Offset - segment.start
-            if let rect = segment.layout.caretRect(for: local) {
-                return rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
-            }
+        segment(at: utf16Offset).flatMap { segment in
+            segment.layout.caretRect(for: utf16Offset - segment.start)?.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
         }
-        return nil
     }
 
     /// The caret after the line before `utf16Offset`, if a line starts there.
     func lineEnd(at utf16Offset: Int) -> (caret: CGRect, hasLineBreak: Bool)? {
-        guard let segment = textSegments.first(where: { utf16Offset > $0.start && utf16Offset <= $0.end }),
-            let end = segment.layout.lineEnd(at: utf16Offset - segment.start)
-        else { return nil }
-        return (end.caret.offsetBy(dx: segment.origin.x, dy: segment.origin.y), end.hasLineBreak)
+        segment(at: utf16Offset).flatMap { segment in
+            segment.layout.lineEnd(at: utf16Offset - segment.start).map {
+                ($0.caret.offsetBy(dx: segment.origin.x, dy: segment.origin.y), $0.hasLineBreak)
+            }
+        }
     }
 
     /// Returns whether the line containing `utf16Offset` has a right-to-left base writing direction.
     public func isRightToLeft(at utf16Offset: Int) -> Bool {
-        for segment in textSegments where utf16Offset >= segment.start && utf16Offset <= segment.end {
-            if let isRTL = segment.layout.isRightToLeft(at: utf16Offset - segment.start) {
-                return isRTL
-            }
-        }
-        return false
+        segment(at: utf16Offset).flatMap { $0.layout.isRightToLeft(at: utf16Offset - $0.start) } ?? false
     }
 
     /// The line at `utf16Offset` with `selected` highlighted, in item coordinates, or `nil` if its text
     /// runs in one direction.
     func mixedLine(at utf16Offset: Int, selected: Range<Int>) -> TextLayout.MixedLine? {
-        guard let segment = textSegments.first(where: { utf16Offset >= $0.start && utf16Offset <= $0.end })
-        else { return nil }
-        let inSegment = selected.clamped(to: segment.start..<segment.end)
-        return segment.layout.mixedLine(
-            at: utf16Offset - segment.start,
-            selected: (inSegment.lowerBound - segment.start)..<(inSegment.upperBound - segment.start)
-        )?.shifted(by: segment.start) { $0 + segment.origin.x }
+        segment(at: utf16Offset).flatMap { segment in
+            let inSegment = selected.clamped(to: segment.start..<segment.end)
+            return segment.layout.mixedLine(
+                at: utf16Offset - segment.start,
+                selected: (inSegment.lowerBound - segment.start)..<(inSegment.upperBound - segment.start)
+            )?.shifted(by: segment.start) { $0 + segment.origin.x }
+        }
     }
 
     /// Returns selection highlight rectangles in item coordinates covering the UTF-16 `range`,
     /// clipped vertically to ``DisplayPreparedItem/size``.
     public func selectionRects(for range: Range<Int>) -> [CGRect] {
-        var rects: [CGRect] = []
-        for segment in textSegments {
-            let from = max(range.lowerBound, segment.start)
-            let to = min(range.upperBound, segment.end)
-            guard from < to else { continue }
-            for rect in segment.layout.selectionRects(
-                for: (from - segment.start)..<(to - segment.start))
-            {
-                let shifted = rect.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
-                guard shifted.minY < size.height else { continue }
-                if shifted.maxY > size.height {
-                    rects.append(
-                        CGRect(
-                            x: shifted.minX, y: shifted.minY, width: shifted.width,
-                            height: size.height - shifted.minY))
-                } else {
-                    rects.append(shifted)
+        textSegments.flatMap { segment -> [CGRect] in
+            let inSegment = range.clamped(to: segment.start..<segment.end)
+            guard !inSegment.isEmpty else { return [] }
+            return segment.layout.selectionRects(for: (inSegment.lowerBound - segment.start)..<(inSegment.upperBound - segment.start))
+                .compactMap {
+                    var rect = $0.offsetBy(dx: segment.origin.x, dy: segment.origin.y)
+                    guard rect.minY < size.height else { return nil }
+                    rect.size.height = min(rect.height, size.height - rect.minY)
+                    return rect
                 }
-            }
         }
-        return rects
     }
 
     /// Returns the link URL at `point` (in item coordinates), or `nil` if no link covers `point`.
     public func link(at point: CGPoint) -> URL? {
-        for segment in textSegments where segment.hitRect.map({ $0.contains(point) }) ?? true {
-            let local = CGPoint(x: point.x - segment.origin.x, y: point.y - segment.origin.y)
-            if let url = segment.layout.link(at: local) { return url }
-        }
-        return nil
+        textSegments.lazy.filter { $0.hitRect?.contains(point) ?? true }.compactMap { $0.layout.link(at: $0.local(point)) }.first
     }
+}
 
-    /// A segment beside `point` is closer than any above or below it.
-    private static func distance(_ point: CGPoint, _ segment: TextSegment) -> (CGFloat, CGFloat) {
-        let box = segment.hitRect ?? CGRect(origin: segment.origin, size: segment.layout.size)
-        let dx = max(box.minX - point.x, 0, point.x - box.maxX)
-        let dy = max(box.minY - point.y, 0, point.y - box.maxY)
-        return (dy, dx)
-    }
+extension TextSegment {
+    /// Where a point hits it.
+    var box: CGRect { hitRect ?? CGRect(origin: origin, size: layout.size) }
+
+    func local(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x - origin.x, y: point.y - origin.y) }
 }
 
 /// Opt-in capability for a ``DisplayPreparedItem`` that embeds a nested horizontally scrollable region.

@@ -113,7 +113,7 @@ struct TextAttachmentItemTests {
                 for run in text.attached.runs {
                     for offset in run.range {
                         // Each character in the words of an attachment is where that is.
-                        let rects = attached.controller.textRects(offset..<offset + 1, inItem: row.accessibilityIdentifier()) { _ in 0 }
+                        let rects = attached.controller.textRects(offset..<offset + 1, inItem: row.accessibilityIdentifier())
                         let area = attached.view.convert(rects.reduce(.null) { $0.union($1) }, to: nil)
                         for _ in 0..<(run.style.attachment?.text.utf16.count ?? 1) {
                             let frame = row.accessibilityFrame(for: NSRange(location: place, length: 1))

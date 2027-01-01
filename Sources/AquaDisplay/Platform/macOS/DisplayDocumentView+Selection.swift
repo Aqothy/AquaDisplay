@@ -1,19 +1,6 @@
 #if os(macOS)
     public import AppKit
 
-    @MainActor
-    final class MenuActionTarget: NSObject {
-        private let handler: @MainActor () -> Void
-
-        init(_ handler: @escaping @MainActor () -> Void) {
-            self.handler = handler
-        }
-
-        @objc func run(_ sender: Any?) {
-            handler()
-        }
-    }
-
     extension DisplayDocumentView {
         enum Granularity {
             case character, word, paragraph
@@ -55,11 +42,7 @@
         public override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             let point = convert(event.locationInWindow, from: nil)
-            if let hit = controller.itemID(atDocumentPoint: point),
-                onTapItem?(hit.id, hit.localPoint) == true
-            {
-                return
-            }
+            if isTaken(at: point) { return }
             guard let position = textPosition(at: point) else {
                 controller.setSelection(nil)
                 return
@@ -110,14 +93,20 @@
             var last = down
             var dragged = false
             NSEvent.startPeriodicEvents(afterDelay: Self.autoscrollDelay, withPeriod: Self.autoscrollPeriod)
-            // The controller owns the anchor while dragging so streaming that re-splits its text
-            // keeps it on the same characters.
+            // The controller keeps it on its characters while text is streamed in. If they go away, the drag goes on from
+            // where the pointer is.
             controller.dragAnchor = anchor
             defer {
                 NSEvent.stopPeriodicEvents()
                 controller.dragAnchor = nil
             }
-            var currentAnchor: DisplaySelection { controller.dragAnchor ?? anchor }
+            func drag(to pointer: NSEvent) {
+                let point = convert(pointer.locationInWindow, from: nil)
+                guard let anchor = controller.dragAnchor ?? textPosition(at: point).map(DisplaySelection.init(caret:))
+                else { return }
+                controller.dragAnchor = anchor
+                dragTick(anchor, granularity: granularity, pointer: pointer)
+            }
             while let event = window.nextEvent(matching: [
                 .leftMouseDragged, .leftMouseUp, .periodic,
             ]) {
@@ -129,16 +118,16 @@
                         event.locationInWindow.y - down.locationInWindow.y)
                     if !dragged, moved < Self.dragThreshold { continue }
                     dragged = true
-                    dragTick(currentAnchor, granularity: granularity, pointer: event)
+                    drag(to: event)
                 case .periodic:
                     guard dragged else { continue }
-                    dragTick(currentAnchor, granularity: granularity, pointer: last)
+                    drag(to: last)
                 default:
                     if !dragged, granularity == .character, !down.modifierFlags.contains(.shift) {
                         controller.setSelection(nil)
                         let point = convert(event.locationInWindow, from: nil)
                         if let url = controller.link(
-                            atDocumentPoint: point, scrollX: regionScrollX)
+                            atDocumentPoint: point)
                         {
                             openURL(url)
                         }
@@ -195,8 +184,8 @@
 
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            let linkURL = controller.link(atDocumentPoint: point, scrollX: regionScrollX)
-            let isOnText = controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil
+            let linkURL = controller.link(atDocumentPoint: point)
+            let isOnText = controller.isOnText(at: point)
             if isOnText, !isSelected(at: point) {
                 controller.setSelection(wordRange(at: point))
             }
@@ -205,69 +194,40 @@
                 && (isOnText || linkURL == nil && isPointNearSelection(point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
+            func add(_ action: DisplayMenuAction) {
+                let item = menu.addItem(withTitle: action.title, action: #selector(run(_:)), keyEquivalent: "")
+                (item.target, item.representedObject) = (self, action)
+                item.image = action.systemImage.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            }
             if let linkURL {
-                menu.addItem(
-                    Self.menuItem(title: "Open Link") { [openURL] in
-                        openURL(linkURL)
-                    })
-                menu.addItem(
-                    Self.menuItem(title: "Copy Link") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(linkURL.absoluteString, forType: .string)
-                    })
+                add(DisplayMenuAction(title: "Open Link") { [openURL] in openURL(linkURL) })
+                add(DisplayMenuAction(title: "Copy Link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(linkURL.absoluteString, forType: .string)
+                })
                 if hasSelection { menu.addItem(.separator()) }
             }
             if hasSelection {
-                let lookUpItem = NSMenuItem(
-                    title: "Look Up", action: #selector(lookUp(_:)), keyEquivalent: "")
-                lookUpItem.target = self
-                menu.addItem(lookUpItem)
-
-                let copyItem = NSMenuItem(
-                    title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
-                copyItem.target = self
-                menu.addItem(copyItem)
-
-                if let provider = menuActions, let context = controller.selectionContext() {
-                    for custom in provider(context) {
-                        let item = Self.menuItem(title: custom.title, action: custom.action)
-                        if let symbol = custom.systemImage {
-                            item.image = NSImage(
-                                systemSymbolName: symbol, accessibilityDescription: nil)
-                        }
-                        menu.addItem(item)
-                    }
+                for (title, action) in [("Look Up", #selector(lookUp(_:))), ("Copy", #selector(copy(_:)))] {
+                    menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
                 }
+                if let context = controller.selectionContext() { menuActions?(context).forEach(add) }
                 menu.addItem(.separator())
-                let shareItem = LazySelectionShareItem { [weak self] in
-                    self?.controller.selectedText() ?? ""
-                }
-                let sharePicker = NSSharingServicePicker(items: [shareItem])
+                let sharePicker = NSSharingServicePicker(items: [controller.selectedText()])
                 menu.addItem(sharePicker.standardShareMenuItem)
             }
             return menu
         }
 
-        private static func menuItem(title: String, action: @escaping @MainActor () -> Void)
-            -> NSMenuItem
-        {
-            let handler = MenuActionTarget(action)
-            let item = NSMenuItem(
-                title: title, action: #selector(MenuActionTarget.run(_:)), keyEquivalent: "")
-            item.target = handler
-            item.representedObject = handler
-            return item
-        }
+        @objc private func run(_ item: NSMenuItem) { (item.representedObject as? DisplayMenuAction)?.action() }
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if controller.strictTextPosition(atDocumentPoint: point, scrollX: regionScrollX) != nil,
-                !isSelected(at: point), let word = wordRange(at: point)
-            {
+            if controller.isOnText(at: point), !isSelected(at: point), let word = wordRange(at: point) {
                 let text = controller.text(from: word.anchor, to: word.focus)
                 guard !text.isEmpty else { return }
                 let anchor =
-                    controller.selectionRects(from: word.anchor, to: word.focus, scrollX: regionScrollX)
+                    controller.selectionRects(from: word.anchor, to: word.focus)
                     .first.map { NSPoint(x: $0.minX, y: $0.maxY) } ?? point
                 showDefinition(for: NSAttributedString(string: text), at: anchor)
                 return
@@ -276,12 +236,8 @@
         }
 
         public override func keyDown(with event: NSEvent) {
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if !modifiers.contains(.command), !modifiers.contains(.control),
-                !modifiers.contains(.option),
-                event.charactersIgnoringModifiers == " "
-            {
-                scrollBy(deltaY: pageScrollDistance * (modifiers.contains(.shift) ? -1 : 1))
+            if event.modifierFlags.isDisjoint(with: [.command, .control, .option]), event.charactersIgnoringModifiers == " " {
+                scrollBy(event.modifierFlags.contains(.shift) ? -pageScrollDistance : pageScrollDistance)
                 return
             }
             didHandleKeyCommand = false
@@ -291,56 +247,29 @@
             }
         }
 
+        /// A scroll view does few of these itself.
         public override func doCommand(by selector: Selector) {
+            didHandleKeyCommand = true
             switch selector {
-            case #selector(moveUp(_:)), #selector(moveDown(_:)),
-                #selector(pageUp(_:)), #selector(pageDown(_:)),
-                #selector(scrollPageUp(_:)), #selector(scrollPageDown(_:)),
-                #selector(scrollToBeginningOfDocument(_:)), #selector(scrollToEndOfDocument(_:)),
-                #selector(moveToBeginningOfDocument(_:)), #selector(moveToEndOfDocument(_:)):
-                didHandleKeyCommand = true
-                perform(selector, with: nil)
-            case #selector(cancelOperation(_:)):
-                if controller.hasNonEmptySelection {
-                    didHandleKeyCommand = true
-                    controller.setSelection(nil)
-                }
-            default:
-                break
+            case #selector(moveUp(_:)): scrollBy(-Self.lineScrollDistance)
+            case #selector(moveDown(_:)): scrollBy(Self.lineScrollDistance)
+            case #selector(pageUp(_:)), #selector(scrollPageUp(_:)): scrollBy(-pageScrollDistance)
+            case #selector(pageDown(_:)), #selector(scrollPageDown(_:)): scrollBy(pageScrollDistance)
+            case #selector(scrollToBeginningOfDocument(_:)), #selector(moveToBeginningOfDocument(_:)): setViewportTop(0)
+            case #selector(scrollToEndOfDocument(_:)), #selector(moveToEndOfDocument(_:)): controller.jumpToEnd()
+            case #selector(cancelOperation(_:)) where controller.hasNonEmptySelection: controller.setSelection(nil)
+            default: didHandleKeyCommand = false
             }
         }
 
         public override func insertText(_ insertString: Any) {}
-
-        public override func moveUp(_ sender: Any?) { scrollBy(deltaY: -Self.lineScrollDistance) }
-        public override func moveDown(_ sender: Any?) { scrollBy(deltaY: Self.lineScrollDistance) }
-        public override func pageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
-        public override func pageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
-        public override func scrollPageUp(_ sender: Any?) { scrollBy(deltaY: -pageScrollDistance) }
-        public override func scrollPageDown(_ sender: Any?) { scrollBy(deltaY: pageScrollDistance) }
-        public override func scrollToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func scrollToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd()
-        }
-        public override func moveToBeginningOfDocument(_ sender: Any?) { setViewportTop(0) }
-        public override func moveToEndOfDocument(_ sender: Any?) {
-            controller.jumpToEnd()
-        }
-
-        public override func cancelOperation(_ sender: Any?) {
-            if controller.hasNonEmptySelection {
-                controller.setSelection(nil)
-            } else {
-                nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender)
-            }
-        }
 
         private var pageScrollDistance: CGFloat {
             guard let viewport, let scrollView = enclosingScrollView else { return 0 }
             return max(scrollView.verticalLineScroll, viewport.visibleHeight - scrollView.verticalPageScroll)
         }
 
-        private func scrollBy(deltaY: CGFloat) {
+        private func scrollBy(_ deltaY: CGFloat) {
             guard let viewport else { return }
             setViewportTop(min(max(0, viewportTop + deltaY), controller.endTop(viewport)))
         }
@@ -363,36 +292,17 @@
             updateCursor(at: convert(event.locationInWindow, from: nil))
         }
 
-        /// As a click there would: the app may take it.
-        func openLink(_ url: URL, at point: CGPoint?) {
-            if let point, let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
-            openURL(url)
-        }
-
         private func updateCursor(at point: CGPoint) {
             // The address of a link, as a text view shows it. AppKit asks for a new tool tip only once the last was removed. One the app has set stays.
-            let address = controller.link(atDocumentPoint: point, scrollX: regionScrollX)?.absoluteString
+            let address = controller.link(atDocumentPoint: point)?.absoluteString
             if toolTip == nil || toolTip == linkToolTip, toolTip != address {
                 linkToolTip = toolTip == nil ? address : nil
                 toolTip = linkToolTip
             }
-
-            guard !controller.items.isEmpty, let index = controller.layout.index(at: point),
-                let entry = controller.preparedEntry(forItemAt: index),
-                let selectable = entry.content as? any SelectablePreparedItem,
-                let local = controller.localPoint(
-                    for: point, inItemAt: index, entry: entry, scrollX: regionScrollX, strict: true)
-            else {
-                NSCursor.arrow.set()
-                return
+            let isInText = controller.textItem(at: point).map { hit in
+                controller.isSelectable(at: hit.index) && hit.content.textSegments.contains { $0.box.contains(hit.point) }
             }
-            if selectable.link(at: local) != nil {
-                NSCursor.pointingHand.set()
-            } else if controller.isSelectable(at: index), selectable.containsSelectablePoint(local) {
-                NSCursor.iBeam.set()
-            } else {
-                NSCursor.arrow.set()
-            }
+            (address != nil ? NSCursor.pointingHand : isInText == true ? .iBeam : .arrow).set()
         }
 
         /// Copies the currently selected plain text to the general pasteboard.
@@ -435,16 +345,12 @@
 
         static let legacyStringPboardType = NSPasteboard.PasteboardType("NSStringPboardType")
 
-        func regionScrollX(_ itemID: String) -> CGFloat {
-            scrollableRegions[itemID]?.scrollX ?? 0
-        }
-
         private func textPosition(at point: CGPoint) -> TextPosition? {
-            controller.textPosition(atDocumentPoint: point, scrollX: regionScrollX)
+            controller.textPosition(atDocumentPoint: point)
         }
 
         private func characterPosition(at point: CGPoint) -> TextPosition? {
-            controller.characterPosition(atDocumentPoint: point, scrollX: regionScrollX)
+            controller.characterPosition(atDocumentPoint: point)
         }
 
         private func wordRange(at point: CGPoint) -> DisplaySelection? {
@@ -463,30 +369,13 @@
         }
 
         private func isPointNearSelection(_ point: CGPoint) -> Bool {
-            controller.hasSelectionRect(near: point, scrollX: regionScrollX)
-        }
-    }
-
-    @MainActor
-    private final class LazySelectionShareItem: NSObject, @MainActor NSPasteboardWriting {
-        private let resolve: @MainActor () -> String
-
-        init(_ resolve: @escaping @MainActor () -> String) {
-            self.resolve = resolve
-        }
-
-        func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
-            [.string]
-        }
-
-        func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
-            type == .string ? resolve() : nil
+            controller.hasSelectionRect(near: point)
         }
     }
 
     extension DisplayDocumentView: @MainActor NSViewContentSelectionInfo {
         public var selectionAnchorRect: NSRect {
-            controller.firstSelectionRect(scrollX: regionScrollX) ?? .null
+            controller.currentSelectionRects().first ?? .null
         }
     }
 

@@ -116,7 +116,7 @@ struct ParagraphDirectionTests {
             case .leading: .left
             case .center: .center
             case .trailing: .right
-            case .natural, .justified: .natural
+            case .natural: .natural
             }
         let style = withUnsafePointer(to: &setting) { value in
             var alignment = CTParagraphStyleSetting(

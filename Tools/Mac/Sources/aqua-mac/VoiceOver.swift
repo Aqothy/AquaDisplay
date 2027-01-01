@@ -103,11 +103,12 @@ import SwiftUI
         }
         let guide = (text.string as NSString).range(of: "guide")
         let font = TextFont.system(size: 13)
-        var styled = StyledText(
-            attributedString: text.attributedSubstring(from: NSRange(location: 0, length: guide.location)), defaultFont: font)
-        let link = URL(string: "https://swift.org/guide").map { styled.link($0) }
+        var styled = StyledText("Read the ", font: font)
+        let links = ["docs", "guide"].map { URL(string: "https://swift.org/\($0)").map { styled.link($0) } }
+        styled.append("docs", font: font, style: TextRunStyle(linkIndex: links[0]))
+        styled.append(" and the ", font: font)
         let chip = TextAttachment(size: CGSize(width: 40, height: 14), centeredIn: font, text: "guide")
-        styled.append(chip, font: font, style: TextRunStyle(linkIndex: link))
+        styled.append(chip, font: font, style: TextRunStyle(linkIndex: links[1]))
         styled.append((text.string as NSString).substring(from: guide.upperBound), font: font)
         let controller = DisplayController()
         controller.setItems([
@@ -146,9 +147,9 @@ import SwiftUI
             await tell("tell vo cursor to perform action")
             await pause(500)
         }
-        let links = Array(repeating: ["guide", "docs"], count: 6).joined().map { URL(string: "https://swift.org/\($0)") }
+        let pressed = Array(repeating: ["guide", "docs"], count: 6).joined().map { URL(string: "https://swift.org/\($0)") }
         return (said[0] == said[1] ? [] : ["VoiceOver says \(said[0]) for Apple's views, and \(said[1]) for ours"])
-            + (tapped == links ? [] : ["VoiceOver's presses on two links, by turns, opened \(tapped)"])
+            + (tapped == pressed ? [] : ["VoiceOver's presses on two links, by turns, opened \(tapped)"])
     }
 
     /// Moves in until VoiceOver is on something that begins with `text`.

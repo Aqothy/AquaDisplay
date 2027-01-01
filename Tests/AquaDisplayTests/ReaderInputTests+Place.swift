@@ -60,8 +60,9 @@ extension ReaderInputTests {
     }
 
     /// A new text size keeps the line the reader was on, also one that comes while the view is away.
-    @Test(arguments: 0..<UInt64(6 * scale))
-    func aNewTextSizeKeepsTheLine(seed: UInt64) async throws {
+    /// With `isLate`, the old lines show until the new ones are ready.
+    @Test(arguments: 0..<UInt64(6 * scale), [false, true])
+    func aNewTextSizeKeepsTheLine(seed: UInt64, isLate: Bool) async throws {
         var rng = TestRNG(seed: seed)
         let words = (0..<900).map { "w\($0)" }.joined(separator: " ")
         let rig = await Self.makeRig((0..<6).map { ThemedItem(id: "i\($0)", text: words) })
@@ -72,10 +73,12 @@ extension ReaderInputTests {
         let index = try #require(controller.layout.indices(overlapping: rig.visibleRect).first)
         func top() -> CGFloat { controller.viewportTop - controller.layout.frame(forItemAt: index).minY }
         let line = try #require(controller.textLine(at: top(), inItem: "i\(index)"))
+        if isLate { controller.longestWait = 0 }
         let isAway = seed % 3 == 2
         if isAway { rig.detach() }
         rig.setTextSize(rng.int(in: 1..<3))
         if isAway { rig.attach() }
+        if isLate { #expect(await rig.settle() == nil) }
         for _ in 0..<2 {
             let now = controller.textLine(at: top(), inItem: "i\(index)")
             #expect(now?.top == controller.lineTop(of: line.character, inItem: "i\(index)"), "\(line) became \(now as Any)")
@@ -264,7 +267,7 @@ extension ReaderInputTests {
         let controller = rig.controller
         rig.scroll(to: 6_000)
         _ = await rig.settle()
-        controller.storePreparedItem(controller.prepareRequest(forItemAt: 0).prepare())
+        controller.storePreparedItem(controller.layoutRequest(forItemAt: 0).prepare())
         #expect(controller.preparedEntry(forItemID: "r0") != nil)
         rig.releaseMemory()
         #expect(controller.preparedEntry(forItemID: "r0") == nil)
@@ -350,13 +353,6 @@ extension ReaderInputTests {
         rig.resize(to: CGSize(width: width, height: 900))
         #expect(await rig.settle() == nil)
         #expect(ready() >= 45 * 3)
-        // A small step plans nothing anew.
-        rig.scroll(to: 2_000)
-        #expect(await rig.settle() == nil)
-        let planned = rig.controller.lastScheduledTop
-        rig.scroll(to: 2_010)
-        #expect(await rig.settle() == nil)
-        #expect(rig.controller.viewportTop == 2_010 && rig.controller.lastScheduledTop == planned)
     }
 
     /// A row above that turns out much taller than its estimate doesn't push away what is shown, also in a
@@ -405,15 +401,14 @@ extension ReaderInputTests {
         #expect(await rig.settle() == nil)
         controller.updating {
             controller.setTheme("wide", version: controller.appearance.themeVersion + 1)
-            for index in stored { controller.storePreparedItem(controller.prepareRequest(forItemAt: index).prepare()) }
+            for index in stored { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
         }
         #expect(await rig.settle() == nil)
         #expect(abs(controller.layout.frame(forItemAt: 30).minY - rig.visibleRect.minY) < 1)
     }
 
-    /// Opening and jumping around a long document prepares only what is near the view, and a document at
-    /// rest does nothing. Which rows doesn't depend on the machine. How often does a little: the frame prepares
-    /// what is in view without waiting for the queue, and the queue what no frame has put in place yet.
+    /// Opening and jumping around a long document prepares only what is near the view, each row once, and a document
+    /// at rest does nothing.
     @Test
     func workStaysNearTheView() async {
         let count = CountedItem.Count()
@@ -424,7 +419,7 @@ extension ReaderInputTests {
         let limit = rowsPerScreen * 7 + 1
         func check(_ taken: [String: Int]) {
             #expect((rowsPerScreen...limit).contains(taken.count))
-            #expect(taken.values.reduce(0, +) <= limit * 3)
+            #expect(taken.values.allSatisfy { $0 == 1 })
         }
         check(taken())
         for top in [500_000, 499_000, 200_000, 990_000] as [CGFloat] {
@@ -432,7 +427,7 @@ extension ReaderInputTests {
             #expect(await rig.settle() == nil)
             check(taken())
         }
-        #expect(!rig.controller.desiredFrameUpdates)
+        #expect(!rig.controller.needsFrameUpdates)
         rig.scroll(to: 989_990)
         #expect(await rig.settle() == nil)
         #expect(taken().values.reduce(0, +) <= 2)

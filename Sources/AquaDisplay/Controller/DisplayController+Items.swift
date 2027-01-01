@@ -15,7 +15,6 @@ extension DisplayController {
     /// remove rows ``replaceItems(_:with:sizes:prepared:)``.
     ///
     /// Pass `measuredSizes` when you already know exact item sizes for the current constraint.
-    /// Removed items have their cached prepared entries released off the main thread.
     public func setItems(_ newItems: [any DisplayItem], measuredSizes: [String: CGSize] = [:]) {
         updating {
             // Most changes leave most of a list as it is, so only what is between its unchanged ends is replaced.
@@ -32,9 +31,8 @@ extension DisplayController {
             let range = prefix..<(count - suffix)
             let replacement = Array(newItems[prefix..<(newCount - suffix)])
             if newItems.isEmpty {
-                releaseOffMain(preparedCache.takeAll())
-                clearMeasuredItemSizes()
-                resetLiveScrollCredit()
+                preparedCache = PreparedCache()
+                measuredItemSizes = [:]
             }
             if !range.isEmpty || !replacement.isEmpty {
                 let removed = splice(range, with: replacement, sizes: measuredSizes, prepared: [:], keepsSizes: true)
@@ -42,15 +40,9 @@ extension DisplayController {
                     olderPages.reset()
                     newerPages.reset()
                 }
-                if configuration.laysOutItems, !isAwaitingInitialAlignment {
-                    backfill = .needsRebuild
-                    syncBackfillPause()
-                }
             }
             // An app can keep more in an item than what is compared.
-            let old = items
             items = newItems
-            releaseOffMain(consume old)
             if !measuredSizes.isEmpty { noteMeasuredSizes(measuredSizes) }
             requestWork()
         }
@@ -75,28 +67,10 @@ extension DisplayController {
     /// `unseen` are the items whose sizes so far the reader never saw.
     func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int> = []) {
         updating {
-            let guessed = isLiveScrolling ? unseen.filter { !isNewSinceCredit(at: $0) } : []
-            guard !guessed.isEmpty else { return setSizes(updates, unseen: unseen, isGrowth: true) }
-            setSizes(updates.filter { guessed.contains($0.index) }, unseen: unseen, isGrowth: false)
-            setSizes(updates.filter { !guessed.contains($0.index) }, unseen: unseen, isGrowth: true)
+            guard !updates.isEmpty else { return }
+            changeGeometry(unseen: unseen) { layout.setSizes(updates) }
         }
     }
-
-    private func setSizes(_ updates: [(index: Int, size: CGSize)], unseen: Set<Int>, isGrowth: Bool) {
-        guard !updates.isEmpty else { return }
-        changeGeometry(preservesIDs: true, unseen: unseen, isGrowth: isGrowth) {
-            layout.setSizes(updates)
-        }
-    }
-
-    func resetLiveScrollCredit() {
-        liveScrollCredit = .init()
-        creditedVersion = lastContentVersion
-    }
-
-    /// Whether the item came or changed since the credit was last empty. The first real size of any other only
-    /// corrects a guess, so the document didn't grow by it.
-    func isNewSinceCredit(at index: Int) -> Bool { itemVersions[index] > creditedVersion }
 
     private func indexed(_ sizes: [String: CGSize]) -> [(index: Int, size: CGSize)] {
         sizes.compactMap { id, size in
@@ -120,8 +94,6 @@ extension DisplayController {
     ) {
         updating {
             splice(range, with: replacement, sizes: sizes, prepared: prepared)
-            if replacement.contains(where: { prepared[$0.id] == nil }) { backfill = .needsRebuild }
-            noteActivity()
             requestWork()
         }
     }
@@ -129,9 +101,9 @@ extension DisplayController {
     /// With `keepsSizes`, items that change keep theirs until they are measured again. Returns how many are gone.
     @discardableResult func splice(
         _ range: Range<Int>, with replacement: [any DisplayItem],
-        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], keepsSizes: Bool = false, isGrowth: Bool = true
+        sizes: [String: CGSize], prepared: [String: any DisplayPreparedItem], keepsSizes: Bool = false
     ) -> Int {
-        beginSelectionEdit { _ in PendingSplice(range: range, items: replacement, prepared: prepared) }
+        beginSelectionEdit(PendingSplice(range: range, items: replacement, prepared: prepared))
         let old = Array(items[range])
         let defaultConstraint = layout.constraint(forViewportWidth: effectiveViewportWidth)
         let hasMatchingRemembered = rememberedSizes(matching: itemWidth) != nil
@@ -139,7 +111,6 @@ extension DisplayController {
         newVersions.reserveCapacity(replacement.count)
         var newSizes: [CGSize] = []
         newSizes.reserveCapacity(replacement.count)
-        var discardedEntries: [PreparedEntry] = []
 
         for item in replacement {
             let id = item.id
@@ -154,9 +125,7 @@ extension DisplayController {
             }
             newVersions.append(version)
             let preparedContent = prepared[id]
-            if let preparedContent, let replaced = keep(preparedContent, for: id, version: version) {
-                discardedEntries.append(replaced)
-            }
+            if let preparedContent { keep(preparedContent, for: id, version: version) }
             let resolved =
                 sizes[id] ?? preparedContent?.size
                 ?? (sameContent || keepsSizes ? previous.map { layout.size(at: $0) } : nil)
@@ -165,30 +134,23 @@ extension DisplayController {
                 resolved ?? item.estimatedSize(for: defaultConstraint, context: context))
         }
 
-        changeGeometry(replacingRange: range, isGrowth: isGrowth) {
+        changeGeometry(replacing: range) {
             items.replaceSubrange(range, with: replacement)
             itemVersions.replaceSubrange(range, with: newVersions)
-            let (ids, groups) = (replacement.map(\.id), replacement.map(\.groupID))
-            if range.count == itemIndex.count {
-                itemIndex.replaceAll(ids: ids, groups: groups)
-            } else {
-                itemIndex.replace(range, ids: ids, groups: groups)
-            }
+            itemIndex.replace(range, ids: replacement.map(\.id), groups: replacement.map(\.groupID))
             selectableSpans.forget(after: range.lowerBound)
             layout.replaceSizes(in: range, with: newSizes)
         }
         var removed = 0
         for item in old where itemIndex.index(for: item.id) == nil {
             removed += 1
-            if let dropped = preparedCache.remove(item.id) { discardedEntries.append(dropped) }
+            preparedCache.remove(item.id)
             if !measuredItemSizes.isEmpty { measuredItemSizes.removeValue(forKey: item.id) }
             if !scrollableRegionOffsets.isEmpty { scrollableRegionOffsets.removeValue(forKey: item.id) }
         }
         // Nor do what they were replaced with, when that gets its real sizes.
-        if !isGrowth { creditedVersion = lastContentVersion }
         finishSelectionEdit()
-        releaseOffMain(consume discardedEntries, consume old)
-        if !prepared.isEmpty { trimPreparedItems() }
+        if preparedCache.isFull { dropFarPreparedItems() }
         if selection != nil, orderedSelection() == nil { setSelection(nil) }
         return removed
     }
@@ -197,8 +159,7 @@ extension DisplayController {
     /// layout index.
     ///
     /// Entries whose `index` is out of bounds or whose `item.id` does not match `items[index].id`
-    /// are ignored. Changed items given neither a finite size nor a prepared item, and changed
-    /// placeholders, are scheduled for preparation. When `prepared` holds an item's prepared output
+    /// are ignored. When `prepared` holds an item's prepared output
     /// for the current width and theme, the controller stamps its post-update ``LayoutKey``, caches
     /// it, and avoids falling back to un-prepared text builders during selection edits.
     public func updateItems(
@@ -207,99 +168,52 @@ extension DisplayController {
     ) {
         updating {
             var resolvedSizes = sizes
-            var needsPreparation = false
-            var discardedEntries: [PreparedEntry] = []
-            var discardedItems: [any DisplayItem] = []
 
-            changeGeometry(preservesIDs: true) {
-                let tracksSelection = selection != nil || dragAnchor != nil
-                let batches =
-                    tracksSelection
-                    ? Self.contiguousUpdateRuns(updates, matching: items)
-                    : [updates]
-                for batch in batches {
-                    if tracksSelection, let first = batch.first, let last = batch.last {
-                        let range = first.index..<(last.index + 1)
-                        beginSelectionEdit { window in
-                            range.upperBound > window.lowerBound
-                                && range.lowerBound <= window.upperBound
-                                ? PendingSplice(
-                                    range: range, items: batch.map(\.item), prepared: prepared)
-                                : nil
-                        }
+            changeGeometry {
+                beginSelectionEdit(pendingSplice(of: updates, prepared: prepared))
+                for (index, item) in updates
+                where items.indices.contains(index) && items[index].id == item.id {
+                    let changed = !items[index].isContentEqual(to: item)
+                    let preparedContent = prepared[item.id]
+                    if changed {
+                        itemVersions[index] = nextContentVersion()
+                        forgetSizes(of: items[index])
                     }
-                    var groups: [Int: String] = [:]
-                    for (index, item) in batch
-                    where items.indices.contains(index) && items[index].id == item.id {
-                        let changed = !items[index].isContentEqual(to: item)
-                        let preparedContent = prepared[item.id]
-                        if changed {
-                            itemVersions[index] = nextContentVersion()
-                            forgetSizes(of: items[index])
-                            // A placeholder still needs expanding whatever its size.
-                            let hasSize = sizes[item.id] != nil
-                            if preparedContent == nil, !hasSize || item is any ExpandableDisplayItem {
-                                needsPreparation = true
-                            }
-                            discardedItems.append(items[index])
-                        }
-                        items[index] = item
-                        if let preparedContent {
-                            if let replaced = keep(preparedContent, for: item.id, version: itemVersions[index]) {
-                                discardedEntries.append(replaced)
-                            }
-                            resolvedSizes[item.id] = preparedContent.size
-                        }
-                        groups[index] = itemIndex.groupID(at: index) == item.groupID ? nil : item.groupID
-                        if changed { selectableSpans.forget(after: index) }
+                    items[index] = item
+                    if let preparedContent {
+                        keep(preparedContent, for: item.id, version: itemVersions[index])
+                        resolvedSizes[item.id] = preparedContent.size
                     }
-                    itemIndex.setGroups(groups)
-                    if tracksSelection { finishSelectionEdit() }
+                    itemIndex.setGroup(item.groupID, at: index)
+                    if changed { selectableSpans.forget(after: index) }
                 }
+                finishSelectionEdit()
                 layout.setSizes(indexed(resolvedSizes))
             }
-            releaseOffMain(consume discardedEntries, consume discardedItems)
-            if !prepared.isEmpty { trimPreparedItems() }
-            if needsPreparation {
-                backfill = .needsRebuild
-                requestWork()
-            }
-            noteActivity()
+            if preparedCache.isFull { dropFarPreparedItems() }
+            requestWork()
         }
     }
 
-    /// Caches `content`, which the app prepared for the current width and theme, and returns the entry it replaces.
-    private func keep(_ content: any DisplayPreparedItem, for id: String, version: Int) -> PreparedEntry? {
-        guard viewportWidth > 0 else { return nil }
+    /// Caches `content`, which the app prepared for the current width and theme.
+    private func keep(_ content: any DisplayPreparedItem, for id: String, version: Int) {
+        guard viewportWidth > 0 else { return }
         let key = LayoutKey(
             contentVersion: version, constraint: layout.constraint(forViewportWidth: viewportWidth),
             themeVersion: appearance.themeVersion)
         measuredItemSizes[id] = content.size
-        return preparedCache.insert(PreparedEntry(itemID: id, key: key, content: content))
+        preparedCache.insert(PreparedEntry(itemID: id, key: key, content: content))
     }
 
-    private static func contiguousUpdateRuns(
-        _ updates: [(index: Int, item: any DisplayItem)], matching items: [any DisplayItem]
-    ) -> [[(index: Int, item: any DisplayItem)]] {
-        var byIndex: [Int: any DisplayItem] = [:]
-        byIndex.reserveCapacity(updates.count)
-        for (index, item) in updates
-        where items.indices.contains(index) && items[index].id == item.id {
-            byIndex[index] = item
-        }
-        guard byIndex.count > 1 else {
-            return byIndex.first.map { [[(index: $0.key, item: $0.value)]] } ?? []
-        }
-        var runs: [[(index: Int, item: any DisplayItem)]] = []
-        for index in byIndex.keys.sorted() {
-            guard let item = byIndex[index] else { continue }
-            if let last = runs.last?.last, last.index + 1 == index {
-                runs[runs.count - 1].append((index, item))
-            } else {
-                runs.append([(index, item)])
-            }
-        }
-        return runs
+    private func pendingSplice(
+        of updates: [(index: Int, item: any DisplayItem)], prepared: [String: any DisplayPreparedItem]
+    ) -> PendingSplice {
+        let updates = updates.filter { items.indices.contains($0.index) && items[$0.index].id == $0.item.id }
+        let first = updates.map(\.index).min() ?? 0
+        let range = first..<(updates.map(\.index).max().map { $0 + 1 } ?? first)
+        var new = Array(items[range])
+        for (index, item) in updates { new[index - first] = item }
+        return PendingSplice(range: range, items: new, prepared: prepared)
     }
 
     private func nextContentVersion() -> Int {

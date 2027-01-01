@@ -12,10 +12,12 @@ private final class WarmProvider: DisplayImageProvider {
     let image: CGImage
     init(_ image: CGImage) { self.image = image }
     @MainActor func cachedImage(for request: DisplayImageRequest) -> CGImage? { image }
+    func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? { image }
 }
 
 /// Loads nothing until it is cancelled, as a stalled network does.
 private final class StalledProvider: DisplayImageProvider {
+    @MainActor func cachedImage(for request: DisplayImageRequest) -> CGImage? { nil }
     func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
         try? await Task.sleep(for: .seconds(60))
         return nil
@@ -132,7 +134,7 @@ private func footprintMB() -> Double {
             "pictures",
             (0..<2000).map {
                 ImageItem(
-                    id: "p\($0)", key: DisplayImageKey("https://example.com/photo/\($0).jpg"), aspectRatio: 4,
+                    id: "p\($0)", source: .key(DisplayImageKey("https://example.com/photo/\($0).jpg")), sizing: .aspectRatio(4),
                     cornerRadius: 8)
             }, WarmProvider(picture)
         ),
@@ -141,7 +143,7 @@ private func footprintMB() -> Double {
         (
             "stalled pictures",
             (0..<2000).map {
-                ImageItem(id: "p\($0)", key: DisplayImageKey("https://example.com/photo/\($0).jpg"), aspectRatio: 4)
+                ImageItem(id: "p\($0)", source: .key(DisplayImageKey("https://example.com/photo/\($0).jpg")), sizing: .aspectRatio(4))
             }, StalledProvider()
         ),
     ]
@@ -191,7 +193,7 @@ private func footprintMB() -> Double {
     let file = files[0].1
     let urls = (0..<400).map { folder.appendingPathComponent("\($0).jpg") }
     for url in urls { try? file.write(to: url) }
-    let photos = urls.indices.map { ImageItem(id: "f\($0)", key: DisplayImageKey("f/\($0)"), aspectRatio: 2) }
+    let photos = urls.indices.map { ImageItem(id: "f\($0)", source: .key(DisplayImageKey("f/\($0)")), sizing: .aspectRatio(2)) }
     for _ in 0..<3 {
         let (c, host) = await open(photos, Photos(urls))
         for frame in 0..<120 {
@@ -277,14 +279,21 @@ private func footprintMB() -> Double {
     }
 }
 
-/// Decodes a photo on disk again each time.
+/// Decodes photos on disk, and keeps those near the view.
 private final class Photos: DisplayImageProvider {
     private let urls: [URL]
+    private let cache = DisplayImageCache()
 
     init(_ urls: [URL]) { self.urls = urls }
 
+    @MainActor func cachedImage(for request: DisplayImageRequest) -> CGImage? { cache.image(for: request) }
+
     func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
         let index = Int(request.key.rawValue.split(separator: "/").last ?? "") ?? 0
-        return try? DisplayImageDecoder.decode(url: urls[index % urls.count], for: request)
+        guard let data = try? Data(contentsOf: urls[index % urls.count], options: .mappedIfSafe),
+            let image = try? DisplayImageDecoder.decode(data: data, for: request)
+        else { return nil }
+        cache.insert(image, for: request)
+        return image
     }
 }

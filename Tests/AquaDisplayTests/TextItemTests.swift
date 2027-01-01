@@ -33,14 +33,11 @@ struct TextItemTests {
 
     @Test func textItemReusesPreparedTextOnResizeAndPreservesUnchangedHeightOnStream() throws {
         let body = String(repeating: "Turnkey text item for 120 fps AquaDisplay feeds. ", count: 16)
-        let item = TextItem(
-            id: "t1",
-            text: body,
-            insets: DisplayEdgeInsets(all: 12),
-            backgroundColor: .secondary,
-            cornerRadius: 10,
-            borderWidth: 1,
-            borderColor: .tertiary)
+        var item = TextItem(id: "t1", text: body, insets: DisplayEdgeInsets(all: 12))
+        item.backgroundColor = .secondary
+        item.cornerRadius = 10
+        item.borderWidth = 1
+        item.borderColor = .tertiary
         let ctx = DisplayContext(appearance: .testAppearance)
 
         let wide = try #require(
@@ -58,14 +55,8 @@ struct TextItemTests {
         #expect(narrow.backgroundShape?.borderWidth == 1)
         #expect(narrow.unchangedHeight(from: narrow) == .infinity)
 
-        let grownItem = TextItem(
-            id: "t1",
-            text: body + "Appended streaming sentence.",
-            insets: DisplayEdgeInsets(all: 12),
-            backgroundColor: .secondary,
-            cornerRadius: 10,
-            borderWidth: 1,
-            borderColor: .tertiary)
+        var grownItem = item
+        grownItem.content = StyledText(body + "Appended streaming sentence.", font: .system())
         let grown = try #require(
             grownItem.prepare(
                 for: DisplaySizeConstraint(width: 480), context: ctx, previous: .updated(wide))
@@ -106,7 +97,7 @@ struct TextItemTests {
         }
         #expect(host.isContentVisible)
         controller.updateItems([(0, grown)])
-        let req = controller.prepareRequest(forItemAt: 0)
+        let req = controller.layoutRequest(forItemAt: 0)
         if case .updated(let prev as TextItem.Prepared) = req.previous {
             #expect(prev.layout.string == initial.content.text)
         } else {
@@ -129,26 +120,24 @@ struct TextItemTests {
         #expect(hangingPrepared.layout.lines[1].x == 24)
     }
 
-    @Test func textItemSupportsSelectionAccessibilityAndTruncation() throws {
+    @Test func textItemSupportsSelectionAndAccessibility() throws {
         let ctx = DisplayContext(appearance: .testAppearance)
-        let truncatedItem = TextItem(
+        var cardItem = TextItem(
             id: "card-1",
-            text: String(repeating: "Card caption with truncation ", count: 6),
+            text: String(repeating: "Card caption that is long ", count: 6),
             alignment: .center,
-            options: TextLayoutOptions(lineSpacing: 2, maximumNumberOfLines: 2),
-            insets: DisplayEdgeInsets(all: 10),
-            backgroundColor: .tertiary,
-            cornerRadius: 8,
-            accessibilityLabel: "Custom card label")
+            options: TextLayoutOptions(lineSpacing: 2),
+            insets: DisplayEdgeInsets(all: 10))
+        cardItem.accessibilityLabel = "Custom card label"
 
-        #expect(truncatedItem.selectableUTF16Length(context: ctx) == truncatedItem.content.length)
-        #expect(truncatedItem.selectableText(context: ctx) == truncatedItem.content.text)
+        #expect(cardItem.selectableUTF16Length(context: ctx) == cardItem.content.length)
+        #expect(cardItem.selectableText(context: ctx) == cardItem.content.text)
         #expect(
-            truncatedItem.accessibilityDescriptor(context: ctx)
+            cardItem.accessibilityDescriptor(context: ctx)
                 == DisplayAccessibilityDescriptor(label: "Custom card label"))
 
-        let nonSelectable = TextItem(
-            id: "plain", text: "Unselectable", isSelectable: false)
+        var nonSelectable = TextItem(id: "plain", text: "Unselectable")
+        nonSelectable.isSelectable = false
         #expect(nonSelectable.selectableUTF16Length(context: ctx) == nil)
         #expect(nonSelectable.selectableText(context: ctx) == nil)
 
@@ -159,21 +148,6 @@ struct TextItemTests {
                 as? TextItem.Prepared)
         #expect(emptyPrepared.textSegments.isEmpty)
         #expect(emptyPrepared.paintedBounds(in: emptyPrepared.size) == .zero)
-
-        let cardPrepared = try #require(
-            truncatedItem.prepare(
-                for: DisplaySizeConstraint(width: 180, maxHeight: 40), context: ctx, previous: nil)
-                as? TextItem.Prepared)
-        #expect(cardPrepared.layout.isTruncated)
-        #expect(cardPrepared.layout.lines.count == 2)
-        #expect(cardPrepared.size.height <= 40)
-        // Review regression (Finding 4): selection rects never bleed below maxHeight.
-        let clippedRects = cardPrepared.selectionRects(for: 0..<cardPrepared.selectableLength)
-        #expect(!clippedRects.isEmpty)
-        for rect in clippedRects {
-            #expect(rect.maxY <= cardPrepared.size.height + 0.01)
-        }
-
     }
 
     /// Accents above the first line and marks below the last fit in what the item says it paints.
@@ -211,7 +185,7 @@ struct TextItemTests {
         #expect(CGFloat(try #require(inked.first)) >= bounds.minY)
         #expect(CGFloat(try #require(inked.last)) < bounds.maxY)
         // Italics lean out of their line at both ends, and backgrounds are wider than their text.
-        let background = TextRunStyle(backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 20, vertical: 0))
+        let background = TextRunStyle(backgroundColor: .primary)
         for (name, style) in [("TimesNewRomanPS-ItalicMT", TextRunStyle()), ("Zapfino", TextRunStyle()), ("Helvetica", background)] {
             let styled = StyledText("fj of", font: TextFont(font: CTFontCreateWithName(name as CFString, size, nil)), style: style)
             let item = TextItem(id: "b", styledText: styled, insets: DisplayEdgeInsets(all: 100))

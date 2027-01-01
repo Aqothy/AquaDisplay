@@ -38,26 +38,9 @@ struct TextDiffAndRenderOracleTests {
         var styled = StyledText(String(repeating: text, count: 30) + "\n", font: font)
         styled.append(  // Its background reaches into the lines around it.
             "note", font: font,
-            style: TextRunStyle(backgroundColor: .secondary, backgroundInsets: TextEdgeInsets(horizontal: 3, vertical: 14)))
+            style: TextRunStyle(backgroundColor: .secondary))
         styled.append("\n" + text, font: font)
         try Self.expectBandsStack(TextLayoutEngine.layout(styled, width: 200), bands: [7, 25, 31, 50])
-    }
-
-    /// Lines of long paragraphs are only measured when they wrap, so what raised text needs in a low line
-    /// can't come from them.
-    @Test(arguments: [("nn", 6.0, 18.0), ("nn", -5, 20), ("ÅTH", 10, 18), ("gjp", -10, 18)])
-    func raisedTextInALongLineIsDrawnWhole(text: String, offset: Double, lineHeight: Double) throws {
-        let font = TextFont.system(size: 15)
-        for background in [nil, .secondary] as [TextColor?] {
-            var styled = StyledText(String(repeating: "word ", count: 60), font: font)
-            styled.append(text, font: font, style: TextRunStyle(backgroundColor: background, baselineOffset: offset))
-            styled.append("g", font: font, style: TextRunStyle(baselineOffset: -offset))
-            styled.append("\nlast line", font: font)
-            styled.paragraphs = [StyledParagraph(start: 0)]
-            let layout = TextLayoutEngine.layout(
-                styled, width: 200, options: TextLayoutOptions(fixedLineHeight: lineHeight))
-            try Self.expectBandsStack(layout, bands: Array(200..<230))
-        }
     }
 
     private static func expectBandsStack(_ layout: TextLayout, bands: [Int]) throws {
@@ -106,17 +89,12 @@ struct TextDiffAndRenderOracleTests {
         let (margin, width) = (CGFloat(100), 1_600)
         for text in texts {
             let styled = StyledText(text, font: font)
-            let lowered = StyledText(text, font: font, style: TextRunStyle(baselineOffset: -20))
-            let raised = StyledText(text, font: font, style: TextRunStyle(baselineOffset: 20))
-            let boxed = StyledText(text, font: font, style: TextRunStyle(
-                backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 30, vertical: 60)))
+            let boxed = StyledText(text, font: font, style: TextRunStyle(backgroundColor: .primary))
             let cases = [
                 PreparedText(boxed), PreparedText(boxed, options: TextLayoutOptions(fixedLineHeight: 20)),
-                PreparedText(styled), PreparedText(code: text, font: font), PreparedText(lowered),
+                PreparedText(styled), PreparedText(code: text, font: font),
                 PreparedText(styled, options: TextLayoutOptions(fixedLineHeight: 30)),
                 PreparedText(styled, options: TextLayoutOptions(fixedLineHeight: 20)),
-                PreparedText(lowered, options: TextLayoutOptions(fixedLineHeight: 30)),
-                PreparedText(raised, options: TextLayoutOptions(fixedLineHeight: 30)),
             ]
             for prepared in cases {
                 let layout = prepared.fit(width: CGFloat(width) - 2 * margin)
@@ -169,28 +147,19 @@ struct TextDiffAndRenderOracleTests {
     /// A background drawn beside an empty line is drawn whatever else the paragraph holds.
     @Test func emptyLinesKeepTheirBackground() throws {
         let font = TextTestFonts.body
-        let style = TextRunStyle(backgroundColor: .primary, backgroundInsets: TextEdgeInsets(horizontal: 2, vertical: 6))
+        let style = TextRunStyle(backgroundColor: .primary)
         let drawn = try ["x", "ب"].map { last in
             var styled = StyledText("\r\n", font: font)
             styled.append("\n", font: font, style: style)
             styled.append(last, font: font)
             styled.paragraphs = [StyledParagraph(start: 0)]
             let layout = TextLayoutEngine.layout(styled, width: 100)
-            let empty = Int(layout.lines[2].top - 8)
+            let empty = Int(layout.lines[2].top - 3)
             return try TextTestRender.pixels(TextTestRender.drawTopDown(
                 layout, origin: CGPoint(x: 10, y: 0), width: 100, height: empty, scale: 1, colors: Self.colors))
         }
         #expect(drawn[0].contains { $0 != 0 })
         #expect(drawn[0] == drawn[1])
-    }
-
-    @Test func textThatALineLimitHidesChangesNothing() {
-        let layouts = ["left out", "never shown"].map {
-            TextLayoutEngine.layout(
-                StyledText(String(repeating: "visible ", count: 40) + $0, font: TextTestFonts.body), width: 200,
-                options: TextLayoutOptions(maximumNumberOfLines: 2))
-        }
-        #expect(TextDiff.unchangedHeight(layouts[0], layouts[1]) == .infinity)
     }
 
     /// What is appended to text that mixes directions can turn all of its paragraph around, and nothing above that.
@@ -216,15 +185,13 @@ struct TextDiffAndRenderOracleTests {
         ]
         let palette: [TextColor] = [.primary, .secondary, .tertiary]
         let widths: [CGFloat] = [140, 220, 320]
-        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing, .justified]
+        let alignments: [TextAlignment] = [.natural, .leading, .center, .trailing]
 
         for iteration in 0..<(10 * fuzzScale) {
-            // A line limit cuts most of a short text, and its first lines are often empty.
-            let limit = rng.pick([0, 0, 1, 2, 3])
-            let chunkCount = rng.int(in: limit == 0 ? 4..<12 : 1..<6)
+            let chunkCount = rng.int(in: 1..<12)
             var chunks: [(text: String, font: TextFont, style: TextRunStyle)] = []
             for _ in 0..<chunkCount {
-                let text = limit > 0 && rng.int(in: 0..<3) == 0 ? "\n" : rng.pick(HardText.pieces)
+                let text = rng.int(in: 0..<6) == 0 ? "\n" : rng.pick(HardText.pieces)
                 let font = rng.pick(fonts)
                 let style = TextRunStyle(
                     color: rng.pick(palette),
@@ -238,7 +205,7 @@ struct TextDiffAndRenderOracleTests {
             let beforeStyled = Self.makeStyled(from: chunks, alignment: align)
             let wBefore = rng.pick(widths)
             let optionsBefore = TextLayoutOptions(
-                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2, wraps: true, maximumNumberOfLines: limit)
+                lineSpacing: rng.int(in: 0..<2) == 0 ? 0 : 2)
             let beforeLayout = PreparedText(beforeStyled, options: optionsBefore).fit(width: wBefore)
 
             // Apply a realistic mutation: streaming append, middle edit, style-only tweak, or width change.
@@ -505,7 +472,8 @@ struct TextDiffAndRenderOracleTests {
             let layout = PreparedText(styled).fit(width: 300)
             for line in layout.lines {
                 guard let letters = Letters(line.range, of: line, x: line.x, in: layout.prepared) else { continue }
-                let runs = (CTLineGetGlyphRuns(layout.shaped(line, colors: Self.colors)) as? [CTRun] ?? [])
+                let ctLine = layout.shaped(line, colors: Self.colors)
+                let (runs, start) = (CTLineGetGlyphRuns(ctLine) as? [CTRun] ?? [], CTLineGetStringRange(ctLine).location)
                 let expected = runs.flatMap { run -> [(font: CTFont, glyph: CGGlyph, x: CGFloat)] in
                     let count = CTRunGetGlyphCount(run)
                     var (glyphs, positions) = ([CGGlyph](repeating: 0, count: count), [CGPoint](repeating: .zero, count: count))
@@ -516,7 +484,7 @@ struct TextDiffAndRenderOracleTests {
                     guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return [] }
                     let ctFont = unsafeDowncast(font as AnyObject, to: CTFont.self)
                     return (0..<count).compactMap { i in
-                        let unit = layout.prepared.string.character(at: line.range.lowerBound + indices[i])
+                        let unit = layout.prepared.string.character(at: line.range.lowerBound + indices[i] - start)
                         guard unit > 0x20 else { return nil }
                         return (ctFont, glyphs[i], line.x + positions[i].x)
                     }

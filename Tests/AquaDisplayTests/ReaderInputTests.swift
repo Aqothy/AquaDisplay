@@ -24,7 +24,7 @@ struct ReaderInputTests {
         let docs = try #require(URL(string: "https://a.b/docs"))
         text.addAttribute(.link, value: docs, range: NSRange(location: 9, length: 4))
         let rig = await Self.makeRig([
-            TextItem(id: "a", styledText: StyledText(attributedString: text, defaultFont: .system(size: 14)))
+            TextItem(id: "a", styledText: StyledText(text, font: .system(size: 14)))
         ])
         defer { rig.detach() }
         func point(_ offset: Int) throws -> CGPoint { try Self.point(rig, TextPosition(itemID: "a", offset: offset)) }
@@ -651,7 +651,7 @@ struct ReaderInputTests {
                 text.addAttribute(.link, value: "https://a.b/\(word)", range: (text.string as NSString).range(of: word))
             }
             let rig = await Self.makeRig([
-                TextItem(id: "0", styledText: StyledText(attributedString: text, defaultFont: .system(size: 10)))
+                TextItem(id: "0", styledText: StyledText(text, font: .system(size: 10)))
             ])
             defer { rig.detach() }
             func move(to point: CGPoint) throws {

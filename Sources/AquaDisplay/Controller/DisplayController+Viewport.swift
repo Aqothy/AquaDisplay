@@ -17,45 +17,25 @@ extension DisplayController {
             adjusting { host.setDocumentHeight(layout.totalHeight) }
             if let viewport = host.viewport { viewportBecameAvailable(viewport) }
             alignInitialIfPossible()
-            setBackfillPaused(shouldPauseBackfill)
-            if !isAwaitingInitialAlignment { scheduleBackfill() }
+            requestWork()
             requestPlacement()
-            updateFrameUpdates()
+            host.setNeedsFrameUpdates(needsFrameUpdates)
         }
     }
 
-    /// Unbinds `host`, notifies ``onDetach``, trims far offscreen prepared items, and cancels
-    /// queued background work.
+    /// Unbinds `host`, notifies ``onDetach``, and drops the layouts of items far from the view.
     public func detach(_ host: any DisplayViewportHost) {
         guard self.host === host else { return }
         baselineTop = viewportTop
         onDetach?(isAwaitingInitialAlignment ? nil : savedPlace())
-        let stale = deferredBackfillResults
-        deferredBackfillResults = []
-        let pendingInbox = layoutInbox.state.withLock { s -> [LayoutQueue.Result] in
-            let dropped = s.items.map(\.result)
-            s.items.removeAll()
-            s.isDrainScheduled = false
-            s.finishedBackfillGeneration = nil
-            return dropped
-        }
-        releaseOffMain(consume stale)
-        releaseOffMain(consume pendingInbox)
-        dropFarPreparedItems(
-            from: baselineTop, screen: host.viewport?.visibleHeight ?? Self.fallbackScreenHeight)
-        reveal?.timeoutTask?.cancel()
-        reveal?.timeoutTask = nil
-        reveal?.clockStart = nil
-        backfill = .idle
-        activity = .idle
-        resetLiveScrollCredit()
-        liveResizeChangedWidth = false
-        hasPendingInboxDrain = false
-        setBackfillPaused(false)
-        urgentGeneration &+= 1
-        backfillGeneration &+= 1
-        let (uGen, bGen) = (urgentGeneration, backfillGeneration)
-        queue.enqueueCancelAll(urgentGeneration: uGen, backfillGeneration: bGen)
+        dropFarPreparedItems()
+        reveal?.timeout?.cancel()
+        reveal?.timeout = nil
+        endAhead = nil
+        layoutAhead?.cancel()
+        layoutAhead = nil
+        rest?.cancel()
+        rest = nil
         host.setNeedsFrameUpdates(false)
         if self.host === host { self.host = nil }
     }
@@ -127,24 +107,45 @@ extension DisplayController {
                 tolerance: halfPixel)
         {
             follow.note(scroll)
-            if isLiveScrolling, !follow.isFollowing {
-                liveScrollCredit.noteReaderMove(from: from, to: top)
-            } else {
-                resetLiveScrollCredit()
-            }
+            if isLiveScrolling, top > from { noteEndAhead() } else { endAhead = nil }
             onReaderScroll?(scroll)
-        } else if !isLiveScrolling {
-            resetLiveScrollCredit()
         }
         updateEndVisibility()
         viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
+    }
+
+    /// Keeps where the document ended when the reader turned toward it, from when that item's real height is known.
+    private func noteEndAhead() {
+        if endAhead == nil, let last = items.last {
+            endAhead = ReadingPlace(
+                anchorID: last.id, offsetIntoItem: .infinity, groupID: last.groupID, offsetIntoGroup: .infinity,
+                viewportTop: 0)
+        }
+        guard let place = endAhead, place.offsetIntoItem == .infinity, let index = itemIndex.index(for: place.anchorID),
+            preparedCache[place.anchorID] != nil || measuredItemSizes[place.anchorID] != nil
+        else { return }
+        endAhead?.offsetIntoItem = layout.size(at: index).height
+    }
+
+    /// Hosts call this when ``DisplayViewportHost/isLiveScrolling`` turns false. The list follows the end again if the
+    /// gesture reached where that was, even if more streamed in since.
+    public func liveScrollDidEnd() {
+        guard !isLiveScrolling, endAhead != nil else { return }
+        noteEndAhead()
+        defer { endAhead = nil }
+        guard follow != .off, !isFollowing, !isAwaitingInitialAlignment, !hasNonEmptySelection, let viewport = host?.viewport,
+            let end = endAhead.flatMap({ offset(for: $0) }),
+            min(end - viewport.visibleHeight, endTop(viewport)) - viewportTop <= ScrollFollowPolicy.nearEndDistance
+        else { return }
+        onReaderScroll?(.reachedEnd)
+        if isNearEnd(top: viewportTop, viewport) { follow.note(.reachedEnd) } else { jumpToEnd() }
     }
 
     private func viewportBecameAvailable(_ viewport: DisplayViewport) {
         updating {
             lastViewport = viewport
             let wasAwaiting = isAwaitingInitialAlignment
-            let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop, includeFallbacks: false))
+            let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop))
             let widthChanged = viewportWidth != viewport.size.width
             let resizeAnchor =
                 widthChanged && !wasAwaiting
@@ -163,7 +164,6 @@ extension DisplayController {
                 baselineTop = host?.viewportTop ?? 0
                 updateEndVisibility()
             }
-            if !isAwaitingInitialAlignment, backfill == .needsRebuild { scheduleBackfill() }
             viewportDidMove()
         }
     }
@@ -179,25 +179,15 @@ extension DisplayController {
         move(to: top)
     }
 
-    /// `isGrowth` unless the change only replaces guessed sizes with real ones.
-    func changeGeometry(
-        preservesIDs: Bool = false, replacingRange: Range<Int>? = nil, unseen: Set<Int> = [],
-        isGrowth: Bool = true, _ change: () -> Void
-    ) {
+    func changeGeometry(replacing range: Range<Int> = 0..<0, unseen: Set<Int> = [], _ change: () -> Void) {
         let follows = isFollowingEnd
         let top = viewportTop
-        let (oldHeight, oldEnd) = (layout.totalHeight, host?.viewport.map { endTop($0) })
+        let oldHeight = layout.totalHeight
         // A live scroll's rubber band holds the viewport past an edge, and the gesture's next
         // event puts it as far past that edge again: moving it in between shows each line twice.
         let stretch = liveStretch(at: top)
-        let place: ReadingPlace? =
-            if follows || stretch != 0 {
-                nil
-            } else if let replacingRange {
-                readingPlace(atViewportTop: top, replacingRange: replacingRange)
-            } else {
-                readingPlace(atViewportTop: top, includeFallbacks: !preservesIDs, isUnseen: unseen.contains)
-            }
+        let place =
+            follows || stretch != 0 ? nil : readingPlace(atViewportTop: top, replacing: range, isUnseen: unseen.contains)
         change()
         // A new line can be higher than the stretch. UIKit forgets how far a finger went once the view isn't past the end.
         if stretch > 0, layout.totalHeight > oldHeight, let viewport = host?.viewport { move(to: endTop(viewport) + stretch) }
@@ -213,10 +203,6 @@ extension DisplayController {
                 let target = place.flatMap { offset(for: $0) } ?? top
                 // Hosts keep a live scroll's position past an edge, which only a stretch needs.
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
-                if isGrowth, isLiveScrolling, let oldEnd {
-                    liveScrollCredit.noteEndChange(
-                        oldEnd: oldEnd, newEnd: endTop(viewport), anchorShift: baselineTop - top)
-                }
             }
         } else {
             let place = lostPlace ?? place
@@ -233,33 +219,34 @@ extension DisplayController {
     public func jumpToEnd() {
         reveal?.pendingRestore = nil
         reveal?.opensAtEnd = true
-        resetLiveScrollCredit()
+        endAhead = nil
         follow.note(.reachedEnd)
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
             // In the last point of the last item, the end of a view of any height.
             baselineTop = max(0, layout.totalHeight - 1)
             if !isAwaitingInitialAlignment { unseenJump = .end }
-            updateFrameUpdates()
             return
         }
         host.stopDeceleration()
         if isAwaitingInitialAlignment {
             move(to: endTop(viewport))
-            scheduleWork()
             alignInitialIfPossible()
         } else {
-            // The real heights of the items there decide where the end is, and can bring others into view.
-            var height: CGFloat
-            repeat {
-                height = layout.totalHeight
-                move(to: endTop(viewport))
-                ensureVisibleItemsReady(in: viewRect(viewport))
-            } while layout.totalHeight != height
+            arriveAtEnd(viewport)
             requestPlacement()
             viewportDidMove()
         }
-        updateFrameUpdates()
+    }
+
+    /// Goes to the end. The real heights of the items there decide where that is, and can bring others into view.
+    private func arriveAtEnd(_ viewport: DisplayViewport) {
+        var height: CGFloat
+        repeat {
+            height = layout.totalHeight
+            move(to: endTop(viewport))
+            ensureVisibleItemsReady(in: viewRect(viewport))
+        } while layout.totalHeight != height
     }
 
     /// Scrolls so that the item with `id` is aligned in the viewport according to `alignment` (as
@@ -277,27 +264,24 @@ extension DisplayController {
         reveal?.opensAtEnd = false
         reveal?.pendingAlignment = alignment
         reveal?.pendingRestore = place
-        resetLiveScrollCredit()
+        endAhead = nil
         unseenJump = nil
         guard let host, let viewport = host.viewport else {
             baselineTop = scrollTop(for: place, alignment: alignment, visibleHeight: anchoredHeight) ?? baselineTop
             if !isAwaitingInitialAlignment {
                 unseenJump = .item(id, alignment: alignment, offset: offset)
             }
-            updateFrameUpdates()
             return
         }
         host.stopDeceleration()
         arrive(at: place, alignment: alignment, viewport)
         if isAwaitingInitialAlignment {
-            scheduleWork()
             alignInitialIfPossible()
         } else {
             follow.note(isEndVisible ? .reachedEnd : .awayFromEnd)
             requestPlacement()
             viewportDidMove()
         }
-        updateFrameUpdates()
     }
 
     /// Goes to `place` and prepares what is in view there, until that no longer moves it.
@@ -327,7 +311,7 @@ extension DisplayController {
         for place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, visibleHeight: CGFloat
     ) -> CGFloat? {
         guard let alignment else { return offset(for: place).map { max(0, $0) } }
-        guard let (top, bottom) = itemIndex.extent(of: place, in: layout) else { return nil }
+        guard let (top, bottom) = extent(of: place) else { return nil }
         let base =
             switch alignment {
             case .top: top
@@ -443,23 +427,40 @@ extension DisplayController {
         follow.noteEndVisible(visible)
     }
 
+    /// Shows the first screen, laid out, unless the app holds it back.
     func alignInitialIfPossible() {
         // An update ends first: opening placeholders here would move the items that it still has to change.
         guard updateDepth == 0, let reveal, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
-        guard isInitialScreenReady(viewport) else { return startRevealClockIfNeeded() }
+        if !reveal.isDue, isInitialAlignmentBlocked?(reveal.pendingRestore) == true {
+            guard reveal.timeout == nil else { return }
+            self.reveal?.timeout = Task { [weak self, revealTimeout] in
+                try? await Task.sleep(for: revealTimeout)
+                guard !Task.isCancelled else { return }
+                self?.reveal?.isDue = true
+                self?.alignInitialIfPossible()
+            }
+            return
+        }
         let target = initialTargetTop(viewport)
-        reveal.timeoutTask?.cancel()
+        reveal.timeout?.cancel()
         self.reveal = nil
-        move(to: target.top)
         if target.restored, let place = reveal.pendingRestore {
-            // After the timeout, what is in view may not be ready.
             arrive(at: place, alignment: reveal.pendingAlignment, viewport)
             if !isEndVisible { follow.note(.awayFromEnd) }
+        } else if target.top > 0 {
+            arriveAtEnd(viewport)
+        } else {
+            move(to: 0)
+            ensureVisibleItemsReady(in: viewRect(viewport))
+            if isFollowingEnd { arriveAtEnd(viewport) }
         }
         host.setContentVisible(true)
         requestPlacement()
-        displayDidShow()
+        requestWork()
+        onDidShow?()
+        onVisibleItemsReady?()
+        loadPagesIfNeeded(viewportMoved: true)
     }
 }

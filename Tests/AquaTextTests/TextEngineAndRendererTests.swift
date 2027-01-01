@@ -72,7 +72,7 @@ struct TextEngineAndRendererTests {
         let layout = TextLayoutEngine.layout(styled, width: width, options: TextLayoutOptions(lineSpacing: 3))
         #expect(layout.lines.first?.top == 0)
         for (above, line) in zip(layout.lines, layout.lines.dropFirst()) {
-            let spacing = line.isParagraphStart ? styled.paragraphs[line.paragraphIndex].spacingBefore : 0
+            let spacing = styled.paragraphs.first { $0.start == line.range.lowerBound }?.spacingBefore ?? 0
             #expect(abs(line.top - (above.top + above.height + 3 + spacing)) < 0.01)
         }
         let last = try #require(layout.lines.last)
@@ -100,7 +100,7 @@ struct TextEngineAndRendererTests {
             style: TextRunStyle(
                 color: .primary, backgroundColor: .token(pillToken), backgroundCornerRadius: 6))
         let layout = TextLayoutEngine.layout(styled, width: 400)
-        let decorations = layout.decorations
+        let decorations = layout.decorations(forLineAt: 0)
         #expect(decorations.count == 1)
         #expect(decorations.first?.kind == .background(cornerRadius: 6))
         #expect(decorations.first?.color == .token(pillToken))
@@ -151,19 +151,13 @@ struct TextEngineAndRendererTests {
         TextRenderer.draw(
             codeLayout, at: .zero, clip: .infinite, colors: TextTestFonts.blackColors, in: ctx)
 
-        // 3. Multi-paragraph BiDi aligns each paragraph naturally; truncated RTL end caret sits on left edge.
+        // 3. Multi-paragraph BiDi aligns each paragraph naturally.
         var bidiText = StyledText("Hello\nשלום עולם", font: font)
         bidiText.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 6)]
         let bidi = TextLayoutEngine.layout(bidiText, width: 300)
         #expect(bidi.lines.count == 2)
         #expect(bidi.lines[0].x == 0)
         #expect(bidi.lines[1].x > 100)
-        let rtlTrunc = TextLayoutEngine.layout(
-            StyledText("שלום עולם זה משפט ארוך מאוד", font: font), width: 55,
-            options: TextLayoutOptions(maximumNumberOfLines: 1))
-        let startX = try #require(rtlTrunc.caretRect(for: 0)).minX
-        let endX = try #require(rtlTrunc.caretRect(for: rtlTrunc.length)).minX
-        #expect(endX < startX)
 
         // 4. fixedLineHeight ignores lineSpacing as documented.
         let lines = StyledText("A\nB\nC", font: font)
@@ -175,20 +169,7 @@ struct TextEngineAndRendererTests {
         ).size.height
         #expect(h0 == h10)
 
-        // 5. NSAttributedString bridge keeps surrogate pairs intact and rejects NaN tracking.
-        let emoji = "Hello 🚀 world"
-        let ns = NSMutableAttributedString(string: emoji)
-        ns.addAttribute(
-            NSAttributedString.Key(kCTTrackingAttributeName as String),
-            value: NSNumber(value: Double.nan), range: NSRange(location: 0, length: 7))
-        ns.addAttribute(
-            NSAttributedString.Key(kCTTrackingAttributeName as String),
-            value: NSNumber(value: 0.5), range: NSRange(location: 7, length: ns.length - 7))
-        let bridged = StyledText(attributedString: ns, defaultFont: font)
-        #expect(bridged.text == emoji)
-        #expect(bridged.runs.allSatisfy { $0.style.tracking.isFinite })
-
-        // 6. A font measures the same after more than 128 others emptied the cache.
+        // 5. A font measures the same after more than 128 others emptied the cache.
         let monoTable = FontTable.table(for: TextTestFonts.code)
         for i in 0..<140 {
             let other = TextFont.monospaced(size: 8 + CGFloat(i) * 0.25)
@@ -212,10 +193,6 @@ struct TextEngineAndRendererTests {
             for (prev, next) in zip(layout.lines, layout.lines.dropFirst()) {
                 #expect(prev.range.upperBound == next.range.lowerBound)
             }
-            let capped = PreparedText(st, options: TextLayoutOptions(maximumNumberOfLines: 3)).fit(
-                width: 300)
-            #expect(capped.lines.count == 3)
-            #expect(capped.isTruncated)
         }
     }
 
@@ -258,11 +235,8 @@ struct TextEngineAndRendererTests {
             ctx.translateBy(x: 0, y: CGFloat(height))
             ctx.scaleBy(x: 1, y: -1)
             ctx.translateBy(x: origin.x, y: origin.y)
-            let ns = layout.prepared.text as NSString
             for line in layout.lines {
-                let attr = StyledText.attributedSlice(
-                    of: ns, range: line.range, runs: layout.prepared.runs, colors: colors)
-                let ct = CTLineCreateWithAttributedString(attr)
+                let ct = layout.shaped(line, colors: colors)
                 ctx.saveGState()
                 ctx.scaleBy(x: 1, y: -1)
                 ctx.textMatrix = .identity
@@ -561,17 +535,6 @@ struct TextEngineAndRendererTests {
         #expect(wrapped.lines.count == 1)
         #expect(noWrap.lines.count == 1)
         #expect(abs(wrapped.lines[0].height - noWrap.lines[0].height) < 0.01)
-
-        // Real baselineOffset still expands line height on the Core Text path.
-        var shifted = StyledText()
-        shifted.append("x", font: TextTestFonts.body)
-        shifted.append("2", font: TextTestFonts.body, style: TextRunStyle(baselineOffset: 8))
-        let shiftedLayout = TextLayoutEngine.layout(
-            shifted, width: 400, options: TextLayoutOptions(wraps: false))
-        let plainLayout = TextLayoutEngine.layout(
-            StyledText("x2", font: TextTestFonts.body), width: 400,
-            options: TextLayoutOptions(wraps: false))
-        #expect(shiftedLayout.lines[0].height > plainLayout.lines[0].height + 4)
 
         // Inline underlines on vocalized Arabic and Hebrew stay contiguous, in bounds, and level within a word.
         let singleWordArabic = "بِسْمِاللَّهِالرَّحْمَٰنِالرَّحِيمِ"

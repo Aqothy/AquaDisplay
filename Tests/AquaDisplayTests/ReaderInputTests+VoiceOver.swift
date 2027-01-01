@@ -26,7 +26,7 @@ extension ReaderInputTests {
         let rig = await Self.makeRig(rows)
         defer { rig.detach() }
         #if os(macOS)
-            rig.view.overlayHost.isVoiceOverOn = { seed.isMultiple(of: 2) }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { seed.isMultiple(of: 2) }
         #endif
         rig.view.overlayProvider = Buttons()
         _ = await rig.settle()
@@ -76,7 +76,7 @@ extension ReaderInputTests {
         }
         let rig = await Self.makeRig(
             texts.enumerated().map {
-                TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+                TextItem(id: "\($0)", styledText: StyledText($1, font: .system(size: 14)))
             })
         defer { rig.detach() }
         var opened: [URL] = []
@@ -138,7 +138,7 @@ extension ReaderInputTests {
             rig.controller.setItems(
                 [GatedItem(id: "top", height: 300)]
                     + texts.enumerated().map {
-                        TextItem(id: "\($0)", styledText: StyledText(attributedString: $1, defaultFont: .system(size: 14)))
+                        TextItem(id: "\($0)", styledText: StyledText($1, font: .system(size: 14)))
                     })
         }
         // Below the view, and in it, where rows are prepared at once.
@@ -215,7 +215,7 @@ extension ReaderInputTests {
             var rows = (0..<30).map(row)
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
-            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { true }
             rig.view.overlayProvider = Buttons()
             rig.scroll(to: CGFloat(rng.int(in: 0..<3_000)))
             _ = await rig.settle()
@@ -258,7 +258,7 @@ extension ReaderInputTests {
                 let kept = rig.visibleRect.insetBy(dx: 0, dy: -4 * rig.visibleRect.height)
                 #expect(rig.bandFrames.allSatisfy(kept.intersects))
             }
-            rig.view.overlayHost.isVoiceOverOn = { false }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { false }
             rig.scroll(to: 0)
             _ = await rig.settle()
             rig.scroll(to: 8_000)
@@ -274,7 +274,7 @@ extension ReaderInputTests {
             let rows = (0..<16).map { ChatRow(id: "row \($0)", height: rng.pick([60, 900, 1_500]), buttons: 2) }
             let rig = await Self.makeRig(rows)
             defer { rig.detach() }
-            rig.view.overlayHost.isVoiceOverOn = { true }
+            rig.view.mounter.overlayHost.isVoiceOverOn = { true }
             rig.view.overlayProvider = Buttons()
             let layout = { rig.controller.layout }
             var buttonsSeen = 0
@@ -310,10 +310,9 @@ extension ReaderInputTests {
 
         /// An app's label can say more than the text, and a client can ask for any range: only what is shown has a frame of its own.
         @Test func onlyShownCharactersHaveAFrame() async throws {
-            let rig = await Self.makeRig([
-                TextItem(id: "0", text: "hello world"),
-                TextItem(id: "1", text: "hello world", accessibilityLabel: "Assistant: hello world"),
-            ])
+            var reply = TextItem(id: "1", text: "hello world")
+            reply.accessibilityLabel = "Assistant: hello world"
+            let rig = await Self.makeRig([TextItem(id: "0", text: "hello world"), reply])
             defer { rig.detach() }
             let rows = Self.elements(rig)
             let (plain, labeled) = (try #require(rows.first), try #require(rows.last))
@@ -413,7 +412,7 @@ extension ReaderInputTests {
         @Test
         func voiceOverFindsTheLinkThatItIsOn() async throws {
             let text = NSAttributedString(string: "link", attributes: [.link: "https://example.com"])
-            let styled = StyledText(attributedString: text, defaultFont: .system(size: 14))
+            let styled = StyledText(text, font: .system(size: 14))
             func rows(_ range: Range<Int>) -> [TextItem] { range.map { TextItem(id: "r\($0)", styledText: styled) } }
             let rig = await Self.makeRig(rows(0..<4))
             defer { rig.detach() }
@@ -508,9 +507,7 @@ extension ReaderInputTests {
         /// Backward too, from any row or link, and a row that is only one link opens it.
         @Test
         func theLinkRotorGoesBothWays() async throws {
-            let link = StyledText(
-                attributedString: NSAttributedString(string: "go", attributes: [.link: "https://a.b"]),
-                defaultFont: .system())
+            let link = StyledText(NSAttributedString(string: "go", attributes: [.link: "https://a.b"]), font: .system())
             let rig = await Self.makeRig([
                 TextItem(id: "0", text: "none"), TextItem(id: "1", styledText: link), TextItem(id: "2", text: "none"),
                 TextItem(id: "3", styledText: link),
@@ -541,7 +538,7 @@ extension ReaderInputTests {
             button.frame = rig.controller.layout.frame(forItemAt: 2)
             inside.frame = button.bounds
             button.addSubview(inside)
-            rig.view.contentView.overlaysView?.addSubview(button)
+            rig.view.overlaysView.addSubview(button)
             _ = Self.elements(rig)
             #expect(go(.next, from: inside) === links[1] && go(.previous, from: inside) === links[0])
             button.accessibilityTraits = .link

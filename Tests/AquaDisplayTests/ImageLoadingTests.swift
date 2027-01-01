@@ -17,6 +17,7 @@ struct ImageLoadingTests {
         let sources: [DisplayImageKey: CGSize]
         /// Whether it has all images in memory.
         let isCache: Bool
+        private let cache = DisplayImageCache()
         let loads = Mutex<[Load]>([])
 
         init(_ sources: [DisplayImageKey: CGSize], isCache: Bool = false) {
@@ -25,12 +26,15 @@ struct ImageLoadingTests {
         }
 
         func cachedImage(for request: DisplayImageRequest) -> CGImage? {
-            isCache ? sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) } : nil
+            isCache
+                ? sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) } : cache.image(for: request)
         }
 
         func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
             loads.withLock { $0.append(Load(request: request, priority: priority)) }
-            return sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) }
+            let image = sources[request.key].flatMap { try? TestImageHelpers.decoded(from: $0, for: request) }
+            if let image { cache.insert(image, for: request) }
+            return image
         }
 
         func count(_ key: DisplayImageKey) -> Int { loads.withLock { $0.count { $0.request.key == key } } }
@@ -42,7 +46,7 @@ struct ImageLoadingTests {
         let keys: [DisplayImageKey]
         var rowHeight: CGFloat = 100
         var contentMode = DisplayImageContentMode.aspectFill
-        var failureColor: TextColor?
+        var placeholderColor: TextColor?
 
         func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
             CGSize(width: constraint.width, height: CGFloat(keys.count) * rowHeight)
@@ -57,7 +61,7 @@ struct ImageLoadingTests {
                     DisplayImageSlot(
                         id: "\(index)",
                         frame: CGRect(x: 0, y: CGFloat(index) * rowHeight, width: constraint.width, height: rowHeight),
-                        source: .key(key), contentMode: contentMode, failureColor: failureColor)
+                        source: .key(key), contentMode: contentMode, placeholderColor: placeholderColor)
                 })
         }
 
@@ -137,7 +141,7 @@ struct ImageLoadingTests {
         let sources = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ($1, sizes[$0 % 3]) })
         let provider = SourceProvider(sources, isCache: isCached)
         func row(_ key: DisplayImageKey, _ ratio: CGFloat) -> ImageItem {
-            ImageItem(id: key.rawValue, key: key, aspectRatio: ratio)
+            ImageItem(id: key.rawValue, source: .key(key), sizing: .aspectRatio(ratio))
         }
         let list = try await List(keys.map { row($0, 4 / 3) }, provider)
         list.controller.onImageLoad = { [controller = list.controller] key, size in
@@ -152,14 +156,6 @@ struct ImageLoadingTests {
             }
         }
         #expect(provider.loads.withLock { $0.map(\.request.key).count } < 2 * keys.count, "no image is loaded again and again")
-    }
-
-    @Test func aCroppedSlotAsksForEnoughPixelsToFillIt() {
-        let slot = DisplayImageSlot(
-            id: "s", frame: CGRect(x: 0, y: 0, width: 100, height: 60), source: .key("k"),
-            contentsRect: CGRect(x: 0.5, y: 0, width: 0.25, height: 0.5))
-        #expect(
-            DisplayImageRequest(key: "k", slot: slot, scale: 2).targetPixelSize == CGSize(width: 800, height: 240))
     }
 
     @Test func aTallRowLoadsAndHoldsOnlyTheImagesNearTheView() async throws {
@@ -183,12 +179,13 @@ struct ImageLoadingTests {
         #expect(provider.loads.withLock { $0.count } < 40)
     }
 
-    /// Decoding keeps its thread busy. Text is laid out and drawn on the threads all of Swift's tasks share.
+    /// Decoding keeps its thread busy, and streamed text needs the threads that Swift's tasks share.
     @Test func busyLoadsLeaveTheSharedThreadsFree() async throws {
         final class BusyProvider: DisplayImageProvider {
             let running = Atomic(0)
             let mayEnd = Atomic(false)
             let deadline = ContinuousClock.now + .seconds(10)
+            func cachedImage(for request: DisplayImageRequest) -> CGImage? { nil }
             func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
                 running.add(1, ordering: .relaxed)
                 while !mayEnd.load(ordering: .relaxed), ContinuousClock.now < deadline { usleep(1000) }
@@ -197,7 +194,8 @@ struct ImageLoadingTests {
         }
         let provider = BusyProvider()
         defer { provider.mayEnd.store(true, ordering: .relaxed) }
-        let keys = (0..<100).map { DisplayImageKey("k\($0)") }
+        // Enough for every shared thread. Loads of other tests use the same queue.
+        let keys = (0..<2 * ProcessInfo.processInfo.activeProcessorCount).map { DisplayImageKey("k\($0)") }
         let list = try await List([Album(id: "a", keys: keys, rowHeight: 3)], provider)
         list.place()
         try await TestImageHelpers.waitUntil(timeout: .seconds(10)) { provider.running.load(ordering: .relaxed) >= 2 }
@@ -224,7 +222,7 @@ struct ImageLoadingTests {
     @Test(arguments: [true, false])
     func resizingAndJumpingLeaveTheLoadsAheadAlone(resizes: Bool) async throws {
         let list = try await List(
-            (0..<100).map { ImageItem(id: "i\($0)", key: DisplayImageKey("k\($0)"), aspectRatio: 1) }, HeldProvider())
+            (0..<100).map { ImageItem(id: "i\($0)", source: .key(DisplayImageKey("k\($0)")), sizing: .aspectRatio(1)) }, HeldProvider())
         defer { list.mounter.imageHost.tearDown() }
         var ahead: Set<DisplayImageRequest> {
             Set(list.mounter.imageHost.loads.values.filter { $0.prefetchDistance != nil }.map(\.request))
@@ -232,9 +230,7 @@ struct ImageLoadingTests {
         list.place()
         let before = ahead
         #expect(!before.isEmpty)
-        list.host.deliversFrameTicks = true
         if resizes {
-            list.host.inLiveResize = true
             list.host.viewport = DisplayViewport(size: CGSize(width: 140, height: 300))
             list.controller.viewportDidChange()
             list.place()
@@ -245,35 +241,23 @@ struct ImageLoadingTests {
             list.place(at: 5000)
         }
         #expect(ahead == before)
-        list.host.inLiveResize = false
-        list.controller.liveResizeDidEnd()
-        while list.controller.drawsOnlyVisible { list.controller.frameDidTick() }
+        try await TestImageHelpers.waitUntil { !list.controller.drawsOnlyVisible }
         list.place(at: list.host.viewportTop)
         #expect(!ahead.isEmpty && ahead != before)
     }
 
-    @Test func imagesScrolledPastAreForgotten() async throws {
-        final class Cached: DisplayImageProvider {
-            let image: CGImage
-            init(_ image: CGImage) { self.image = image }
-            @MainActor func cachedImage(for request: DisplayImageRequest) -> CGImage? { image }
+    /// The loads that a jump cancels leave room for those ahead of where it lands.
+    @Test func aJumpStartsOtherLoadsAhead() async throws {
+        let list = try await List([Album(id: "a", keys: (0..<60).map { DisplayImageKey("\($0)") })], HeldProvider())
+        for top in [0, 3_000] as [CGFloat] {
+            list.place(at: top)
+            let ahead = list.mounter.imageHost.loads.values.filter { $0.task != nil && $0.priority != .visible }
+            #expect(ahead.count == DisplayImageHost.maxConcurrentOffscreenLoads)
         }
-        let list = try await List(
-            (0..<600).map { ImageItem(id: "i\($0)", key: DisplayImageKey("k\($0)"), aspectRatio: 1) },
-            Cached(try TestImageHelpers.makeSolidImage(width: 20, height: 20)))
-        for row in stride(from: 0, to: 600, by: 3) {
-            list.place(at: CGFloat(row) * 100)
-            DisplayImageLayer.discardRetiredImages()
-            // They are let go of on another thread, which can be late on a busy machine.
-            try await TestImageHelpers.waitUntil(timeout: .seconds(10)) {
-                list.mounter.imageHost.liveImages.values.count { $0.image != nil } < 100
-            }
-        }
-        #expect(list.mounter.imageHost.liveImages.count < 300)
     }
 
-    /// An image that failed out of view is tried again in view, and one in view when the app asks.
-    @Test func failedImagesAreTriedAgainInViewAndWhenAsked() async throws {
+    /// An image that failed out of view is tried again in view.
+    @Test func failedImagesAreTriedAgainInView() async throws {
         let provider = HeldProvider()
         let list = try await List([Album(id: "a", keys: ["a", "b", "c", "d", "e"])], provider)
         func failAll() async throws {
@@ -290,13 +274,6 @@ struct ImageLoadingTests {
         list.place(at: 200)
         #expect(Set(list.mounter.imageHost.loads.keys.map(\.key)) == ["d", "e"])
         try await failAll()
-
-        let requests = list.host.placementRequests
-        list.controller.reloadFailedImages()
-        #expect(list.host.placementRequests == requests + 1)
-        list.place(at: 200)
-        #expect(Set(list.mounter.imageHost.loads.keys.map(\.key)) == ["a", "b", "c", "d", "e"])
-        #expect(list.images(in: "a").allSatisfy { $0.state == .placeholder })
     }
 
     /// Runs every load until the test ends it.
@@ -304,6 +281,7 @@ struct ImageLoadingTests {
         struct Load { let request: DisplayImageRequest, end: CheckedContinuation<CGImage?, Never> }
 
         let running = Mutex<[Int: Load]>([:])
+        private let cache = DisplayImageCache()
         private let count = Atomic(0)
 
         func loadImage(for request: DisplayImageRequest, priority: DisplayImagePriority) async -> CGImage? {
@@ -319,8 +297,12 @@ struct ImageLoadingTests {
         }
 
         func finish(_ id: Int, with image: CGImage?) {
-            running.withLock { $0.removeValue(forKey: id) }?.end.resume(returning: image)
+            guard let load = running.withLock({ $0.removeValue(forKey: id) }) else { return }
+            if let image { cache.insert(image, for: load.request) }
+            load.end.resume(returning: image)
         }
+
+        func cachedImage(for request: DisplayImageRequest) -> CGImage? { cache.image(for: request) }
     }
 
     /// Scrolls, edits, memory warnings, and loads that end in any order leave only wanted loads, and every slot
@@ -335,7 +317,7 @@ struct ImageLoadingTests {
             }
             return Album(
                 id: "a\(id)", keys: keys, rowHeight: rng.pick([40, 100, 250]),
-                contentMode: rng.pick([.aspectFill, .aspectFit, .center]))
+                contentMode: rng.pick([.aspectFill, .aspectFit]))
         }
         var provider = HeldProvider()
         var images: [ObjectIdentifier: DisplayImageKey] = [:]
@@ -364,7 +346,6 @@ struct ImageLoadingTests {
             case 6 where rng.chance(20):
                 provider = HeldProvider()
                 list.mounter.setImageProvider(provider)
-            case 6: list.controller.reloadFailedImages()
             default: for _ in 0..<rng.int(in: 1..<6) { try finishOne() }
             }
             top = max(0, min(list.controller.layout.totalHeight - 300, top))
@@ -372,7 +353,7 @@ struct ImageLoadingTests {
             let before = host.loads.filter { $0.value.task != nil }
             list.place(at: top)
             for load in host.loads.values {
-                #expect(load.demand != nil)
+                #expect(load.distance != nil)
                 #expect(load.layers.allSatisfy { $0.load === load })
             }
             // Those that left the view while they ran may be more, but then no others start.
@@ -408,7 +389,8 @@ struct ImageLoadingTests {
         }
         try await finishAll()
         isNetworkBack = true
-        list.controller.reloadFailedImages()
+        // Away and back again.
+        list.place(at: top + 100_000)
         list.place(at: top)
         try await finishAll()
         // Rows kept just outside the drawn ones load theirs once they are drawn again.
@@ -431,7 +413,7 @@ struct ImageLoadingTests {
                 key: DisplayImageKey("\(index)"),
                 targetPixelSize: CGSize(
                     width: rng.pick([30, 90, 200, 500]), height: rng.pick([30, 90, 200, 500])),
-                scale: 2, contentMode: rng.pick([.aspectFill, .aspectFit, .fill, .center]))
+                scale: 2, contentMode: rng.pick([.aspectFill, .aspectFit]))
             let fresh = try TestImageHelpers.decoded(from: sources[index], for: request)
             if let hit = cache.image(for: request) {
                 #expect(Double(max(hit.width, hit.height)) >= 0.84 * Double(max(fresh.width, fresh.height)) - 1)

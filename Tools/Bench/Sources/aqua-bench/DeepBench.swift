@@ -125,7 +125,7 @@ import Foundation
         }
     }
 
-    // 7. StyledText.setTabInterval, TextDiff 5k runs, StyledText(attributedString:) plain
+    // 7. StyledText.setTabInterval, TextDiff 5k runs
     do {
         var styled = StyledText()
         var ranges: [NSRange] = []
@@ -148,17 +148,6 @@ import Foundation
         let l2 = PreparedText(grown, previous: l1.prepared).fit(width: 600)
         measure("TextDiff.unchangedHeight 2k runs", iterations: 200, rounds: 9) {
             sink &+= Int(TextDiff.unchangedHeight(l1, l2))
-        }
-
-        let plainAttr = NSMutableAttributedString()
-        for i in 0..<500 {
-            plainAttr.append(
-                NSAttributedString(
-                    string: "Line \(i) with ordinary styled text without paragraph style.\n",
-                    attributes: [.foregroundColor: i % 2 == 0 ? NSColor.labelColor : NSColor.secondaryLabelColor]))
-        }
-        measure("StyledText(attr:) 500 lines no paraStyle", iterations: 20, rounds: 9) {
-            sink &+= StyledText(attributedString: plainAttr, defaultFont: bodyFont).runs.count
         }
     }
 
@@ -192,7 +181,7 @@ import Foundation
         }
     }
 
-    // 9. DisplayController 15k ListLayout backfill main-thread CPU (tests O(N^2/64) wave rescan)
+    // 9. Opening 15k rows
     do {
         var cpuSamples: [Double] = []
         var wallSamples: [Double] = []
@@ -205,21 +194,16 @@ import Foundation
             }
             c.setItems(items)
             let host = BenchHost(width: 640, height: 480)
+            let start = ContinuousClock.now
+            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             c.attach(host)
             while c.isAwaitingInitialAlignment {
                 host.frame(c)
                 try? await Task.sleep(for: .milliseconds(1))
             }
-            let start = ContinuousClock.now
-            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             var quiet = 0
             while quiet < 3 {
-                if c.hasPendingInboxDrain { c.frameDidTick() }
-                var idle = false
-                if case .idle = c.backfill {
-                    idle = c.layoutInbox.state.withLock { $0.items.isEmpty }
-                        && !c.hasPendingInboxDrain
-                }
+                let idle = c.layoutAhead == nil && c.rest == nil
                 quiet = idle ? quiet + 1 : 0
                 try? await Task.sleep(for: .milliseconds(1))
             }
@@ -236,12 +220,12 @@ import Foundation
         print(
             String(
                 format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 15k ListLayout main-thread CPU" as NSString,
+                "open 15k rows, main-thread CPU" as NSString,
                 cpuSamples[cpuSamples.count / 2], cpuSamples[0]))
         print(
             String(
                 format: "%-44@ %10.3f us  (min %.3f)",
-                "backfill 15k ListLayout settle wall" as NSString,
+                "open 15k rows, until all near ones are laid out" as NSString,
                 wallSamples[wallSamples.count / 2], wallSamples[0]))
     }
 

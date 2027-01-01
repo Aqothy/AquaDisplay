@@ -1,216 +1,59 @@
 import Foundation
 
-// One owner for item identity so the layout stays pure geometry. Mid-list splices append
-// to a shift log instead of rehashing every ID after the edit; lookups replay the (bounded) log.
-struct ItemIndex: ~Copyable, Sendable {
-    static let maxLoggedEdits = 128
+/// Where each item is in the list, by its ID. Reading all IDs again takes 4 ms for 100,000 items, too long for each
+/// placeholder that expands during a scroll. So an edit within the list is noted, and a lookup follows the notes.
+struct ItemIndex: Sendable {
+    static let maxNotedEdits = 128
 
     private struct Edit: Sendable { let start, removed, added: Int }
-    private struct Entry: Sendable {
-        private let storedIndex, storedEpoch: Int32
-        var index: Int { Int(storedIndex) }
-        var epoch: Int { Int(storedEpoch) }
-        init(index: Int, epoch: Int) { (storedIndex, storedEpoch) = (Int32(index), Int32(epoch)) }
-    }
+    /// Where an item was when `edits` had `editCount` edits.
+    private struct Place: Sendable { let index, editCount: Int }
 
     private(set) var ids: [String] = []
     private var groups: [String] = []
-    private var indices: [String: Entry] = [:]
-    private var groupStarts: [String: Entry] = [:]
+    private var places: [String: Place] = [:]
     private var edits: [Edit] = []
-    private(set) var hasDuplicateIDs = false
-    private var hasScatteredGroups = false
-    var hasCustomGroups = false
-
-    func groupID(at index: Int) -> String { hasCustomGroups ? groups[index] : ids[index] }
-    func groupSlice(_ range: Range<Int>) -> [String] { Array(groups[range]) }
 
     var count: Int { ids.count }
 
-    mutating func take() -> ItemIndex {
-        let taken = self
-        self = ItemIndex()
-        return taken
-    }
-
     func index(for id: String) -> Int? {
-        guard let entry = indices[id] else { return nil }
-        return resolve(entry)
+        guard let place = places[id] else { return nil }
+        return edits[place.editCount...].reduce(place.index) { index, edit in
+            index < edit.start ? index : index + edit.added - edit.removed
+        }
     }
 
-    func indices(of ids: [String]) -> [Int?] {
-        guard !indices.isEmpty else { return [Int?](repeating: nil, count: ids.count) }
-        var result: [Int?] = []
-        result.reserveCapacity(ids.count)
-        for id in ids { result.append(index(for: id)) }
-        return result
+    func groupID(at index: Int) -> String { groups[index] }
+    mutating func setGroup(_ group: String, at index: Int) { groups[index] = group }
+
+    /// The items around `index` with the same group.
+    func group(around index: Int) -> ClosedRange<Int> {
+        var (first, last) = (index, index)
+        while first > 0, groups[first - 1] == groups[index] { first -= 1 }
+        while last + 1 < count, groups[last + 1] == groups[index] { last += 1 }
+        return first...last
     }
 
-    func groupStart(for group: String) -> Int? {
-        guard hasCustomGroups else { return index(for: group) }
-        guard let entry = groupStarts[group] else { return nil }
-        return resolve(entry)
-    }
-
-    func groupEnd(from start: Int) -> Int {
-        guard hasCustomGroups else { return start + 1 }
-        var end = start + 1
-        while end < groups.count, groups[end] == groups[start] { end += 1 }
-        return end
-    }
-
-    /// Moves the items at the keys of `changed` to other groups, all at once, as each splice is logged.
-    mutating func setGroups(_ changed: [Int: String]) {
-        guard let first = changed.keys.min(), let last = changed.keys.max() else { return }
-        let range = first..<(last + 1)
-        replace(
-            range, ids: Array(ids[range]), groups: range.map { changed[$0] ?? groupID(at: $0) })
-    }
-
-    mutating func replaceAll(ids: [String], groups: [String]? = nil) {
-        self.ids = ids
-        self.groups = groups ?? []
-        rebuildIndex()
-    }
+    /// This looks through the whole list.
+    func first(ofGroup group: String) -> Int? { groups.firstIndex(of: group) }
 
     mutating func replace(_ range: Range<Int>, ids newIDs: [String], groups newGroups: [String]) {
-        let start = range.lowerBound
-        let isTail = range.upperBound == ids.count
-        let delta = newIDs.count - range.count
-
-        if delta == 0 {
-            var unchanged = true
-            for i in 0..<newIDs.count {
-                let oldGroup = hasCustomGroups ? groups[start + i] : ids[start + i]
-                if ids[start + i] != newIDs[i] || oldGroup != newGroups[i] {
-                    unchanged = false
-                }
-            }
-            if unchanged { return }
-        }
-
-        // Copied: slices would share the arrays being spliced and trigger COW.
-        let removedIDs = Array(ids[range])
-        let removedGroups = hasCustomGroups ? Array(groups[range]) : []
-        let introducesCustomGroup = !hasCustomGroups && zip(newIDs, newGroups).contains { $0 != $1 }
-        if introducesCustomGroup { groups = ids }
+        let (old, isEnd) = (Array(ids[range]), range.upperBound == count)
         ids.replaceSubrange(range, with: newIDs)
-        if hasCustomGroups || introducesCustomGroup { groups.replaceSubrange(range, with: newGroups) }
-        if introducesCustomGroup {
-            rebuildIndex()
-            return
-        }
-        // A tail splice shifts no surviving position before `start`, so it needs no log entry.
-        if !isTail {
-            // Another place of an ID that is used twice, or of a group in parts, may come first now.
-            if edits.count >= Self.maxLoggedEdits || hasDuplicateIDs || hasScatteredGroups {
-                rebuildIndex()
-                return
-            }
-            edits.append(Edit(start: start, removed: range.count, added: newIDs.count))
-        }
-        let epoch = edits.count
-
-        if isTail {
-            for oldID in removedIDs {
-                if let pos = index(for: oldID), pos >= start { indices[oldID] = nil }
-            }
-            if hasCustomGroups {
-                var lastGroup: String?
-                for oldGroup in removedGroups where oldGroup != lastGroup {
-                    lastGroup = oldGroup
-                    if let pos = groupStart(for: oldGroup), pos >= start { groupStarts[oldGroup] = nil }
-                }
-            }
-        } else {
-            for oldID in removedIDs where index(for: oldID) == nil { indices[oldID] = nil }
-            if hasCustomGroups {
-                let after = start + newGroups.count
-                if start > 0, after < groups.count, groups[start - 1] == groups[after],
-                    newGroups.contains(where: { $0 != groups[after] })
-                {
-                    hasScatteredGroups = true
-                }
-                var lastGroup: String?
-                for oldGroup in removedGroups where oldGroup != lastGroup {
-                    lastGroup = oldGroup
-                    guard groupStart(for: oldGroup) == nil else { continue }
-                    let goesOn = after < groups.count && groups[after] == oldGroup
-                    groupStarts[oldGroup] = goesOn ? Entry(index: after, epoch: epoch) : nil
-                }
-            }
-        }
-        for i in 0..<newIDs.count {
-            let pos = start + i
-            let id = newIDs[i]
-            if let existing = index(for: id) {
-                if existing != pos {
-                    hasDuplicateIDs = true
-                    if pos < existing { indices[id] = Entry(index: pos, epoch: epoch) }
-                }
-            } else {
-                indices[id] = Entry(index: pos, epoch: epoch)
-            }
-        }
-        if hasCustomGroups {
-            var lastGroup: String?
-            for i in 0..<newGroups.count where newGroups[i] != lastGroup {
-                let group = newGroups[i]
-                lastGroup = group
-                let pos = start + i
-                if let existing = groupStart(for: group) {
-                    if pos < existing {
-                        if groups[pos..<existing].contains(where: { $0 != group }) {
-                            hasScatteredGroups = true
-                        }
-                        groupStarts[group] = Entry(index: pos, epoch: epoch)
-                    } else if pos > existing, pos > 0, groups[pos - 1] != group {
-                        hasScatteredGroups = true
-                    }
-                } else {
-                    groupStarts[group] = Entry(index: pos, epoch: epoch)
-                }
-            }
+        groups.replaceSubrange(range, with: newGroups)
+        guard old != newIDs else { return }
+        // An ID that is used twice is a mistake of the app. The first item with it is found.
+        guard places.count == count - newIDs.count + old.count, edits.count < Self.maxNotedEdits else { return readAll() }
+        for id in old { places[id] = nil }
+        if !isEnd, old.count != newIDs.count { edits.append(Edit(start: range.lowerBound, removed: old.count, added: newIDs.count)) }
+        for (offset, id) in newIDs.enumerated() {
+            let place = Place(index: range.lowerBound + offset, editCount: edits.count)
+            guard places.updateValue(place, forKey: id) == nil else { return readAll() }
         }
     }
 
-    private func resolve(_ entry: Entry) -> Int? {
-        var pos = entry.index
-        for edit in edits[entry.epoch...] where pos >= edit.start {
-            if pos < edit.start + edit.removed { return nil }
-            pos += edit.added - edit.removed
-        }
-        return pos
-    }
-
-    private mutating func rebuildIndex() {
-        edits.removeAll(keepingCapacity: true)
-        indices.removeAll(keepingCapacity: true)
-        indices.reserveCapacity(ids.count)
-        groupStarts.removeAll(keepingCapacity: true)
-        hasDuplicateIDs = false
-        hasScatteredGroups = false
-        hasCustomGroups = false
-        for i in ids.indices {
-            let id = ids[i]
-            if let existing = indices.updateValue(Entry(index: i, epoch: 0), forKey: id) {
-                indices[id] = existing
-                hasDuplicateIDs = true
-            }
-            if !hasCustomGroups, !groups.isEmpty, groups[i] != id { hasCustomGroups = true }
-        }
-        guard hasCustomGroups else {
-            groups.removeAll(keepingCapacity: false)
-            return
-        }
-        var lastGroup: String?
-        for i in groups.indices where groups[i] != lastGroup {
-            let group = groups[i]
-            lastGroup = group
-            if let existing = groupStarts.updateValue(Entry(index: i, epoch: 0), forKey: group) {
-                groupStarts[group] = existing
-                hasScatteredGroups = true
-            }
-        }
+    private mutating func readAll() {
+        edits = []
+        places = Dictionary(zip(ids, ids.indices.lazy.map { Place(index: $0, editCount: 0) }), uniquingKeysWith: { first, _ in first })
     }
 }
