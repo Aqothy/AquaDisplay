@@ -57,24 +57,27 @@ final class SpareBitmaps: Sendable {
     /// With half of it, dragging the scroller of a large window takes a fourth more energy, and with twice as much, 7 %
     /// less.
     private static let maxBytes = 64 << 20
+    private static let maxAge: Duration = .milliseconds(500)
     /// The width and height of bitmaps are multiples of this many pixels, so that rows of about one size share them.
     static let sizeStep = 128
 
     private struct State {
-        var bitmaps: [BandBitmap] = []
+        var bitmaps: [(bitmap: BandBitmap, added: ContinuousClock.Instant)] = []
         var removal: Task<Void, Never>?
     }
     private let state = Mutex(State())
 
-    /// Once nothing has been added for two seconds, all are freed: a list that rests needs none.
-    func add(_ bitmap: BandBitmap) {
+    /// Frees those that nobody took for a while. Without this, a scroll fills `maxBytes` with sizes that no band needs.
+    func add(_ bitmap: BandBitmap, at now: ContinuousClock.Instant = .now) {
         state.withLock { state in
-            state.bitmaps.append(bitmap)
-            var bytes = state.bitmaps.reduce(0) { $0 + $1.surface.allocationSize }
-            while bytes > Self.maxBytes { bytes -= state.bitmaps.removeFirst().surface.allocationSize }
+            state.bitmaps.append((bitmap, now))
+            var bytes = state.bitmaps.reduce(0) { $0 + $1.bitmap.surface.allocationSize }
+            while let oldest = state.bitmaps.first, bytes > Self.maxBytes || oldest.added < now - Self.maxAge {
+                bytes -= state.bitmaps.removeFirst().bitmap.surface.allocationSize
+            }
             state.removal?.cancel()
             state.removal = Task.detached(priority: .utility) { [self] in
-                if (try? await Task.sleep(for: .seconds(2))) != nil { removeAll() }
+                if (try? await Task.sleep(for: Self.maxAge)) != nil { removeAll() }
             }
         }
     }
@@ -85,9 +88,9 @@ final class SpareBitmaps: Sendable {
     func take(width: Int, height: Int, _ colorSpace: CGColorSpace) -> BandBitmap? {
         state.withLock { state in
             state.bitmaps.lastIndex {
-                $0.surface.width == width && $0.surface.height == height && $0.colorSpace == colorSpace
-                    && !$0.surface.isInUse
-            }.map { state.bitmaps.remove(at: $0) }
+                $0.bitmap.surface.width == width && $0.bitmap.surface.height == height && $0.bitmap.colorSpace == colorSpace
+                    && !$0.bitmap.surface.isInUse
+            }.map { state.bitmaps.remove(at: $0).bitmap }
         }
     }
 }
