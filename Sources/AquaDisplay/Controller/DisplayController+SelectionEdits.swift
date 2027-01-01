@@ -130,8 +130,8 @@ extension DisplayController {
 
     private func source(of item: any DisplayItem, prepared: [String: any DisplayPreparedItem]) -> SelectionSource? {
         guard let selectable = item as? any SelectableDisplayItem, selectable.isSelectable else { return nil }
-        if let rendered = (item as? any ExpandableDisplayItem)?.renderedSelectableText(context: context) {
-            return SelectionSource(rendered: rendered, of: item, context: context)
+        if let placeholder = item as? any ExpandableDisplayItem {
+            return SelectionSource(rendered: placeholder.expandedText(context: context), of: placeholder, context: context)
         }
         if let prepared = prepared[item.id] as? any SelectablePreparedItem {
             return SelectionSource(text: prepared.selectableString)

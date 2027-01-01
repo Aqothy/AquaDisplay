@@ -38,7 +38,6 @@ struct Placeholder: ExpandableDisplayItem, SelectableDisplayItem, Equatable, Sen
     }
     func selectableUTF16Length(context: DisplayContext) -> Int? { parts.joined(separator: "\n").utf16.count }
     func selectableText(context: DisplayContext) -> String? { parts.joined(separator: "\n") }
-    func renderedSelectableText(context: DisplayContext) -> String? { parts.joined(separator: "\n") }
 }
 
 /// Median of `rounds` timings, in microseconds per call. A round is `iterations` calls, or as many as 20 ms have room

@@ -245,7 +245,7 @@ extension DisplayController {
         guard let first = itemIndex.index(for: start.itemID), let last = itemIndex.index(for: end.itemID), first <= last
         else { return "" }
         let context = context
-        let rendered = mapPlaceholders(in: first...last) { $1.renderedSelectableText(context: context) }
+        let rendered = mapPlaceholders(in: first...last) { $1.expandedText(context: context) }
         return (first...last).compactMap { index in
             let source =
                 rendered[index].map { SelectionSource(rendered: $0, of: items[index], context: context) }
@@ -290,10 +290,8 @@ extension DisplayController {
     }
 
     func selectionSource(ofItemAt index: Int) -> SelectionSource? {
-        if let placeholder = items[index] as? any ExpandableDisplayItem,
-            let rendered = placeholder.renderedSelectableText(context: context)
-        {
-            return SelectionSource(rendered: rendered, of: items[index], context: context)
+        if let placeholder = items[index] as? any ExpandableDisplayItem {
+            return SelectionSource(rendered: placeholder.expandedText(context: context), of: placeholder, context: context)
         }
         return selectableText(ofItemAt: index).map(SelectionSource.init(text:))
     }

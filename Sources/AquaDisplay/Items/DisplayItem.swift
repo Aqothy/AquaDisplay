@@ -274,17 +274,18 @@ public enum CopyBreak: Sendable {
 /// until needed. Every expanded child should share the placeholder's ``DisplayItem/groupID``.
 public protocol ExpandableDisplayItem: DisplayItem {
     /// Expands this placeholder into concrete items off the main thread.
-    func expand(context: DisplayContext) -> [any DisplayItem]
-    /// Returns the selectable text of the items ``expand(context:)`` returns, joined by `"\n"`,
-    /// without building them, or `nil` to fall back to ``SelectableDisplayItem/selectableText(context:)``.
     ///
-    /// Called when selecting across an unexpanded placeholder (for example after Select All). Copy
-    /// then takes the text as those items copy it, so it reads the same before and after expansion.
-    func renderedSelectableText(context: DisplayContext) -> String?
+    /// Also called to read or copy its text before, as after Select All.
+    func expand(context: DisplayContext) -> [any DisplayItem]
 }
 
 extension ExpandableDisplayItem {
-    public func renderedSelectableText(context: DisplayContext) -> String? { nil }
+    /// The text of the items that it stands for, as a selection counts it.
+    func expandedText(context: DisplayContext) -> String {
+        expand(context: context).compactMap { item in
+            (item as? any SelectableDisplayItem).flatMap { $0.isSelectable ? $0.selectableText(context: context) : nil }
+        }.joined(separator: "\n")
+    }
 }
 
 /// Opt-in capability for a ``DisplayItem`` that supplies a custom VoiceOver descriptor.

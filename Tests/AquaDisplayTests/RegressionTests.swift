@@ -144,15 +144,17 @@ final class RegressionTests {
         let controller = makeController(laysOutItems: false)
         let low = HeldPlaceholder(id: "low", source: "low", rendered: ["a", "b", "c"])
         let mid = HeldPlaceholder(id: "mid", source: "mid", rendered: ["d", "e"])
-        // The expansion keeps none of the source text selected below.
-        let high = HeldPlaceholder(id: "high", source: "hello world", rendered: ["world"])
+        // Nothing is left of the text selected below.
+        let high = HeldPlaceholder(id: "high", source: "hello world", rendered: [])
         let fillers = (0..<4).map { TestTextItem(id: "f\($0)", text: "filler") }
         let gap = (0..<2).map { TestTextItem(id: "g\($0)", text: "gap") }
         controller.setItems([low] + fillers + [mid] + gap + [high])
         select(controller, "high", 0..<5)
+        #expect(controller.selection != nil)
         controller.replace([low, mid, high].map { expansion(of: $0, in: controller) })
+        #expect(controller.selection == nil)
         let expected =
-            ["low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id) + ["high#0"]
+            ["low#0", "low#1", "low#2"] + fillers.map(\.id) + ["mid#0", "mid#1"] + gap.map(\.id)
         #expect(controller.items.map(\.id) == expected)
     }
 
@@ -688,8 +690,7 @@ final class RegressionTests {
     }
 }
 
-/// A placeholder whose selection runs over its source text (`renderedSelectableText` is `nil`),
-/// so expanding it clears a selection inside it. Expanding waits for `gate`.
+/// A placeholder for `rendered`, whose length is that of its source text.
 private struct HeldPlaceholder: ExpandableDisplayItem, SelectableDisplayItem {
     let id: String
     let source: String

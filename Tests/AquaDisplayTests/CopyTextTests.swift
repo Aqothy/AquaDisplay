@@ -57,9 +57,6 @@ private struct DocumentPlaceholder: ExpandableDisplayItem, SelectableDisplayItem
     private var source: String { "# " + parts.map(\.text).joined(separator: "\n\n") }
 
     func expand(context: DisplayContext) -> [any DisplayItem] { parts }
-    func renderedSelectableText(context: DisplayContext) -> String? {
-        parts.map(\.text).joined(separator: "\n")
-    }
     func selectableUTF16Length(context: DisplayContext) -> Int? { source.utf16.count }
     func selectableText(context: DisplayContext) -> String? { source }
 

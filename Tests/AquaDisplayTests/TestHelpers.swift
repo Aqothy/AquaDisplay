@@ -334,9 +334,6 @@ struct LazyPlaceholderItem: ExpandableDisplayItem, SelectableDisplayItem, Equata
 
     func selectableUTF16Length(context: DisplayContext) -> Int? { sourceText.utf16.count }
     func selectableText(context: DisplayContext) -> String? { sourceText }
-    func renderedSelectableText(context: DisplayContext) -> String? {
-        expandedParts.joined(separator: "\n")
-    }
 }
 
 struct WideCodeTestItem: SelectableDisplayItem, Equatable {
