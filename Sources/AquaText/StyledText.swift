@@ -99,7 +99,7 @@ public struct StyledText: Equatable, Sendable {
         (text, length) = (prepared.string.substring(to: end), end)
         runs = prepared.runs.prefix { $0.range.lowerBound < end }
         if let last = runs.indices.last { runs[last].range = runs[last].range.lowerBound..<end }
-        paragraphs = prepared.paragraphs.map(\.styled).filter { $0.start <= end }
+        paragraphs = prepared.paragraphs.map(\.styled).filter { $0.start == 0 || $0.start < end }
         guard var last = runs.last ?? prepared.runs.first else { return }
         last.style.attachment = nil
         append("…", font: last.font, style: last.style)

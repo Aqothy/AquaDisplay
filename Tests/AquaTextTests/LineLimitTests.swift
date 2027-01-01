@@ -60,5 +60,13 @@ struct LineLimitTests {
         // Not even "…" fits.
         #expect(whole.resized(toWidth: 1).cut(toLines: 1).lines.count == 1)
         #expect(whole.cut(toLines: 0).string == text.text)
+
+        // A second paragraph starting without a line break before it doesn't pull "…" onto a second line.
+        var adjacent = StyledText("ab", font: TextTestFonts.body)
+        adjacent.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 1, spacingBefore: 12)]
+        let cutAdjacent = TextLayoutEngine.layout(adjacent, width: 100).cut(toLines: 1)
+        #expect(cutAdjacent.string == "a…")
+        #expect(cutAdjacent.lines.count == 1)
+        #expect(cutAdjacent.prepared.paragraphs.count == 1)
     }
 }
