@@ -32,17 +32,6 @@
             let options: UIView.AnimationOptions
         }
 
-        /// Enables recording diagnostic counters into ``placementMetrics`` on each placement pass.
-        public var tracksPlacementMetrics: Bool {
-            get { mounter.tracksPlacementMetrics }
-            set { mounter.tracksPlacementMetrics = newValue }
-        }
-
-        public var placementMetrics: DisplayPlacementMetrics { mounter.placementMetrics }
-
-        /// Active nested horizontal scroll views keyed by owning item ID.
-        public var scrollableRegionViews: [String: DisplayPlatformScrollView] { scrollableRegions }
-
         public init(controller: DisplayController) {
             self.controller = controller
             let (itemsView, regionsView) = (UIView(), PassthroughView())

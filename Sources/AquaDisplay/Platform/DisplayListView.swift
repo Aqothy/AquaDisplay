@@ -9,6 +9,17 @@ import Foundation
 
 /// What the views of both platforms do alike.
 extension DisplayListView {
+    /// Enables recording diagnostic counters into ``placementMetrics`` on each placement pass.
+    public var tracksPlacementMetrics: Bool {
+        get { mounter.tracksPlacementMetrics }
+        set { mounter.tracksPlacementMetrics = newValue }
+    }
+
+    public var placementMetrics: DisplayPlacementMetrics { mounter.placementMetrics }
+
+    /// Active nested horizontal scroll views keyed by owning item ID.
+    public var scrollableRegionViews: [String: DisplayPlatformScrollView] { scrollableRegions }
+
     public var overlayProvider: (any DisplayOverlayProvider)? {
         get { mounter.overlayHost.provider }
         set { if mounter.setOverlayProvider(newValue) { setNeedsItemPlacement() } }
