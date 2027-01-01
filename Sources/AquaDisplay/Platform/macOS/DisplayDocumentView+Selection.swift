@@ -42,11 +42,7 @@
         public override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             let point = convert(event.locationInWindow, from: nil)
-            if let hit = controller.itemID(atDocumentPoint: point),
-                onTapItem?(hit.id, hit.localPoint) == true
-            {
-                return
-            }
+            if isTaken(at: point) { return }
             guard let position = textPosition(at: point) else {
                 controller.setSelection(nil)
                 return
@@ -294,12 +290,6 @@
 
         public override func mouseMoved(with event: NSEvent) {
             updateCursor(at: convert(event.locationInWindow, from: nil))
-        }
-
-        /// As a click there would: the app may take it.
-        func openLink(_ url: URL, at point: CGPoint?) {
-            if let point, let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
-            openURL(url)
         }
 
         private func updateCursor(at point: CGPoint) {

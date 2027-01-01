@@ -38,15 +38,6 @@
     public final class DisplayDocumentView: NSView, DisplayViewportHost {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
-        public var overlayProvider: (any DisplayOverlayProvider)? {
-            get { mounter.overlayHost.provider }
-            set { if mounter.setOverlayProvider(newValue) { needsLayout = true } }
-        }
-        /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
-        public var imageProvider: (any DisplayImageProvider)? {
-            get { mounter.imageProvider }
-            set { if mounter.setImageProvider(newValue) { needsLayout = true } }
-        }
         /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
         /// the click and skip selection or link opening.
         public var onTapItem: ((String, CGPoint) -> Bool)?
@@ -56,7 +47,6 @@
 
         private let overlaysView = DisplayContainerView()
         let mounter: DisplayItemMounter
-        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         /// The address of the link under the mouse, while that is the tool tip.
         var linkToolTip: String?
         private var displayLink: CADisplayLink?
@@ -251,12 +241,6 @@
             // AppKit asks for content before it says that the view scrolled.
             clipDidChange()
             super.prepareContent(in: rect.intersection(mounter.readyRect).union(visibleRect))
-        }
-
-        /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
-        /// mounted overlay view without remounting or re-laying out items.
-        public func reloadOverlays() {
-            mounter.mounted.values.forEach(mounter.overlayHost.configure)
         }
 
         // MARK: DisplayViewportHost

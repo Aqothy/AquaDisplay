@@ -8,36 +8,20 @@
     /// and native non-editable `UITextInteraction` cross-item selection.
     public final class DisplayScrollView: UIScrollView, UIScrollViewDelegate, DisplayViewportHost {
         public let controller: DisplayController
-        public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])? {
-            get { contentView.menuActions }
-            set { contentView.menuActions = newValue }
-        }
-        public var overlayProvider: (any DisplayOverlayProvider)? {
-            get { mounter.overlayHost.provider }
-            set { if mounter.setOverlayProvider(newValue) { setNeedsLayout() } }
-        }
-        /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
-        public var imageProvider: (any DisplayImageProvider)? {
-            get { mounter.imageProvider }
-            set { if mounter.setImageProvider(newValue) { setNeedsLayout() } }
-        }
+        public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
         /// Optional tap handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume the tap.
-        public var onTapItem: ((String, CGPoint) -> Bool)? {
-            get { contentView.onTapItem }
-            set { contentView.onTapItem = newValue }
-        }
+        public var onTapItem: ((String, CGPoint) -> Bool)?
         /// Opens a link that the reader taps, unless ``onTapItem`` takes the tap. ``DisplayView`` sets SwiftUI's `openURL`.
         public var openURL: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
 
         let contentView = DisplayTextInputView()
-        private let overlaysView = PassthroughView()
+        let overlaysView: UIView = PassthroughView()
         let mounter: DisplayItemMounter
         private var updateLink: UIUpdateLink?
         private var needsFrames = false
         private var wasLiveScrolling = false
         private static let offsetTolerance: CGFloat = 0.01
         private var laidOutSize = CGSize.zero
-        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
@@ -68,9 +52,7 @@
             mounter.regionDidScroll = { [weak self] in self?.notifySelectionGeometryIfChanged() }
             delegate = self
             contentView.controller = controller
-            contentView.overlaysView = overlaysView
-            tapDelegate.overlaysView = overlaysView
-            contentView.onOpenLink = { [weak self] in self?.openLink($0, at: $1) }
+            contentView.list = self
             alwaysBounceVertical = true
             showsHorizontalScrollIndicator = false
             keyboardDismissMode = .interactive
@@ -225,12 +207,6 @@
             } else {
                 UIView.performWithoutAnimation(change)
             }
-        }
-
-        /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
-        /// mounted overlay view without remounting or re-laying out items.
-        public func reloadOverlays() {
-            mounter.mounted.values.forEach(mounter.overlayHost.configure)
         }
 
         // MARK: DisplayViewportHost
@@ -391,16 +367,13 @@
     // Separate delegate object so UIScrollView doesn't conform to UIGestureRecognizerDelegate and
     // intercept its own panGestureRecognizer on overlay views.
     final class DisplayTapGestureDelegate: NSObject, UIGestureRecognizerDelegate {
-        weak var overlaysView: UIView?
-
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
         ) -> Bool {
-            if let overlaysView, touch.view?.isDescendant(of: overlaysView) == true {
-                return false
-            }
             // The first tap acts at once. A second one is only UIKit's, which selects a word.
-            guard touch.tapCount < 2, let list = gestureRecognizer.view as? DisplayScrollView else { return false }
+            guard touch.tapCount < 2, let list = gestureRecognizer.view as? DisplayScrollView,
+                touch.view?.isDescendant(of: list.overlaysView) != true
+            else { return false }
             // A touch that stops the list or a code block is no tap.
             let isStop = list.isDecelerating || list.scrollableRegions.values.contains {
                 $0.isDecelerating && $0.bounds.contains(touch.location(in: $0))
@@ -430,22 +403,12 @@
             addGestureRecognizer(tap)
         }
 
-        /// As a tap there would: the app may take it.
-        private func openLink(_ url: URL, at point: CGPoint) {
-            if let hit = controller.itemID(atDocumentPoint: point), onTapItem?(hit.id, hit.localPoint) == true { return }
-            openURL(url)
-        }
-
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
             let point = recognizer.location(in: contentView)
             let link = controller.link(atDocumentPoint: point)
             // UIKit shows or hides the menu there.
             if link == nil, controller.hasSelectionRect(near: point) { return }
-            if let hit = controller.itemID(atDocumentPoint: point),
-                onTapItem?(hit.id, hit.localPoint) == true
-            {
-                return
-            }
+            if isTaken(at: point) { return }
             if let link {
                 openURL(link)
             } else if controller.selection != nil {

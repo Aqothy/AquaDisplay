@@ -538,7 +538,7 @@ extension ReaderInputTests {
             button.frame = rig.controller.layout.frame(forItemAt: 2)
             inside.frame = button.bounds
             button.addSubview(inside)
-            rig.view.contentView.overlaysView?.addSubview(button)
+            rig.view.overlaysView.addSubview(button)
             _ = Self.elements(rig)
             #expect(go(.next, from: inside) === links[1] && go(.previous, from: inside) === links[0])
             button.accessibilityTraits = .link

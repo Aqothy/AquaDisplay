@@ -55,10 +55,7 @@
 
     final class DisplayTextInputView: UIView, UITextInput {
         weak var controller: DisplayController?
-        weak var overlaysView: UIView?
-        var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
-        var onTapItem: ((String, CGPoint) -> Bool)?
-        var onOpenLink: ((URL, CGPoint) -> Void)?
+        weak var list: DisplayScrollView?
 
         private(set) var isApplyingSystemSelection = false
         var itemElements: [String: DisplayAccessibilityRow] = [:]
@@ -295,7 +292,7 @@
         func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement])
             -> UIMenu?
         {
-            guard let provider = menuActions, let context = controller?.selectionContext() else {
+            guard let provider = list?.menuActions, let context = controller?.selectionContext() else {
                 return UIMenu(children: suggestedActions)
             }
             let custom = provider(context)
@@ -496,7 +493,7 @@
                 row.accessibilityTraits = .link
                 let point = rects.first ?? frame
                 row.onActivate = { [weak self] in
-                    self?.onOpenLink?(link.url, CGPoint(x: point.midX, y: point.midY))
+                    self?.list?.openLink(link.url, at: CGPoint(x: point.midX, y: point.midY))
                 }
                 return row
             }
@@ -522,7 +519,7 @@
                 case .disclosure(let isExpanded):
                     element.accessibilityTraits = .button
                     element.accessibilityExpandedStatus = isExpanded ? .expanded : .collapsed
-                    element.onActivate = { [weak self] in _ = self?.onTapItem?(item.id, .zero) }
+                    element.onActivate = { [weak self] in _ = self?.list?.onTapItem?(item.id, .zero) }
                 case .staticText:
                     element.accessibilityTraits = .staticText
                 case .image:
@@ -539,7 +536,7 @@
             }
             itemElements = kept
             let span = items.reduce(CGRect.null) { $0.union($1.frame) }
-            for view in overlaysView?.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
+            for view in list?.overlaysView.subviews ?? [] where !view.isHidden && span.intersects(view.frame) {
                 ordered.append((view.frame.origin, view))
             }
             return ordered.sorted { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }.map(\.element)
