@@ -400,7 +400,7 @@
         func interactionShouldBegin(_ interaction: UITextInteraction, at point: CGPoint)
             -> Bool
         {
-            hasText
+            controller?.isSelectable(at: point) == true
         }
 
         func interactionWillBegin(_ interaction: UITextInteraction) {

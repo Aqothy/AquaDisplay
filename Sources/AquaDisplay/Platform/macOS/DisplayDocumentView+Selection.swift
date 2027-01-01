@@ -49,7 +49,7 @@
             }
             let extends = event.modifierFlags.contains(.shift)
             var granularity: Granularity =
-                switch event.clickCount {
+                switch controller.isSelectable(at: point) ? event.clickCount : 1 {
                 case 2: .word
                 case 3...: .paragraph
                 default: .character

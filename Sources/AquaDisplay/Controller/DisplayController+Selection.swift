@@ -95,6 +95,10 @@ extension DisplayController {
         return (index, text.content, text.local(point))
     }
 
+    /// Whether the item at or beside `point` can be selected. In one that can't, two taps or a long press select nothing,
+    /// though the nearest text is that of another item.
+    func isSelectable(at point: CGPoint) -> Bool { layout.indexClosest(to: point).map(isSelectable) ?? false }
+
     /// Whether `point` is on a line of text that can be selected.
     func isOnText(at point: CGPoint) -> Bool {
         textItem(at: point).map { isSelectable(at: $0.index) && $0.content.isOnText(at: $0.point) } ?? false

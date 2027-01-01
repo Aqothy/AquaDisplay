@@ -145,6 +145,27 @@ struct ReaderInputTests {
         }
     }
 
+    /// Two taps or clicks on an item that can't be selected select nothing, also not in the item beside it.
+    @Test
+    func anItemThatCannotBeSelectedSelectsNothingElse() async throws {
+        let rig = await Self.makeRig(["a", "b", "c"].map { id in
+            let item = TextItem(id: id, text: "some words")
+            return id == "b" ? Bubble(item: item) : item
+        })
+        defer { rig.detach() }
+        for (index, x) in [(0, 10.0), (1, 10), (1, 215), (2, 10)] {
+            let point = CGPoint(x: x, y: rig.controller.layout.frame(forItemAt: index).midY)
+            #if os(macOS)
+                try Self.press(rig, from: point, clicks: 2)
+                #expect(rig.controller.selectedText() == (index == 1 ? "" : "some"))
+                try Self.press(rig, from: point)
+            #else
+                let input = rig.view.contentView
+                #expect(input.interactionShouldBegin(UITextInteraction(for: .nonEditable), at: point) == (index != 1))
+            #endif
+        }
+    }
+
     #if os(macOS)
         /// Text with a menu of its own still has that of the selection, all over the highlight.
         @Test

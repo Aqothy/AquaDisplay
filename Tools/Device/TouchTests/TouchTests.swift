@@ -183,6 +183,10 @@ import XCTest
         let table = app.staticTexts["Table 0"].firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 22))
         table.doubleTap()
         XCTAssert(waits(5) { $0.contains("selected=Table;") }, state("selected"))
+        // Two taps on what can't be selected select nothing, also not in the row beside it.
+        let bubble = app.staticTexts["Bubble 1"].firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 22))
+        bubble.doubleTap()
+        XCTAssert(waits(5) { $0.contains("selected=;") }, state("selected"))
         // Not the next row: iOS leaves a selection alone for a press right below it.
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row 102'")).firstMatch
             .coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 80, dy: 16)).press(forDuration: 0.6)
