@@ -1,5 +1,6 @@
 public import CoreGraphics
 import Foundation
+import Synchronization
 public import Observation
 
 /// Main-actor coordinator that owns the item list, virtualized ``ListLayout``, background
@@ -74,11 +75,14 @@ public final class DisplayController {
     public var viewportWidth: CGFloat { layout.viewportWidth }
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
-    /// How many seconds a scroll waits for the layout of what comes into view. Only a huge message takes longer, and is
-    /// empty until it is ready. What already shows something, such as its old lines while the window is resized, is waited
-    /// for half as long, a frame at 120 Hz, and shows that until then.
-    @ObservationIgnored var longestWait = 1.0 / 60
-    /// The items that took longer, and are still being laid out.
+    /// The part of a frame in which a scroll waits until what comes into view is read, laid out, and drawn. The rest is for
+    /// the system, so that no frame is late. What isn't ready by then is empty until it is, or still shows its old lines.
+    @ObservationIgnored var longestWait = 0.6
+    /// Until when the frame in which the view last moved waits. What is ready later shows without another wait.
+    @ObservationIgnored var scrollWaitEnd = DispatchTime.now()
+    /// How often the view moved.
+    @ObservationIgnored nonisolated let moves = Atomic(0)
+    /// The items that weren't ready in time, and are still being read or laid out.
     @ObservationIgnored var lateLayouts: Set<String> = []
     static let fallbackViewportWidth: CGFloat = 600
     static let fallbackScreenHeight: CGFloat = 800

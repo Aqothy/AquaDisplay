@@ -119,14 +119,15 @@ final class DisplayItemMounter {
         let visible = host.shownRect
         place(
             controller, visible: visible, documentWidth: visible.width, appearance: controller.appearance, scale: host.scale,
-            colorSpace: host.colorSpace, showsContent: !controller.isAwaitingInitialAlignment)
+            colorSpace: host.colorSpace, showsContent: !controller.isAwaitingInitialAlignment,
+            until: host.isLiveScrolling ? controller.scrollWaitEnd : .distantFuture)
         CATransaction.commit()
     }
 
     func place(
         _ controller: DisplayController, visible: CGRect, documentWidth: CGFloat,
         appearance: DisplayAppearance,
-        scale: CGFloat, colorSpace: CGColorSpace? = nil, showsContent: Bool
+        scale: CGFloat, colorSpace: CGColorSpace? = nil, showsContent: Bool, until end: DispatchTime = .distantFuture
     ) {
         hasSelection = drawsSelection && controller.selection != nil
         isStale = false
@@ -145,7 +146,7 @@ final class DisplayItemMounter {
             scale: scale, colorSpace: colorSpace ?? DisplayRasterizer.defaultColorSpace, showsContent: showsContent)
         mountDrawnItems(placement)
         moveOrUnmountOthers(placement)
-        placement.frameDraws.draw()
+        placement.frameDraws.draw(until: end)
         if !placedOnlyVisible, imageHost.provider != nil { prefetchImages(placement) }
         imageHost.updateLoads()
         showNewOverlays()

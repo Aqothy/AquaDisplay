@@ -1,11 +1,12 @@
 import CoreGraphics
+import Foundation
 import IOSurface
 import QuartzCore
 import Testing
 
 @testable import AquaDisplay
 
-/// No frame waits for an item that takes long, which shows what it did before until it is laid out.
+/// No frame of a scroll waits for an item that takes long, which shows what it did before until it is ready.
 @MainActor
 struct LateItemTests {
     /// 100 rows, scrolled to one that waits at `gate`.
@@ -41,6 +42,84 @@ struct LateItemTests {
         try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "50") != nil }
         #expect(gate.runs == 1)
         #expect(controller.lateLayouts.isEmpty && host.placementRequests > requests)
+    }
+
+    @Test func aScrollGoesOnWhileAMessageIsRead() async throws {
+        struct Message: ExpandableDisplayItem {
+            let id = "message", gate: Gate
+            func isContentEqual(to other: any DisplayItem) -> Bool { true }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 40)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem { EmptyPreparedItem(width: constraint.width, height: 40) }
+            func expand(context: DisplayContext) -> [any DisplayItem] {
+                gate.pass()
+                return [GatedItem(id: "row 1"), GatedItem(id: "row 2")]
+            }
+        }
+        let gate = Gate()
+        let (controller, host) = try await scrolled(to: Gate(isOpen: true))
+        controller.replaceItems(50..<51, with: [Message(gate: gate)])
+        for _ in 0..<3 { placeItems(controller, host) }
+        #expect(gate.runs <= 1 && controller.itemIndex.index(for: "message") != nil)
+        try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "51") != nil }
+
+        gate.open()
+        try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "row 2") != nil }
+        #expect(gate.runs == 1 && controller.itemIndex.index(for: "message") == nil)
+    }
+
+    /// Else the cores are busy with messages that the reader has passed when the next ones come into view.
+    @Test func whatTheViewHasPassedIsNotLaidOut() async throws {
+        let (gate, host) = (Gate(), FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400))))
+        let controller = DisplayController()
+        controller.longestWait = 0
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        controller.setItems(
+            (0..<1_000).map { GatedItem(id: "\($0)", height: 100 / CGFloat(cores), gate: $0 < 500 ? Gate(isOpen: true) : gate) })
+        controller.attach(host)
+        try await TestImageHelpers.waitUntil { host.isContentVisible && controller.isIdle }
+        host.isLiveScrolling = true
+        host.simulateReaderScroll(to: controller.layout.frame(forItemAt: 600).minY, controller: controller)
+        placeItems(controller, host)
+        #expect(controller.lateLayouts.count >= 4 * cores)
+        host.simulateReaderScroll(to: 0, controller: controller)
+        gate.open()
+        try await TestImageHelpers.waitUntil { controller.isIdle }
+        #expect(gate.runs <= 2 * cores)
+    }
+
+    @Test func aScrollGoesOnWhileABandIsDrawn() async throws {
+        struct Drawing: DisplayItem {
+            let id = "0", gate: Gate
+            func isContentEqual(to other: any DisplayItem) -> Bool { true }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 1_000)
+            }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem { Prepared(size: estimatedSize(for: constraint, context: context), gate: gate) }
+            struct Prepared: DisplayPreparedItem {
+                let size: CGSize, gate: Gate
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) { gate.pass() }
+            }
+        }
+        let (gate, host) = (Gate(), FakeDisplayHost(viewport: DisplayViewport(size: CGSize(width: 300, height: 400))))
+        let (controller, container) = (DisplayController(), CALayer())
+        let mounter = DisplayItemMounter(container: container)
+        controller.setItems([Drawing(gate: gate)])
+        controller.attach(host)
+        try await TestImageHelpers.waitUntil { controller.isIdle }
+        host.isLiveScrolling = true
+        controller.longestWait = 0
+        host.simulateReaderScroll(to: 100, controller: controller)
+        mounter.place(controller, for: host)
+        let bands = (container.sublayers ?? []).flatMap { $0.sublayers ?? [] }.compactMap { $0 as? DisplayBandLayer }
+        #expect(!bands.isEmpty && bands.allSatisfy { !$0.isCurrent })
+        gate.open()
+        try await TestImageHelpers.waitUntil { bands.allSatisfy(\.isCurrent) }
     }
 
     @Test func anItemThatChangesWhileItIsLateShowsWhatItIsNow() async throws {

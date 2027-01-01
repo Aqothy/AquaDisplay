@@ -1,6 +1,7 @@
 import AquaText
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// Lays out one item, on any thread.
 struct LayoutRequest: Sendable {
@@ -114,13 +115,20 @@ extension DisplayController {
         defer { shownFor = (layout.constraint(forViewportWidth: viewportWidth), appearance.themeVersion) }
         let indices = layout.indices(overlapping: visible)
         guard !indices.allSatisfy(isPrepared) else { return }
-        let placeholders = placeholders(at: indices)
+        let placeholders = placeholders(at: indices).filter { !lateLayouts.contains($0.source.id) }
         guard !placeholders.isEmpty else { return prepareNow(indices) }
         let context = context
-        replace(concurrentMap(placeholders) { $0.expanded(context) })
+        prepare(placeholders, until: isLiveScrolling ? scrollWaitEnd : .distantFuture, id: \.source.id) {
+            $0.expanded(context)
+        } take: { controller, expanded, _ in
+            controller.replace(expanded)
+        }
         let top = host.map { $0.viewportTop - ($0.viewport?.topInset ?? 0) } ?? visible.minY
         prepareNow(layout.indices(overlapping: CGRect(origin: CGPoint(x: visible.minX, y: top), size: visible.size)))
     }
+
+    /// Until when a frame that begins now waits. See ``longestWait``.
+    private func waitEnd() -> DispatchTime { .now() + longestWait * (host?.frameDuration ?? 0) }
 
     /// Lays out the items in view, at a new width or theme.
     private func prepareItemsInView() {
@@ -138,31 +146,47 @@ extension DisplayController {
     private func prepareNow(_ indices: [Int]) {
         let requests = indices.filter(needsLayout).map(layoutRequest)
         let isShown = requests.map { preparedCache[$0.item.id] != nil }
-        prepare(zip(requests, isShown).filter { !$1 }.map(\.0), within: isLiveScrolling ? longestWait : .infinity)
-        prepare(zip(requests, isShown).filter { $1 }.map(\.0), within: longestWait / 2)
+        prepare(zip(requests, isShown).filter { !$1 }.map(\.0), until: isLiveScrolling ? scrollWaitEnd : .distantFuture)
+        prepare(zip(requests, isShown).filter { $1 }.map(\.0), until: isLiveScrolling ? scrollWaitEnd : waitEnd())
     }
 
-    /// What takes longer than `seconds` is taken in once it is ready.
-    private func prepare(_ requests: [LayoutRequest], within seconds: Double) {
-        guard !requests.isEmpty else { return }
-        let entries = concurrentMap(requests, for: seconds) {
+    private func prepare(_ requests: [LayoutRequest], until end: DispatchTime) {
+        prepare(requests, until: end, id: \.item.id) {
             $0.prepare()
-        } late: { [weak self] entry in
+        } take: { controller, entries, isLate in
+            if isLate, !controller.isLiveScrolling {
+                controller.keepingLine { controller.take(entries, showsOld: true) }
+            } else {
+                controller.take(entries, showsOld: isLate)
+            }
+        }
+    }
+
+    /// Does `work` for all of `inputs`, and takes what is ready at `end`. What is late is taken in once it is ready. If the
+    /// view moved on before that was begun, it isn't done unless it still shows.
+    private func prepare<Input: Sendable, Output: Sendable>(
+        _ inputs: [Input], until end: DispatchTime, id: @escaping @Sendable (Input) -> String,
+        _ work: @escaping @Sendable (Input) -> Output,
+        take: @escaping @MainActor (_ controller: DisplayController, [Output], _ isLate: Bool) -> Void
+    ) {
+        guard !inputs.isEmpty else { return }
+        let move = moves.load(ordering: .relaxed)
+        let outputs = concurrentMap(inputs, until: end) { [weak self] in
+            self?.moves.load(ordering: .relaxed) == move
+        } _: {
+            work($0)
+        } late: { [weak self] input, output in
             Task { @MainActor in
-                guard let self, self.lateLayouts.remove(entry.itemID) != nil else { return }
+                guard let self, self.lateLayouts.remove(id(input)) != nil else { return }
                 self.updating {
-                    if self.isLiveScrolling {
-                        self.take([entry], showsOld: true)
-                    } else {
-                        self.keepingLine { self.take([entry], showsOld: true) }
-                    }
+                    if let output { take(self, [output], true) }
                     self.requestPlacement()
                     self.requestWork()
                 }
             }
         }
-        for (request, entry) in zip(requests, entries) where entry == nil { lateLayouts.insert(request.item.id) }
-        take(entries.compactMap { $0 })
+        for (input, output) in zip(inputs, outputs) where output == nil { lateLayouts.insert(id(input)) }
+        take(self, outputs.compactMap { $0 }, false)
     }
 
     /// Whether the item at `index` still has to be laid out as it is now. A late one already is being laid out.
@@ -265,6 +289,8 @@ extension DisplayController {
     }
 
     func viewportDidMove(jumped: Bool = false) {
+        scrollWaitEnd = waitEnd()
+        moves.add(1, ordering: .relaxed)
         loadPagesIfNeeded(viewportMoved: true)
         if jumped, configuration.laysOutItems, !isAwaitingInitialAlignment { waitForRest() }
         requestWork()

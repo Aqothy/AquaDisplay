@@ -180,9 +180,13 @@ final class FrameBandDraws {
 
     func add(_ band: DisplayBandLayer, _ raster: BandRaster) { bands.append((band, raster)) }
 
-    func draw() {
-        let bitmaps = concurrentMap(bands.map(\.raster)) { $0.draw() }
-        for (band, bitmap) in zip(bands, bitmaps) { band.layer.show(bitmap) }
+    /// Those that aren't drawn at `end` are drawn in the background, before any that are out of view.
+    func draw(until end: DispatchTime = .distantFuture) {
+        guard !bands.isEmpty else { return }
+        let bitmaps = concurrentMap(bands.map(\.raster), until: end) { .now() < end } _: { $0.draw() } late: { _, _ in }
+        for (band, bitmap) in zip(bands, bitmaps) {
+            if let bitmap { band.layer.show(bitmap) } else { RasterQueue.shared.submit(band.layer, band.raster, distance: 0) }
+        }
         bands = []
     }
 }

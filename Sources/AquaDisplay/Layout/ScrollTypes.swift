@@ -58,6 +58,8 @@ public protocol DisplayViewportHost: AnyObject {
     /// `NSScrollView` live scroll or `UIScrollView.isTracking || isDecelerating`. The host calls
     /// ``DisplayController/liveScrollDidEnd()`` when this turns false.
     var isLiveScrolling: Bool { get }
+    /// How many seconds the display shows a frame.
+    var frameDuration: Double { get }
 }
 
 extension DisplayViewportHost {
@@ -67,6 +69,7 @@ extension DisplayViewportHost {
     public func selectedTextDidChange() {}
     public func stopDeceleration() {}
     public var isLiveScrolling: Bool { false }
+    public var frameDuration: Double { 1 / 60 }
 
     /// The part of the document that is in the view, also under its insets.
     var shownRect: CGRect {

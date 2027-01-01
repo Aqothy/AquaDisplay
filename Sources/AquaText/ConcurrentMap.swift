@@ -1,4 +1,4 @@
-import Dispatch
+package import Dispatch
 import Synchronization
 
 // Maps on every core with the calling thread taking part, for work that has to finish within this frame
@@ -15,23 +15,25 @@ package func concurrentMap<T: Sendable, R>(_ input: [T], _ transform: @Sendable 
     }
 }
 
-/// Does all for `seconds` at most. What takes longer is `nil`, and goes to `late` once it is done, on another thread.
+/// Waits until `end` at most. What takes longer is `nil`, and goes to `late` once it is done, on another thread. What
+/// `isWanted` no longer when it would begin isn't done, and goes there without a result.
 package func concurrentMap<T: Sendable, R: Sendable>(
-    _ input: [T], for seconds: Double, _ transform: @escaping @Sendable (T) -> R, late: @escaping @Sendable (R) -> Void
+    _ input: [T], until end: DispatchTime, isWanted: @escaping @Sendable () -> Bool,
+    _ transform: @escaping @Sendable (T) -> R, late: @escaping @Sendable (T, R?) -> Void
 ) -> [R?] {
     let results = Mutex<[R?]?>(Array(repeating: nil, count: input.count))
     let done = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .userInteractive).async {
         DispatchQueue.concurrentPerform(iterations: input.count) { index in
-            let result = transform(input[index])
+            let result = isWanted() ? transform(input[index]) : nil
             let isLate = results.withLock { results in
                 results?[index] = result
                 return results == nil
             }
-            if isLate { late(result) }
+            if isLate { late(input[index], result) }
         }
         done.signal()
     }
-    _ = done.wait(timeout: .now() + seconds)
+    _ = done.wait(timeout: end)
     return results.withLock { exchange(&$0, with: nil) } ?? []
 }

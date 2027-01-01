@@ -94,6 +94,7 @@
             DisplayRasterizer.colorSpace(isWideGamut: traitCollection.displayGamut == .P3)
         }
         public var isLiveScrolling: Bool { isTracking || isDecelerating }
+        public var frameDuration: Double { 1 / Double(window?.windowScene?.screen.maximumFramesPerSecond ?? 60) }
 
         public override func didMoveToWindow() {
             super.didMoveToWindow()

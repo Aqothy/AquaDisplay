@@ -57,6 +57,7 @@
         private(set) var isWindowOccluded = false
         var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
         public private(set) var isLiveScrolling = false
+        public var frameDuration: Double { 1 / Double(window?.screen?.maximumFramesPerSecond ?? 60) }
         private var isScrollerTracking = false
         // Overridable by tests because synthetic events cannot set NSApplication.currentEvent.
         var currentEvent: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
