@@ -68,5 +68,14 @@ struct LineLimitTests {
         #expect(cutAdjacent.string == "a…")
         #expect(cutAdjacent.lines.count == 1)
         #expect(cutAdjacent.prepared.paragraphs.count == 1)
+
+        // Alone on the first line of a paragraph, "…" is where that paragraph puts it.
+        var centered = StyledText("a\n\nb", font: TextTestFonts.body)
+        centered.paragraphs = [StyledParagraph(start: 0), StyledParagraph(start: 2, alignment: .center)]
+        var expected = StyledText("a\n…", font: TextTestFonts.body)
+        expected.paragraphs = centered.paragraphs
+        let cutCentered = TextLayoutEngine.layout(centered, width: 100).cut(toLines: 2)
+        #expect(cutCentered.string == "a\n…")
+        #expect(cutCentered.lines.map(\.x) == TextLayoutEngine.layout(expected, width: 100).lines.map(\.x))
     }
 }
