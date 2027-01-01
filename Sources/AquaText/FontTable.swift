@@ -62,6 +62,11 @@ final class FontTable: @unchecked Sendable {
         }
     }
 
+    /// For one font. Measuring it takes milliseconds, in which texts in other fonts needn't wait.
+    private final class Slot: Sendable {
+        let table = Mutex<FontTable?>(nil)
+    }
+
     /// Characters, then zeros. Eight bytes at once are quicker to hash.
     typealias Key = SIMD4<UInt64>
     static let maxKeyLength = 16
@@ -69,7 +74,7 @@ final class FontTable: @unchecked Sendable {
     /// About 1 MB for each font at most.
     private static let maxPieces = 4_096
     private static let maxCachedFonts = 128
-    private static let cache = Mutex<[TextFont: FontTable]>([:])
+    private static let cache = Mutex<[TextFont: Slot]>([:])
     private static let printableASCII: Range<UInt16> = 0x20..<0x7F
 
     let font: CTFont
@@ -100,17 +105,23 @@ final class FontTable: @unchecked Sendable {
     func isLetter(_ unit: UInt16) -> Bool { pairs?[unit, 0].isNaN == false || TextLayoutEngine.endsLine(unit) }
 
     /// Another one for the same font once there were too many, so compare their fonts.
-    static func table(for font: TextFont) -> FontTable {
-        cache.withLock { tables in
-            if let table = tables[font] { return table }
-            if tables.count >= maxCachedFonts { tables.removeAll(keepingCapacity: true) }
-            let table = FontTable(font: font.font)
-            tables[font] = table
-            return table
+    static func table(for font: TextFont, measure: (CTFont) -> FontTable = FontTable.init(font:)) -> FontTable {
+        let slot = cache.withLock { slots in
+            if let slot = slots[font] { return slot }
+            if slots.count >= maxCachedFonts { slots.removeAll(keepingCapacity: true) }
+            let slot = Slot()
+            slots[font] = slot
+            return slot
+        }
+        return slot.table.withLock { table in
+            if let table { return table }
+            let measured = measure(font.font)
+            table = measured
+            return measured
         }
     }
 
-    private init(font: CTFont) {
+    init(font: CTFont) {
         self.font = font
         pieces = Mutex([:])
         metrics = LineFontMetrics(

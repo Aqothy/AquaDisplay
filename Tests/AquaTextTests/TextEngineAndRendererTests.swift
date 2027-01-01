@@ -116,6 +116,22 @@ struct TextEngineAndRendererTests {
         #expect(!TextTestRender.pixels(ctx).contains { $0 != 0 })
     }
 
+    @Test func measuringAFontHoldsUpNoOtherFont() {
+        let (new, known) = (TextFont(font: CTFontCreateWithName("Menlo" as CFString, 31.25, nil)), TextTestFonts.code)
+        _ = FontTable.table(for: known)
+        let found = DispatchSemaphore(value: 0)
+        var isHeldUp = true
+        _ = FontTable.table(for: new) { font in
+            DispatchQueue.global().async {
+                _ = FontTable.table(for: known)
+                found.signal()
+            }
+            isHeldUp = found.wait(timeout: .now() + 10) == .timedOut
+            return FontTable(font: font)
+        }
+        #expect(!isHeldUp)
+    }
+
     @Test func edgeCasesRunSliceReuseColoredWideCodeBiDiCaretAndBridge() throws {
         let font = TextTestFonts.body
         let bold = font.with(bold: true, italic: false)
