@@ -187,6 +187,39 @@ struct ItemDrawingTests {
         #expect(!band.isCurrent)
     }
 
+    /// The list follows a reply down as it grows, and draws only the part that is new.
+    @Test func aReplyThatGrowsIsNotDrawnAgain() async throws {
+        struct Reply: DisplayItem {
+            struct Content: DisplayPreparedItem {
+                let size: CGSize, drawings: Gate
+                func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) { drawings.pass() }
+                func unchangedHeight(from previous: any DisplayPreparedItem) -> CGFloat { previous.size.height }
+            }
+            let id = "reply", height: CGFloat, drawings: Gate
+            func isContentEqual(to other: any DisplayItem) -> Bool { (other as? Reply)?.height == height }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+                CGSize(width: constraint.width, height: 1_000)
+            }
+            func prepare(for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?) -> any DisplayPreparedItem {
+                Content(size: CGSize(width: constraint.width, height: height), drawings: drawings)
+            }
+        }
+        let drawings = Gate(isOpen: true)
+        let controller = DisplayController(configuration: DisplayConfiguration(scrollBehavior: .bottomPinned))
+        controller.setItems([Reply(height: 3_000, drawings: drawings)])
+        let rig = HostRig(controller: controller, size: CGSize(width: 400, height: 500))
+        #expect(await rig.settle() == nil)
+        let before = drawings.runs
+        for step in 1...20 {
+            controller.replaceItems(0..<1, with: [Reply(height: 3_000 + CGFloat(step) * 20, drawings: drawings)])
+            rig.layOut()
+        }
+        #expect(await rig.settle() == nil)
+        // The last band each time, and two where the reply reaches into the next one.
+        #expect((20...22).contains(drawings.runs - before))
+        #expect(rig.visibleRect.maxY == 3_400)
+    }
+
     /// The nearest bands are drawn first, and none whose text changed meanwhile.
     @Test func bandsOutOfViewAreDrawnInTheBackground() async throws {
         let raster = BandRaster(

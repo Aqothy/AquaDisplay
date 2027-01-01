@@ -180,21 +180,20 @@
         }
 
         @objc private func windowOcclusionStateDidChange() {
-            guard let window, let clip else { return }
+            guard let window else { return }
             let occluded = !window.occlusionState.contains(.visible)
             guard occluded != isWindowOccluded else { return }
             isWindowOccluded = occluded
             updateFrameLink()
             if occluded {
-                mounter.releaseOffscreen(keeping: clip.documentVisibleRect)
+                mounter.releaseOffscreen(keeping: shownRect)
             } else {
                 placeItemsIfNeeded()
             }
         }
 
         func releaseOffscreenMemory() {
-            guard let clip else { return }
-            mounter.releaseOffscreen(keeping: clip.documentVisibleRect)
+            mounter.releaseOffscreen(keeping: shownRect)
             controller.dropFarPreparedItems()
         }
 
@@ -333,20 +332,17 @@
                 needsLayout = true
                 return
             }
-            guard let clip, mounter.needsPlacement(visible: clip.documentVisibleRect) else {
-                return
-            }
-            placeItems()
+            if mounter.needsPlacement(visible: shownRect) { placeItems() }
         }
 
         private func placeItems() {
-            guard let clip, window != nil, controller.itemWidth > 0 else { return }
+            guard window != nil, controller.itemWidth > 0 else { return }
             // Preparing visible items can resize them, which requests placement again.
             isPlacingItems = true
             defer { isPlacingItems = false }
             updateSelectionColor()
             mounter.keepsPlaceForVoiceOver = mounter.overlayHost.isVoiceOverOn()
-            mounter.place(controller, for: self, visible: clip.documentVisibleRect)
+            mounter.place(controller, for: self)
         }
     }
 

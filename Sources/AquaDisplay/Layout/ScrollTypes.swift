@@ -67,6 +67,11 @@ extension DisplayViewportHost {
     public func selectedTextDidChange() {}
     public func stopDeceleration() {}
     public var isLiveScrolling: Bool { false }
+
+    /// The part of the document that is in the view, also under its insets.
+    var shownRect: CGRect {
+        viewport.map { CGRect(origin: CGPoint(x: 0, y: viewportTop - $0.topInset), size: $0.size) } ?? .null
+    }
 }
 
 /// Scroll-anchoring and live-follow policy for a ``DisplayController``.

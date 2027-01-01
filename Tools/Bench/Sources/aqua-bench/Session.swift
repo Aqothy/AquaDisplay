@@ -39,7 +39,7 @@ import QuartzCore
         guard needsPlacement || mounter.needsPlacement(visible: visibleRect), !c.isUpdating, c.itemWidth > 0 else { return }
         needsPlacement = false
         mounter.invalidate()
-        mounter.place(c, for: self, visible: visibleRect)
+        mounter.place(c, for: self)
     }
 
     func scroll(to top: CGFloat, _ c: DisplayController) {

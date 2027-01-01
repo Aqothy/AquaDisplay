@@ -139,7 +139,7 @@
         }
 
         @objc func releaseOffscreenMemory() {
-            releaseSurfaces(keeping: visibleRect)
+            releaseSurfaces(keeping: shownRect)
             controller.dropFarPreparedItems()
         }
 
@@ -286,7 +286,7 @@
         /// Without waiting for the layout pass, before which they would be laid out in the background too.
         private func prepareItemsInView() {
             guard window != nil else { return }
-            controller.ensureVisibleItemsReady(in: visibleRect)
+            controller.ensureVisibleItemsReady(in: shownRect)
         }
 
         public func setNeedsFrameUpdates(_ needed: Bool) {
@@ -368,18 +368,14 @@
                 setNeedsLayout()
                 return
             }
-            guard mounter.needsPlacement(visible: visibleRect) else { return }
+            guard mounter.needsPlacement(visible: shownRect) else { return }
             placeItems()
-        }
-
-        private var visibleRect: CGRect {
-            CGRect(x: 0, y: contentOffset.y, width: bounds.width, height: bounds.height)
         }
 
         private func placeItems() {
             guard window != nil, controller.itemWidth > 0 else { return }
             matchContentWidth()
-            UIView.performWithoutAnimation { mounter.place(controller, for: self, visible: visibleRect) }
+            UIView.performWithoutAnimation { mounter.place(controller, for: self) }
             contentView.invalidateAccessibilityElements()
             notifySelectionGeometryIfChanged()
         }
