@@ -422,6 +422,10 @@ struct SelectionEditTests {
             #expect(starts.count == 1 && ends.count == 1)
             #expect(starts.allSatisfy { controller.layout.frame(forItemAt: 0).insetBy(dx: 0, dy: -0.01).contains($0.rect) })
             #expect(ends.allSatisfy { controller.layout.frame(forItemAt: 8).insetBy(dx: 0, dy: -0.01).contains($0.rect) })
+            // UIKit puts what belongs to the selection, such as a menu, at its first rectangle.
+            let first = controller.columnSelectionRects(
+                from: TextPosition(itemID: "0", offset: 0), to: TextPosition(itemID: "8", offset: 3), firstOnly: true)
+            #expect(first.first?.rect.isEmpty == false)
         }
     }
 

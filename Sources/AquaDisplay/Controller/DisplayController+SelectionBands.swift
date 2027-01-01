@@ -58,7 +58,7 @@ extension DisplayController {
             guard bottom > top else { return }
             result.append(SelectionBand(rect: CGRect(x: column.minX, y: top, width: column.width, height: bottom - top)))
         }
-        if firstOnly { return result }
+        if firstOnly { return from == nil ? [SelectionBand(rect: column, isStart: true)] : result }
         for index in first...last where !isSelectable(at: index) {
             let gap = layout.frame(forItemAt: index)
             addBand(to: min(gap.minY, bottom))
