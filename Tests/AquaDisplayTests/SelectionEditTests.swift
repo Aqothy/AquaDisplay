@@ -40,6 +40,20 @@ struct SelectionEditTests {
         #expect(host.selectedTextDidChangeCount == 1)
     }
 
+    /// Each layout of the list adds up the heights of all items below the change.
+    @Test func manyItemsChangeInOneLayout() {
+        let (controller, host) = makeController((0..<50).map { TestTextItem(id: "\($0)", text: "Row \($0)") })
+        select(controller, ("10", 0), ("10", 3))
+        var layouts = 0
+        host.onDocumentHeightChange = { _ in layouts += 1 }
+        let new = [40, 3, 10].map { ($0, TestTextItem(id: "\($0)", text: "Row \($0), changed")) }
+        controller.updateItems(new + [(5, TestTextItem(id: "6", text: "Not at 5")), (50, TestTextItem(id: "50", text: "Past the end"))])
+        #expect(layouts == 1)
+        let changed = controller.items.indices.filter { (controller.items[$0] as? TestTextItem)?.text != "Row \($0)" }
+        #expect(changed == [3, 10, 40])
+        #expect(controller.selection?.focus == TextPosition(itemID: "10", offset: 3))
+    }
+
     /// What is selected between the changes of a batch stays, also after one that took the selection away.
     @Test func aBatchKeepsWhatIsSelectedInIt() {
         let (controller, _) = makeController([TestTextItem(id: "a", text: "Alpha beta"), TestTextItem(id: "b", text: "Next")])

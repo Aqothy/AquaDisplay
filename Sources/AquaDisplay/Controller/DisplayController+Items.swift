@@ -168,8 +168,11 @@ extension DisplayController {
         prepared: [String: any DisplayPreparedItem] = [:]
     ) {
         updating {
-            for (index, item) in updates where items.indices.contains(index) && items[index].id == item.id {
-                splice(index..<(index + 1), with: [item], sizes: sizes, prepared: prepared, keepsSizes: true)
+            let updates = updates.filter { items.indices.contains($0.index) && items[$0.index].id == $0.item.id }
+            if let first = updates.map(\.index).min(), let last = updates.map(\.index).max() {
+                var new = Array(items[first...last])
+                for (index, item) in updates { new[index - first] = item }
+                splice(first..<last + 1, with: new, sizes: sizes, prepared: prepared, keepsSizes: true)
             }
             requestWork()
         }
