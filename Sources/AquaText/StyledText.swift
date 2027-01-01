@@ -93,6 +93,18 @@ public struct StyledText: Equatable, Sendable {
         append(string, font: font, style: style)
     }
 
+    /// The text of `prepared` up to `end`, and "…" in the style before it.
+    init(_ prepared: PreparedText, cutAt end: Int) {
+        self.init(existingLinks: prepared.links)
+        (text, length) = (prepared.string.substring(to: end), end)
+        runs = prepared.runs.prefix { $0.range.lowerBound < end }
+        if let last = runs.indices.last { runs[last].range = runs[last].range.lowerBound..<end }
+        paragraphs = prepared.paragraphs.map(\.styled).filter { $0.start <= end }
+        guard var last = runs.last ?? prepared.runs.first else { return }
+        last.style.attachment = nil
+        append("…", font: last.font, style: last.style)
+    }
+
     init(code: String, font: TextFont, tabInterval: CGFloat, colorSpans: [TextColorSpan], defaultColor: TextColor) {
         text = code
         length = code.utf16.count

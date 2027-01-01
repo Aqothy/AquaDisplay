@@ -108,6 +108,23 @@ public struct TextLayout: Sendable {
         return prepared.fit(width: width)
     }
 
+    /// The first `count` lines, the last of which ends with "…" if there is more, as in a label.
+    ///
+    /// What is cut off isn't in ``string`` any more, so keep the text for VoiceOver and for copying.
+    public func cut(toLines count: Int) -> TextLayout {
+        guard count > 0, lines.count > count else { return self }
+        let (last, string) = (lines[count - 1], prepared.string)
+        func cut(at end: Int) -> TextLayout {
+            var end = TextLayoutEngine.clusterRange(in: string, at: end).location
+            while end > last.range.lowerBound, FontTable.isInvisibleAtLineEnd(string.character(at: end - 1)) { end -= 1 }
+            return PreparedText(StyledText(prepared, cutAt: end), options: prepared.options).fit(width: availableWidth)
+        }
+        // There can also be room for the start of the next word.
+        let limit = last.endsWithNewline ? last.range.upperBound : lines[count].range.upperBound
+        let tooFar = (last.range.lowerBound + 1..<limit + 1).partitionPoint { cut(at: $0).lines.count > count }
+        return cut(at: tooFar - 1)
+    }
+
     /// Returns the half-open index range of ``lines`` overlapping the vertical interval `minY..<maxY`.
     public func lineIndices(overlapping minY: CGFloat, _ maxY: CGFloat) -> Range<Int> {
         let low = firstLine { $0.bottom > minY }
