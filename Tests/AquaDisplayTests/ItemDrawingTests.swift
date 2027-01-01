@@ -561,5 +561,10 @@ struct ItemDrawingTests {
         layer.drawBands(in: CGRect(x: 0, y: 9_400, width: 300, height: 1_800), visible: deepVisible)
         #expect(selLayer.frame == CGRect(x: 0, y: 9_400, width: 300, height: 1_800))
         #expect(selLayer.path?.isEmpty == false)
+
+        // Nothing sticks out of an item that got narrower.
+        layer.frame.size.width = 200
+        layer.drawBands(in: deepVisible, visible: CGRect(x: 0, y: 10_000, width: 200, height: 600))
+        #expect(selLayer.frame.width == 200)
     }
 }

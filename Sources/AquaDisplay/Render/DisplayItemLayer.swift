@@ -144,7 +144,7 @@ final class DisplayItemLayer: CALayer {
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
         let shown = visible.intersection(bounds)
-        if !shown.isEmpty, !selectionRect.contains(shown) {
+        if !shown.isEmpty, !selectionRect.contains(shown) || !bounds.contains(selectionRect) {
             selectionRect = visible.insetBy(dx: -visible.width, dy: -visible.height).intersection(bounds)
             drawSelection()
         }
