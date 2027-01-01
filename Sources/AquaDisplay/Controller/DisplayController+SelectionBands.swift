@@ -43,24 +43,25 @@ extension DisplayController {
             let line = from.mixedLine?.range == to.mixedLine?.range ? from.mixedLine : nil
             return bands(band, on: line, to: to.hasLineBreak ? [to.x] : [], startX: from.x, endX: to.x, isRightToLeft: from.isRightToLeft)
         }
-        var result: [SelectionBand] = []
+        // UIKit would put a handle that has no place, as its item isn't laid out, on all of the first or last band.
+        let ending = layout.frame(forItemAt: last)
+        var result = [SelectionBand(rect: CGRect(origin: column.origin, size: .zero), isStart: true)]
         if let from {
             let edge = from.isRightToLeft ? column.minX : column.maxX
             let band = CGRect(
                 x: min(from.x, edge), y: from.caret.minY, width: abs(edge - from.x), height: from.caret.height)
             result = bands(band, on: from.mixedLine, to: [edge], startX: from.x, isRightToLeft: from.isRightToLeft)
         }
-        let bottom = to?.caret.minY ?? layout.frame(forItemAt: last).maxY
+        let bottom = to?.caret.minY ?? ending.maxY
         var top = from?.caret.maxY ?? column.minY
         func addBand(to bottom: CGFloat) {
             guard bottom > top else { return }
             result.append(SelectionBand(rect: CGRect(x: column.minX, y: top, width: column.width, height: bottom - top)))
         }
-        if firstOnly, !result.isEmpty { return result }
+        if firstOnly { return result }
         for index in first...last where !isSelectable(at: index) {
             let gap = layout.frame(forItemAt: index)
             addBand(to: min(gap.minY, bottom))
-            if firstOnly, !result.isEmpty { return result }
             top = max(top, gap.maxY)
         }
         addBand(to: bottom)
@@ -69,6 +70,8 @@ extension DisplayController {
             let band = CGRect(x: min(to.x, edge), y: to.caret.minY, width: abs(edge - to.x), height: to.caret.height)
             result += bands(
                 band, on: to.mixedLine, to: to.hasLineBreak ? [edge, to.x] : [edge], endX: to.x, isRightToLeft: to.isRightToLeft)
+        } else {
+            result.append(SelectionBand(rect: CGRect(x: ending.maxX, y: ending.maxY, width: 0, height: 0), isEnd: true))
         }
         return result
     }

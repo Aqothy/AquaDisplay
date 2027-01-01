@@ -640,16 +640,6 @@ struct DisplayControllerTests {
         #expect(!controller.hasMeasuredSizes && controller.preparedEntry(forItemAt: 0)?.key != controller.currentKey(forItemAt: 0))
     }
 
-    @Test func selectionEndsThatAreNotPreparedHaveNoHandles() {
-        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
-        controller.setViewportWidth(436)
-        controller.setItems((0..<4).map { TestTextItem(id: "p\($0)", text: "Card \($0)") })
-        for index in 1...2 { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
-        let bands = controller.columnSelectionRects(
-            from: TextPosition(itemID: "p0", offset: 0), to: TextPosition(itemID: "p3", offset: 4))
-        #expect(!bands.isEmpty && bands.allSatisfy { !$0.isStart && !$0.isEnd })
-    }
-
     @Test func streamingMomentumCreditReattachesOnDownwardFlingOnly() {
         let config = DisplayConfiguration(
             layout: ListLayout(maxWidth: 760, horizontalPadding: 16),

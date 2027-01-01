@@ -409,6 +409,22 @@ struct SelectionEditTests {
         }
     }
 
+    /// UIKit makes a handle as tall as the rectangle that it is on. Without one of its own, where an end isn't laid out,
+    /// that was all of the selection.
+    @Test func handlesAreOnTheirItemsAlsoBeforeTheseAreLaidOut() throws {
+        let controller = DisplayController(configuration: DisplayConfiguration(laysOutItems: false))
+        controller.setViewportWidth(300)
+        controller.setItems((0..<9).map { TextItem(id: "\($0)", text: "Row \($0)") })
+        for laidOut in [[4], [0, 4], [4, 8], [0, 4, 8]] {
+            for index in laidOut { controller.storePreparedItem(controller.layoutRequest(forItemAt: index).prepare()) }
+            let bands = controller.columnSelectionRects(from: TextPosition(itemID: "0", offset: 0), to: TextPosition(itemID: "8", offset: 3))
+            let (starts, ends) = (bands.filter(\.isStart), bands.filter(\.isEnd))
+            #expect(starts.count == 1 && ends.count == 1)
+            #expect(starts.allSatisfy { controller.layout.frame(forItemAt: 0).insetBy(dx: 0, dy: -0.01).contains($0.rect) })
+            #expect(ends.allSatisfy { controller.layout.frame(forItemAt: 8).insetBy(dx: 0, dy: -0.01).contains($0.rect) })
+        }
+    }
+
     /// Nothing on a line is highlighted when the selection ends where that line starts.
     @Test(arguments: [19, 40])
     func aLineAfterTheSelectionStaysPlain(end: Int) throws {
