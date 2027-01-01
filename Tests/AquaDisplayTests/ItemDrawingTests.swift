@@ -72,7 +72,7 @@ struct ItemDrawingTests {
 
     /// A scroll that goes on frees the sizes that no band needs any more.
     @Test func spareBitmapsThatNobodyTakesAreFreed() throws {
-        let (spare, space, start) = (SpareBitmaps(), CGColorSpace.standard, ContinuousClock.now)
+        let (spare, space, start) = (SpareBitmaps(), DisplayRasterizer.defaultColorSpace, ContinuousClock.now)
         spare.add(try #require(BandBitmap(width: 128, height: 128, space)), at: start)
         spare.add(try #require(BandBitmap(width: 256, height: 128, space)), at: start + .seconds(1))
         #expect(spare.take(width: 128, height: 128, space) == nil)

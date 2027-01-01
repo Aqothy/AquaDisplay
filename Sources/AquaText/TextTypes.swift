@@ -171,7 +171,6 @@ public struct TextLine: Equatable, Sendable {
     public let top: CGFloat
     /// Baseline y-coordinate measured from the layout's top edge, in points.
     public let baseline: CGFloat
-    public let height: CGFloat
     /// Leading x-coordinate of the line's glyphs, including indent and alignment offset.
     public let x: CGFloat
     /// Visible width in points, excluding trailing whitespace.
@@ -180,14 +179,23 @@ public struct TextLine: Equatable, Sendable {
     /// needs no Core Text, which takes half a second for a line of 1 MB.
     let columnWidth: CGFloat
     // Small, as a live resize makes all lines of a long paragraph again in every frame.
+    let packedHeight: Float
+    let packedGapAbove: Float
+    let packedParagraphIndex: Int32
     let start: Int32
     let end: Int32
+    public let isParagraphStart: Bool
     let endsWithNewline: Bool
     let hasInlineDecorations: Bool
     /// Whether the text line that it is in runs from right to left.
     let bidiIsRTL: Bool
 
+    public var height: CGFloat { CGFloat(packedHeight) }
     public var bottom: CGFloat { top + height }
+    /// The space between it and the line above.
+    public var gapAbove: CGFloat { CGFloat(packedGapAbove) }
+    /// Its place in ``PreparedText/paragraphs``.
+    public var paragraphIndex: Int { Int(packedParagraphIndex) }
     /// UTF-16 code unit range in ``PreparedText/text`` covered by this line.
     public var range: Range<Int> { Int(start)..<Int(end) }
 }

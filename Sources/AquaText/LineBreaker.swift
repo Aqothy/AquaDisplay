@@ -341,8 +341,9 @@ struct LineBreaker {
             options.wraps ? 0 : size.columnWidth ?? addUp(range, room: .infinity)?.line.size.columnWidth ?? 0
         lines.append(
             TextLine(
-                top: top, baseline: baseline, height: height, x: x, width: size.width, columnWidth: columnWidth,
-                start: Int32(range.lowerBound), end: Int32(range.upperBound), endsWithNewline: endsLine(range.upperBound),
+                top: top, baseline: baseline, x: x, width: size.width, columnWidth: columnWidth,
+                packedHeight: Float(height), packedGapAbove: Float(gap), packedParagraphIndex: Int32(paragraphIndex),
+                start: Int32(range.lowerBound), end: Int32(range.upperBound), isParagraphStart: isFirst, endsWithNewline: endsLine(range.upperBound),
                 hasInlineDecorations: paragraph.hasInlineDecorations, bidiIsRTL: isRTL))
     }
 
