@@ -63,26 +63,57 @@ final class SpareBitmaps: Sendable {
 
     private struct State {
         var bitmaps: [(bitmap: BandBitmap, added: ContinuousClock.Instant)] = []
-        var removal: Task<Void, Never>?
+        var bytes = 0
+        var isSweeping = false
     }
     private let state = Mutex(State())
 
     /// Frees those that nobody took for a while. Without this, a scroll fills `maxBytes` with sizes that no band needs.
     func add(_ bitmap: BandBitmap, at now: ContinuousClock.Instant = .now) {
-        state.withLock { state in
+        let (evicted, startSweep) = state.withLock { state -> ([BandBitmap], Bool) in
             state.bitmaps.append((bitmap, now))
-            var bytes = state.bitmaps.reduce(0) { $0 + $1.bitmap.surface.allocationSize }
-            while let oldest = state.bitmaps.first, bytes > Self.maxBytes || oldest.added < now - Self.maxAge {
-                bytes -= state.bitmaps.removeFirst().bitmap.surface.allocationSize
-            }
-            state.removal?.cancel()
-            state.removal = Task.detached(priority: .utility) { [self] in
-                if (try? await Task.sleep(for: Self.maxAge)) != nil { removeAll() }
+            state.bytes += bitmap.surface.allocationSize
+            let evicted = Self.dropOld(from: &state, before: now - Self.maxAge, limit: Self.maxBytes)
+            let startSweep = !state.isSweeping && !state.bitmaps.isEmpty
+            if startSweep { state.isSweeping = true }
+            return (evicted, startSweep)
+        }
+        if !evicted.isEmpty { Task.detached(priority: .utility) { _ = evicted } }
+        guard startSweep else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            while let next = self?.nextExpiry() {
+                try? await Task.sleep(until: next)
+                let expired = self?.state.withLock { Self.dropOld(from: &$0, before: .now - Self.maxAge, limit: Self.maxBytes) }
+                _ = expired
             }
         }
     }
 
-    func removeAll() { state.withLock { $0.bitmaps = [] } }
+    private func nextExpiry() -> ContinuousClock.Instant? {
+        state.withLock { state in
+            if let oldest = state.bitmaps.first { return oldest.added + Self.maxAge }
+            state.isSweeping = false
+            return nil
+        }
+    }
+
+    private static func dropOld(from state: inout State, before cutoff: ContinuousClock.Instant, limit: Int) -> [BandBitmap] {
+        var evicted: [BandBitmap] = []
+        while let oldest = state.bitmaps.first, state.bytes > limit || oldest.added <= cutoff {
+            let old = state.bitmaps.removeFirst().bitmap
+            state.bytes -= old.surface.allocationSize
+            evicted.append(old)
+        }
+        return evicted
+    }
+
+    func removeAll() {
+        let evicted = state.withLock { state -> [BandBitmap] in
+            state.bytes = 0
+            return exchange(&state.bitmaps, with: []).map(\.bitmap)
+        }
+        if !evicted.isEmpty { Task.detached(priority: .utility) { _ = evicted } }
+    }
 
     /// A spare one that the window server doesn't show any more. What it showed is still in it.
     func take(width: Int, height: Int, _ colorSpace: CGColorSpace) -> BandBitmap? {
@@ -90,7 +121,11 @@ final class SpareBitmaps: Sendable {
             state.bitmaps.lastIndex {
                 $0.bitmap.surface.width == width && $0.bitmap.surface.height == height && $0.bitmap.colorSpace == colorSpace
                     && !$0.bitmap.surface.isInUse
-            }.map { state.bitmaps.remove(at: $0).bitmap }
+            }.map { index in
+                let bitmap = state.bitmaps.remove(at: index).bitmap
+                state.bytes -= bitmap.surface.allocationSize
+                return bitmap
+            }
         }
     }
 }
@@ -157,6 +192,9 @@ final class FrameBandDraws {
 final class RasterQueue {
     static let shared = RasterQueue()
 
+    private let spare: SpareBitmaps
+    init(spare: SpareBitmaps = .shared) { self.spare = spare }
+
     private struct Job {
         weak var band: DisplayBandLayer?
         let generation: Int
@@ -183,9 +221,12 @@ final class RasterQueue {
         waiting.removeFirst(drawing.count)
         let rasters = drawing.map(\.raster)
         guard !rasters.isEmpty else { return }
+        let spare = spare
         Task {
-            let bitmaps = await Task.detached(priority: .userInitiated) { concurrentMap(rasters) { $0.draw() } }.value
-            for (job, bitmap) in zip(drawing, bitmaps) where job.isWanted { job.band?.show(bitmap) }
+            let bitmaps = await Task.detached(priority: .userInitiated) { concurrentMap(rasters) { $0.draw(reusing: spare) } }.value
+            for (job, bitmap) in zip(drawing, bitmaps) {
+                if job.isWanted { job.band?.show(bitmap) } else if let bitmap { spare.add(bitmap) }
+            }
             drawing = []
             drawNearest()
         }

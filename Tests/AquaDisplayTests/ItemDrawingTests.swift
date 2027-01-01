@@ -98,6 +98,19 @@ struct ItemDrawingTests {
         #expect(take() == nil)
     }
 
+    @Test func discardedBackgroundBandBitmapReturnsToSpareBitmaps() async throws {
+        let (spare, space) = (SpareBitmaps(), DisplayRasterizer.defaultColorSpace)
+        let queue = RasterQueue(spare: spare)
+        let band = DisplayBandLayer()
+        let rect = CGRect(x: 0, y: 0, width: 160, height: 90)
+        let raster = BandRaster(
+            content: Red(size: rect.size), appearance: .testAppearance, rect: rect, scale: 2, colorSpace: space)
+        queue.submit(band, raster, distance: 0)
+        band.invalidate()
+        try await TestImageHelpers.waitUntil { !queue.isDrawing }
+        #expect(spare.take(width: 384, height: 256, space) != nil)
+    }
+
     private func preparedParagraph(_ text: String, version: Int) -> PreparedEntry {
         let context = DisplayContext(appearance: .testAppearance)
         let item = TestTextItem(id: "row", text: text)
