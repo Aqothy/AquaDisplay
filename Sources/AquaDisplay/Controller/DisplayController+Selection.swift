@@ -351,7 +351,12 @@ extension DisplayController {
                 let point = CGPoint(x: start.minX, y: y)
                 guard let index = layout.indexClosest(to: point) else { return nil }
                 let (id, length) = (items[index].id, selectableLength(ofItemAt: index))
-                if let length, preparedCache[id] == nil { return TextPosition(itemID: id, offset: isUp ? length : 0) }
+                guard let length else {
+                    let frame = layout.frame(forItemAt: index)
+                    y = isUp ? frame.minY + 0.5 : frame.maxY - 0.5
+                    continue
+                }
+                if preparedCache[id] == nil { return TextPosition(itemID: id, offset: isUp ? length : 0) }
                 guard
                     let hit = length == 0
                         ? TextPosition(itemID: id, offset: 0) : textPosition(atDocumentPoint: point)
