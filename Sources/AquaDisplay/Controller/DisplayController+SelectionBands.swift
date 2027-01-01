@@ -78,23 +78,22 @@ extension DisplayController {
         _ position: TextPosition, in selected: Range<Int>, column: CGRect, isEnd: Bool = false
     ) -> SelectionEnd? {
         guard let index = itemIndex.index(for: position.itemID),
-            let (content, dx, region) = selectableContent(ofItemAt: index),
-            var caret = caretRect(at: position.offset, ofItemAt: index, in: content, dx: dx)
+            let text = textContent(ofItemAt: index), var caret = caretRect(for: position)
         else { return nil }
         var (offset, hasLineBreak) = (position.offset, false)
         // Where a line starts, nothing on it is selected, and the selection ends on the line before.
-        if isEnd, !selected.isEmpty, let end = content.lineEnd(at: offset) {
+        if isEnd, !selected.isEmpty, let end = text.content.lineEnd(at: offset) {
             offset -= 1
-            caret = end.caret.offsetBy(dx: dx, dy: layout.frame(forItemAt: index).minY)
+            caret = end.caret.offsetBy(dx: text.origin.x, dy: text.origin.y)
             hasLineBreak = end.hasLineBreak
         }
-        let isRightToLeft = content.isRightToLeft(at: offset)
+        let isRightToLeft = text.content.isRightToLeft(at: offset)
         let x = hasLineBreak ? (isRightToLeft ? column.minX : column.maxX) : min(max(caret.minX, column.minX), column.maxX)
-        let shown = region ?? column
+        let shown = text.region ?? column
         return SelectionEnd(
             caret: caret, x: x, isRightToLeft: isRightToLeft,
-            mixedLine: content.mixedLine(at: offset, selected: selected)?.shifted {
-                min(max($0 + dx, shown.minX), shown.maxX)
+            mixedLine: text.content.mixedLine(at: offset, selected: selected)?.shifted {
+                min(max($0 + text.origin.x, shown.minX), shown.maxX)
             },
             hasLineBreak: hasLineBreak)
     }
@@ -133,7 +132,7 @@ extension DisplayController {
 
     /// Whether the paragraph at `position` runs from right to left.
     func isRightToLeft(at position: TextPosition) -> Bool {
-        itemIndex.index(for: position.itemID).flatMap { selectableContent(ofItemAt: $0) }?
+        itemIndex.index(for: position.itemID).flatMap(textContent)?
             .content.isRightToLeft(at: position.offset) ?? false
     }
 }

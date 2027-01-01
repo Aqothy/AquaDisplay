@@ -103,9 +103,7 @@ extension DisplayController {
 
     /// The parts of its lines that a link, or other text, covers, in document coordinates.
     func textRects(_ range: Range<Int>, inItem id: String) -> [CGRect] {
-        guard let index = itemIndex.index(for: id) else { return [] }
-        return selectionRects(
-            inItemAt: index, start: (index, range.lowerBound), end: (index, range.upperBound))
+        selectionRects(from: TextPosition(itemID: id, offset: range.lowerBound), to: TextPosition(itemID: id, offset: range.upperBound))
     }
 
     private func nearestAccessibleItem(from start: Int, step: Int) -> AccessibleItem? {

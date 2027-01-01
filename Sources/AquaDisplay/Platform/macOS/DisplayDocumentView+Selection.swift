@@ -191,7 +191,7 @@
             }
             let hasSelection =
                 controller.hasNonEmptySelection
-                && (isOnText || linkURL == nil && isPointNearSelection(point))
+                && (isOnText || linkURL == nil && controller.hasSelectionRect(near: point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
             func add(_ action: DisplayMenuAction) {
@@ -359,17 +359,9 @@
 
         /// Whether the character at `point` is selected, or a highlight is close enough to be meant.
         private func isSelected(at point: CGPoint) -> Bool {
-            if let ends = controller.orderedSelection(), let position = characterPosition(at: point),
-                let index = controller.itemIndex.index(for: position.itemID),
-                (index, position.offset) >= ends.start, (index, position.offset) < ends.end
-            {
-                return true
-            }
-            return isPointNearSelection(point)
-        }
-
-        private func isPointNearSelection(_ point: CGPoint) -> Bool {
-            controller.hasSelectionRect(near: point)
+            guard let position = characterPosition(at: point), let index = controller.itemIndex.index(for: position.itemID)
+            else { return false }
+            return controller.selectedRange(inItemAt: index)?.contains(position.offset) == true || controller.hasSelectionRect(near: point)
         }
     }
 
