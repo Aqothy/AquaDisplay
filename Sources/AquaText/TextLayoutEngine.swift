@@ -53,13 +53,7 @@ public enum TextLayoutEngine {
     // Matches Apple's composed character sequences plus UAX #29 GB3 (CR x LF) and GB4 controls.
     /// Returns whether UTF-16 offset `index` begins a grapheme cluster boundary in `string`.
     package static func startsCluster(_ string: NSString, at index: Int) -> Bool {
-        if index == 0 { return true }
-        let prev = string.character(at: index - 1)
-        if prev == 0x0D, index < string.length, string.character(at: index) == 0x0A {
-            return false
-        }
-        return endsCluster(prev)
-            || CFStringGetRangeOfComposedCharactersAtIndex(string, index).location == index
+        clusterRange(in: string, at: index).location == index
     }
 
     /// Returns the UTF-16 range of the grapheme cluster containing `index` in `string`.
