@@ -139,21 +139,14 @@ final class FontTable: @unchecked Sendable {
         letterWidths = [CGFloat](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + widths + [0]
         let first = widths[0]
         columnWidth = hasAll && first > 0 && widths.allSatisfy { abs($0 - first) <= 0.01 } ? first : 0
-        let measured = hasAll ? Self.measurePairs(of: font, glyphs, widths) : nil
-        pairs = hasAll && columnWidth > 0 ? Pairs(columnWidth) : measured
-        letterGlyphs = measured.map { _ in [CGGlyph](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + glyphs }
+        pairs = hasAll ? Self.measurePairs(of: font, glyphs, widths) : nil
+        letterGlyphs = pairs.map { _ in [CGGlyph](repeating: 0, count: Int(Self.printableASCII.lowerBound)) + glyphs }
     }
 
     /// How wide Core Text sets each ASCII character before each other one. Every pair is measured once, as Core Text looks
     /// through all the kerning of the system's font for each letter.
     struct Pairs {
-        private var widths: [CGFloat]
-
-        init(_ width: CGFloat? = nil) {
-            widths = Array(repeating: .nan, count: 0x80 * 0x80)
-            guard let width else { return }
-            for letter in printableASCII { for next in [0, 0x0D] + printableASCII { set(letter, next, width) } }
-        }
+        private var widths = Array(repeating: CGFloat.nan, count: 0x80 * 0x80)
 
         /// `next` is 0 for none. Not a number if the width also depends on other characters.
         subscript(letter: UInt16, next: UInt16) -> CGFloat {
