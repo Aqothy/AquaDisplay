@@ -102,7 +102,7 @@ final class ListController: UIViewController {
             controller.jumpToEnd()
         }
         for (index, name) in Self.modes.enumerated() {
-            let button = UIButton(frame: CGRect(x: 20 + index * 37, y: 50, width: 34, height: 20))
+            let button = UIButton(frame: CGRect(x: 10 + index * 32, y: 50, width: 30, height: 20))
             button.accessibilityIdentifier = name
             button.addAction(
                 UIAction { [weak self] _ in

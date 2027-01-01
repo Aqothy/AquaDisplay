@@ -58,6 +58,8 @@
         weak var list: DisplayScrollView?
 
         private(set) var isApplyingSystemSelection = false
+        /// What the menu of a long press is for.
+        var menuPlace: DisplayController.MenuPlace?
         var itemElements: [String: DisplayAccessibilityRow] = [:]
         private var cachedAccessibilityElements: [Any]?
         var onAccessibleElementsChange = { UIAccessibility.post(notification: .layoutChanged, argument: nil) }

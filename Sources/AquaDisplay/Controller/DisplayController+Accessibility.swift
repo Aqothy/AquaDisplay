@@ -79,26 +79,10 @@ extension DisplayController {
     /// other styles is one link.
     func links(inItemAt index: Int) -> [(range: Range<Int>, text: String, url: URL)] {
         guard let item = currentSelectablePrepared(id: items[index].id, at: index) else { return [] }
-        let segments = item.textSegments
-        guard segments.contains(where: { !$0.layout.links.isEmpty }) else { return [] }
+        let links = item.linkRanges
+        guard !links.isEmpty else { return [] }
         let read = ReadText(item)
-        var found: [(range: Range<Int>, text: String, url: URL)] = []
-        for segment in segments {
-            var ranges: [(link: Int, range: Range<Int>)] = []
-            for run in segment.layout.prepared.runs {
-                guard let link = run.style.linkIndex, segment.layout.links.indices.contains(link) else { continue }
-                if let last = ranges.last, last.link == link, last.range.upperBound == run.range.lowerBound {
-                    ranges[ranges.count - 1].range = last.range.lowerBound..<run.range.upperBound
-                } else {
-                    ranges.append((link, run.range))
-                }
-            }
-            for (link, range) in ranges {
-                let own = range.lowerBound + segment.start..<range.upperBound + segment.start
-                found.append((own, (read.text as NSString).substring(with: read.range(of: own)), segment.layout.links[link]))
-            }
-        }
-        return found
+        return links.map { ($0.range, (read.text as NSString).substring(with: read.range(of: $0.range)), $0.url) }
     }
 
     /// The parts of its lines that a link, or other text, covers, in document coordinates.

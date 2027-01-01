@@ -15,6 +15,7 @@
             guard let list, let place = controller?.menuPlace(at: location) else { return nil }
             let actions = list.menuActions(on: place)
             guard !actions.isEmpty else { return nil }
+            menuPlace = place
             return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: actions.map(UIAction.init)) })
         }
 
@@ -22,9 +23,9 @@
             _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
             highlightPreviewForItemWithIdentifier identifier: any NSCopying
         ) -> UITargetedPreview? {
-            guard let list, let place = controller?.menuPlace(at: interaction.location(in: self)) else { return nil }
+            guard let list, let place = menuPlace else { return nil }
             // The view itself would take all other rows along. What is off screen has nothing to show.
-            let rects = place.rects.map { $0.intersection(list.bounds) }
+            let rects = place.rects(in: list.bounds)
             let box = rects.reduce(CGRect.null) { $0.union($1) }
             guard !box.isEmpty, let snapshot = resizableSnapshotView(from: box, afterScreenUpdates: false, withCapInsets: .zero)
             else { return nil }

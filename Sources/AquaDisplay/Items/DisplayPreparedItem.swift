@@ -183,6 +183,22 @@ extension SelectablePreparedItem {
         }
     }
 
+    /// The links in its text in reading order. One with parts in other styles is one link.
+    var linkRanges: [(range: Range<Int>, url: URL)] {
+        textSegments.flatMap { segment in
+            var ranges: [(link: Int, range: Range<Int>)] = []
+            for run in segment.layout.prepared.runs {
+                guard let link = run.style.linkIndex, segment.layout.links.indices.contains(link) else { continue }
+                if let last = ranges.last, last.link == link, last.range.upperBound == run.range.lowerBound {
+                    ranges[ranges.count - 1].range = last.range.lowerBound..<run.range.upperBound
+                } else {
+                    ranges.append((link, run.range))
+                }
+            }
+            return ranges.map { ($0.range.lowerBound + segment.start..<$0.range.upperBound + segment.start, segment.layout.links[$0.link]) }
+        }
+    }
+
     /// Returns the link URL at `point` (in item coordinates), or `nil` if no link covers `point`.
     public func link(at point: CGPoint) -> URL? {
         textSegments.lazy.filter { $0.hitRect?.contains(point) ?? true }.compactMap { $0.layout.link(at: $0.local(point)) }.first

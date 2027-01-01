@@ -397,8 +397,12 @@ extension DisplayController {
     }
 
     private func selectionRects(inItemAt index: Int, from start: TextPlace, to end: TextPlace) -> [CGRect] {
-        guard let text = textContent(ofItemAt: index), let part = part(ofItemAt: index, from: start, to: end), !part.isEmpty
-        else { return [] }
+        part(ofItemAt: index, from: start, to: end).map { rects(of: $0, inItemAt: index) } ?? []
+    }
+
+    /// Where `part` of the text of the item at `index` is, line by line, also of an item that can't be selected.
+    func rects(of part: Range<Int>, inItemAt index: Int) -> [CGRect] {
+        guard let text = textContent(ofItemAt: index), !part.isEmpty else { return [] }
         let rects = text.content.selectionRects(for: part).map { $0.offsetBy(dx: text.origin.x, dy: text.origin.y) }
         guard let region = text.region else { return rects }
         return rects.map { $0.intersection(region) }.filter { $0.width > 0 }

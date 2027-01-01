@@ -61,6 +61,24 @@ struct ReaderInputTests {
         #expect(rig.opened == before)
     }
 
+    /// Text with links that can't be selected, as an app's own item can be.
+    private struct Bubble: SelectableDisplayItem {
+        var item: TextItem
+        var id: String { item.id }
+        var isSelectable: Bool { false }
+        func isContentEqual(to other: any DisplayItem) -> Bool { (other as? Self)?.item.isContentEqual(to: item) == true }
+        func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
+            item.estimatedSize(for: constraint, context: context)
+        }
+        func prepare(
+            for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+        ) -> any DisplayPreparedItem {
+            item.prepare(for: constraint, context: context, previous: previous)
+        }
+        func selectableText(context: DisplayContext) -> String? { nil }
+        func selectableUTF16Length(context: DisplayContext) -> Int? { nil }
+    }
+
     /// A link, an image, and any item that the app gives one have a menu, all over and nowhere else.
     @Test
     func anythingCanHaveAMenu() async throws {
@@ -68,8 +86,10 @@ struct ReaderInputTests {
         var text = StyledText("Read ", font: .system(size: 14))
         text.append("the long docs that go on over two or three lines", font: .system(size: 14), style: TextRunStyle(linkIndex: text.link(docs)))
         text.append(" now", font: .system(size: 14))
-        var bubble = TextItem(id: "bubble", text: "Mine", insets: DisplayEdgeInsets(horizontal: 8, vertical: 8))
-        (bubble.isSelectable, bubble.backgroundColor, bubble.cornerRadius) = (false, .secondary, 12)
+        var mine = StyledText("Mine ", font: .system(size: 14))
+        mine.append("link", font: .system(size: 14), style: TextRunStyle(linkIndex: mine.link(docs)))
+        var bubble = Bubble(item: TextItem(id: "bubble", styledText: mine, insets: DisplayEdgeInsets(horizontal: 8, vertical: 8)))
+        (bubble.item.backgroundColor, bubble.item.cornerRadius) = (.secondary, 12)
         let image = ImageItem(
             id: "image", source: .key(DisplayImageKey("x")), sizing: .aspectRatio(2), insets: DisplayEdgeInsets(horizontal: 20, vertical: 10),
             cornerRadius: 5)
@@ -91,7 +111,9 @@ struct ReaderInputTests {
             let titles = place.map { rig.view.menuActions(on: $0).map(\.title) } ?? []
             if isLink {
                 #expect(titles == ["Open Link", "Copy Link"])
-                #expect(place?.rects == link)
+                // Also in an item that can't be selected.
+                #expect(place?.target.itemID == "bubble" ? place?.rects.count == 1 : place?.rects == link)
+                #expect(place?.rects.contains { $0.contains(point) } == true)
             } else if controller.layout.frame(forItemAt: 1).contains(point) {
                 #expect(titles == ["bubble"] && place?.cornerRadius == 12)
             } else if imageFrame.contains(point) {
@@ -108,10 +130,34 @@ struct ReaderInputTests {
                 #expect((menu?.items.contains { $0.title == "Look Up" } == true) == controller.isOnText(at: point))
                 controller.setSelection(nil)
             #endif
-            seen.formUnion(titles)
+            // UIKit lifts what shows of it, such as some lines of a link.
+            let edge = CGFloat.random(in: point.y - 30...point.y, using: &rng)
+            let shown = place?.rects(in: CGRect(x: 0, y: edge, width: 220, height: 40)) ?? []
+            #expect(place == nil || !shown.isEmpty && shown.allSatisfy { !$0.isEmpty && $0.minY >= edge && $0.maxY <= edge + 40 })
+            seen.formUnion(isLink ? ["link in \(place?.target.itemID ?? "")"] : titles)
         }
-        #expect(seen == ["Open Link", "Copy Link", "bubble", "image", "image slot", "table"])
+        #expect(seen == ["link in text", "link in bubble", "bubble", "image", "image slot", "table"], "\(seen)")
+        // While new text is laid out, what shows is still there to press.
+        let onLink = CGPoint(x: link[0].midX, y: link[0].midY)
+        controller.updating {
+            controller.updateItems([(0, TextItem(id: "text", text: "Other"))])
+            #expect(controller.menuPlace(at: onLink)?.rects == link)
+        }
     }
+
+    #if os(macOS)
+        /// Text with a menu of its own still has that of the selection, all over the highlight.
+        @Test
+        func aHighlightHasItsMenuWhereTheItemHasOneToo() async throws {
+            let rig = await Self.makeRig([TextItem(id: "text", text: "One\n\nTwo")])
+            defer { rig.detach() }
+            rig.view.itemMenu = { _ in [DisplayMenuAction(title: "Reply") {}] }
+            rig.controller.selectAll()
+            let blank = try #require(rig.controller.caretRect(for: TextPosition(itemID: "text", offset: 4)))
+            let menu = rig.view.menu(for: try Self.event(.rightMouseDown, at: CGPoint(x: blank.minX + 1, y: blank.midY), in: rig))
+            #expect(menu?.items.map(\.title).contains("Reply") == true && menu?.items.map(\.title).contains("Copy") == true)
+        }
+    #endif
 
     /// How much longer the random tests run than while you edit, as `verify.sh` does under Address Sanitizer. On iOS
     /// always, as only these tests drive its view, and none of them run while you edit.

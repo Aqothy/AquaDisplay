@@ -189,9 +189,7 @@
             if isOnText, !isSelected(at: point) {
                 controller.setSelection(wordRange(at: point))
             }
-            let hasSelection =
-                controller.hasNonEmptySelection
-                && (isOnText || itemActions.isEmpty && controller.hasSelectionRect(near: point))
+            let hasSelection = controller.hasNonEmptySelection && (isOnText || controller.hasSelectionRect(near: point))
             guard !itemActions.isEmpty || hasSelection else { return nil }
             let menu = NSMenu()
             func add(_ action: DisplayMenuAction) {
