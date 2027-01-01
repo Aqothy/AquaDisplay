@@ -11,13 +11,15 @@ import Synchronization
 final class LineShaper: @unchecked Sendable {
     /// Core Text goes through all of the text for each line, and takes far longer for long text in some scripts.
     static let maxLength = 2_048
-    /// How many characters stay shaped: more than a window shows, and at most 10 MB.
-    private static let keptLength = 32_768
-    private static let kept: Mutex<NSCache<NSNumber, LineShaper>> = {
-        let cache = NSCache<NSNumber, LineShaper>()
-        cache.totalCostLimit = keptLength
-        return Mutex(cache)
-    }()
+    /// The text lines that stay shaped.
+    final class Cache: Sendable {
+        static let shared = Cache()
+        /// How many characters: more than a window shows, and at most 10 MB.
+        static let length = 32_768
+        fileprivate let lines = Mutex(NSCache<NSNumber, LineShaper>())
+
+        init() { lines.withLock { $0.totalCostLimit = Self.length } }
+    }
 
     let range: Range<Int>
     // Core Text allows one thread at a time to use a typesetter and the lines cut from it.
@@ -40,13 +42,13 @@ final class LineShaper: @unchecked Sendable {
     }
 
     /// All of `textLine`.
-    static func whole(_ textLine: PreparedText.TextLineInfo, of prepared: PreparedText) -> LineShaper {
+    static func whole(_ textLine: PreparedText.TextLineInfo, of prepared: PreparedText, in cache: Cache = .shared) -> LineShaper {
         let range = textLine.range
         let key = NSNumber(value: prepared.cacheID << 32 | UInt64(range.lowerBound))
-        return kept.withLock { kept in
-            if let known = kept.object(forKey: key) { return known }
+        return cache.lines.withLock { lines in
+            if let known = lines.object(forKey: key) { return known }
             let shaped = LineShaper(range, of: prepared, isRTL: textLine.isRTL)
-            kept.setObject(shaped, forKey: key, cost: min(range.count, keptLength / 2))
+            lines.setObject(shaped, forKey: key, cost: min(range.count, Cache.length / 2))
             return shaped
         }
     }

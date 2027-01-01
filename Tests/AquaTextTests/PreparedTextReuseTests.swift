@@ -9,8 +9,10 @@ struct PreparedTextReuseTests {
     /// A long line in Arabic takes milliseconds to shape, and all bands that show a part of it need that at once.
     @Test func aTextLineIsShapedOnceForAllThreads() {
         let text = PreparedText(StyledText(String(repeating: "مرحبا بالعالم ", count: 140), font: TextTestFonts.body))
+        // Other tests push lines out of the one that all share.
+        let cache = LineShaper.Cache()
         let shaped = concurrentMap(Array(0..<16)) { _ in
-            let shaper = LineShaper.whole(text.textLine(at: 0), of: text)
+            let shaper = LineShaper.whole(text.textLine(at: 0), of: text, in: cache)
             #expect(shaper.withLine(0..<text.length) { CTLineGetGlyphCount($0) } > 0)
             return shaper
         }
