@@ -86,11 +86,7 @@ public final class DisplayAppearance: @unchecked Sendable {
 extension DisplayAppearance {
     #if os(macOS)
         /// Resolves standard macOS label and selection colors for `appearance`.
-        @MainActor public static func system(
-            for appearance: NSAppearance,
-            theme: (any Sendable)? = nil,
-            themeVersion: Int = 0
-        ) -> DisplayAppearance {
+        @MainActor public static func system(for appearance: NSAppearance) -> DisplayAppearance {
             var resolved: DisplayAppearance?
             appearance.performAsCurrentDrawingAppearance {
                 let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -104,21 +100,14 @@ extension DisplayAppearance {
                     isDark: isDark,
                     selectionColor: NSColor.selectedTextBackgroundColor.cgColor,
                     inactiveSelectionColor: NSColor.unemphasizedSelectedTextBackgroundColor.cgColor,
-                    colors: colors,
-                    theme: theme,
-                    themeVersion: themeVersion
+                    colors: colors
                 )
             }
-            return resolved
-                ?? DisplayAppearance.fallback.with(theme: theme, themeVersion: themeVersion)
+            return resolved ?? .fallback
         }
     #else
         /// Resolves standard iOS label and selection colors for `traits`.
-        @MainActor public static func system(
-            for traits: UITraitCollection,
-            theme: (any Sendable)? = nil,
-            themeVersion: Int = 0
-        ) -> DisplayAppearance {
+        @MainActor public static func system(for traits: UITraitCollection) -> DisplayAppearance {
             func cg(_ color: UIColor) -> CGColor { color.resolvedColor(with: traits).cgColor }
             let isDark = traits.userInterfaceStyle == .dark
             let colors = TextColorMap(
@@ -131,9 +120,7 @@ extension DisplayAppearance {
                 isDark: isDark,
                 selectionColor: cg(UIColor.tintColor.withAlphaComponent(0.25)),
                 inactiveSelectionColor: cg(UIColor.systemGray.withAlphaComponent(0.25)),
-                colors: colors,
-                theme: theme,
-                themeVersion: themeVersion
+                colors: colors
             )
         }
     #endif
