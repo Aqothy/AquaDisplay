@@ -15,9 +15,7 @@ import Testing
 
 extension DisplayItemMounter {
     convenience init(container: CALayer, overlays: DisplayPlatformView = DisplayPlatformView(frame: .zero)) {
-        self.init(
-            container: container, overlayHost: DisplayOverlayHost(container: overlays),
-            regionHost: ScrollableRegionHost(container: DisplayPlatformView(frame: .zero)))
+        self.init(container: container, regions: DisplayPlatformView(frame: .zero), overlays: overlays)
     }
 }
 

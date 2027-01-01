@@ -428,11 +428,11 @@ struct StateMachineFuzzTests {
             for case let layer as DisplayItemLayer in (mounter.container.sublayers ?? []) {
                 guard let id = layer.itemID else { continue }
                 guard let idx = controller.itemIndex.index(for: id) else { continue }
-                if let key = layer.layoutKey, key == controller.currentKey(forItemAt: idx),
-                    let entry = controller.preparedEntry(forItemID: id), entry.key == key,
-                    abs(entry.size.height - layer.content.size.height) > 0.01
+                if let shown = layer.entry, shown.key == controller.currentKey(forItemAt: idx),
+                    let entry = controller.preparedEntry(forItemID: id), entry.key == shown.key,
+                    abs(entry.size.height - shown.size.height) > 0.01
                 {
-                    return "step \(step) (\(action)): mounted layer \(id) height \(layer.content.size.height) != cached \(entry.size.height)"
+                    return "step \(step) (\(action)): mounted layer \(id) height \(shown.size.height) != cached \(entry.size.height)"
                 }
             }
         }

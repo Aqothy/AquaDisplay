@@ -140,7 +140,7 @@
                 document.prepareContent(in: document.bounds)
                 let ready = document.preparedContentRect
                 #expect(ready.contains(clip.documentVisibleRect) && ready.height < 4 * clip.documentVisibleRect.height)
-                let drawn = Set(document.mounter.mountedIDs)
+                let drawn = Set(document.mounter.mounted.keys)
                 #expect(controller.layout.indices(overlapping: ready).allSatisfy { drawn.contains(controller.items[$0].id) })
             }
         }
@@ -697,7 +697,7 @@
 
         @Test func overlayHostHandlesLateProviderSwapAndExactSlotReuse() {
             let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
-            let host = DisplayOverlayHost(container: container)
+            let (host, item) = (DisplayOverlayHost(container: container), MountedItem())
 
             final class TaggedProvider: DisplayOverlayProvider {
                 let tag: String
@@ -732,13 +732,13 @@
                 id: "b", reuseIdentifier: "btn", frame: CGRect(x: 30, y: 0, width: 20, height: 20),
                 payload: "b")
             let providerA = TaggedProvider(tag: "A")
-            #expect(host.setProvider(providerA))
-            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            #expect(host.setProvider(providerA, for: [item]))
+            host.show([slotA], in: item)
             let viewA = providerA.created[0]
             #expect(container.subviews.count == 1)
 
             // 2. Inserting slotB before slotA preserves slotA's exact view identity instead of stealing it.
-            host.show(itemID: "item0", slots: [slotB, slotA], origin: .zero)
+            host.show([slotB, slotA], in: item)
             #expect(providerA.created.count == 2)
             #expect(providerA.configured.suffix(2).last?.0 == ObjectIdentifier(viewA))
             #expect(providerA.configured.suffix(2).last?.1 == "a")
@@ -747,18 +747,18 @@
             let slotC = DisplayOverlaySlot(
                 id: "c", reuseIdentifier: "btn", frame: CGRect(x: 60, y: 0, width: 20, height: 20),
                 payload: "c")
-            host.show(itemID: "item0", slots: [slotC, slotA], origin: .zero)
+            host.show([slotC, slotA], in: item)
             #expect(providerA.recycled.count == 1)
             #expect(providerA.created.count == 2)
 
             // 4. Clearing provider removes all views (including pooled views) from container.
-            #expect(!host.setProvider(nil))
+            #expect(!host.setProvider(nil, for: [item]))
             #expect(container.subviews.isEmpty)
 
             // 5. Swapping to providerB never hands providerA's views to providerB.
             let providerB = TaggedProvider(tag: "B")
-            #expect(host.setProvider(providerB))
-            host.show(itemID: "item0", slots: [slotA], origin: .zero)
+            #expect(host.setProvider(providerB, for: [item]))
+            host.show([slotA], in: item)
             #expect(providerB.created.count == 1)
             #expect(container.subviews.count == 1)
         }
@@ -774,14 +774,14 @@
             }
             for isVoiceOverOn in [false, true] {
                 let container = NSView()
-                let host = DisplayOverlayHost(container: container)
+                let (host, item) = (DisplayOverlayHost(container: container), MountedItem())
                 host.isVoiceOverOn = { isVoiceOverOn }
                 let provider = Provider()
-                _ = host.setProvider(provider)
+                _ = host.setProvider(provider, for: [item])
                 for index in 0..<10 {
                     let slot = DisplayOverlaySlot(id: "\(index)", reuseIdentifier: "button", frame: .zero, payload: "")
-                    host.show(itemID: "\(index)", slots: [slot], origin: .zero)
-                    host.remove(itemID: "\(index)")
+                    host.show([slot], in: item)
+                    host.removeViews(from: item)
                 }
                 #expect(provider.shown.count == (isVoiceOverOn ? 10 : 1))
                 #expect(container.subviews.count == (isVoiceOverOn ? 0 : 1))

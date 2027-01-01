@@ -120,7 +120,7 @@ final class RegressionTests {
         show("new", height: 80)
         let layer = mounter.container.sublayers?.lazy.compactMap { $0 as? DisplayItemLayer }
             .first { $0.itemID == "x" }
-        #expect(layer?.content.size.height == 80)
+        #expect(layer?.entry?.content.size.height == 80)
     }
 
     /// The same reuse while the old content is being laid out.

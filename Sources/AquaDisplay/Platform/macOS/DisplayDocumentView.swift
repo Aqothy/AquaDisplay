@@ -76,7 +76,7 @@
         private let regionsView = PassthroughView()
         private let overlaysView = PassthroughView()
         let mounter: DisplayItemMounter
-        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.regionHost.views }
+        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         /// The address of the link under the mouse, while that is the tool tip.
         var linkToolTip: String?
         private var hasResolvedAppearance = false
@@ -118,11 +118,8 @@
         /// Creates a document view bound to `controller` for assignment to `NSScrollView.documentView`.
         public init(controller: DisplayController) {
             self.controller = controller
-            mounter = DisplayItemMounter(
-                container: itemsView.itemsLayer, overlayHost: DisplayOverlayHost(container: overlaysView),
-                regionHost: ScrollableRegionHost(container: regionsView))
+            mounter = DisplayItemMounter(container: itemsView.itemsLayer, regions: regionsView, overlays: overlaysView)
             super.init(frame: .zero)
-            mounter.regionHost.onReaderScroll = { [weak controller] in controller?.scrollableRegionDidScroll(itemID: $0, scrollX: $1) }
             wantsLayer = true
             layerContentsRedrawPolicy = .never
             addSubview(itemsView)
@@ -322,7 +319,7 @@
         /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
         /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
-            mounter.overlayHost.reload()
+            mounter.mounted.values.forEach(mounter.overlayHost.configure)
         }
 
         // MARK: DisplayViewportHost
@@ -547,7 +544,7 @@
             let visible = clip.documentVisibleRect
             let items = controller.accessibleItems(
                 around: CGRect(x: 0, y: visible.minY, width: bounds.width, height: visible.height),
-                and: mounter.keepsPlaceForVoiceOver ? Array(mounter.mountedIDs) : [])
+                and: mounter.keepsPlaceForVoiceOver ? Array(mounter.mounted.keys) : [])
             var kept: [String: DisplayAccessibilityElement] = [:]
             kept.reserveCapacity(items.count)
             var ordered: [(origin: CGPoint, element: Any)] = items.map { item in

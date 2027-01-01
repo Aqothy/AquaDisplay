@@ -216,7 +216,7 @@ struct EngineFuzzTests {
                 for: DisplaySizeConstraint(width: 420), context: context, previous: nil))
         let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 420, height: entry.height)
-        layer.show(itemID: "f", entry: entry, appearance: .testAppearance, scale: 2)
+        layer.show(entry, appearance: .testAppearance, scale: 2)
 
         for _ in 0..<(20 * fuzzScale) {
             let maxY = max(1, Int(entry.height) - 300)

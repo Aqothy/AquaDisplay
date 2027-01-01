@@ -194,7 +194,7 @@ import UniformTypeIdentifiers
                 fail("\(item.id) is at \(layer.frame), not \(frame)")
             }
             if item is ImageItem, layer.imageLayers.count != 1 { fail("\(item.id) has \(layer.imageLayers.count) photos") }
-            if (layer.content as? any SelectablePreparedItem)?.selectableString != (item as? TextItem)?.content.text {
+            if (layer.entry?.content as? any SelectablePreparedItem)?.selectableString != (item as? TextItem)?.content.text {
                 fail("\(item.id) shows old text")
             }
             let bands = (layer.sublayers ?? []).compactMap { $0 as? DisplayBandLayer }

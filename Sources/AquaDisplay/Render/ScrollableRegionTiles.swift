@@ -16,8 +16,8 @@ final class ScrollableRegionTiles {
         let bounds = CGRect(x: 0, y: 0, width: region.contentWidth, height: region.frame.height)
         if layer.frame != bounds { layer.frame = bounds }
         layer.show(
-            itemID: entry.itemID, entry: PreparedEntry(itemID: entry.itemID, key: entry.key, content: region.content),
-            appearance: placement.appearance, scale: placement.scale, colorSpace: placement.colorSpace)
+            PreparedEntry(itemID: entry.itemID, key: entry.key, content: region.content), appearance: placement.appearance,
+            scale: placement.scale, colorSpace: placement.colorSpace)
         drawn = placement.drawn.offsetBy(dx: 0, dy: -frame.minY)
         visible = placement.shown.offsetBy(dx: 0, dy: -frame.minY)
         draw(columns: columns, frameDraws: placement.frameDraws)

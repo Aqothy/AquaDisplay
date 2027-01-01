@@ -30,8 +30,8 @@ final class DisplayItemMounter {
     let container: CALayer
     let imageHost = DisplayImageHost()
     let overlayHost: DisplayOverlayHost
-    let regionHost: ScrollableRegionHost
-    private var mounted: [String: DisplayItemLayer] = [:]
+    let regionPool: ViewPool<DisplayScrollableRegionView>
+    private(set) var mounted: [String: MountedItem] = [:]
     private var hasSelection = false
     private var stamp = 0
     private var isStale = true
@@ -45,17 +45,16 @@ final class DisplayItemMounter {
     /// Whether VoiceOver may rest on an item that scrolled away. It keeps its place there only while the item's views
     /// exist, so the last items that were near the view stay mounted, without their drawings.
     var keepsPlaceForVoiceOver = false
-    var mountedIDs: some Collection<String> { mounted.keys }
     var tracksPlacementMetrics = false
     private(set) var placementMetrics = DisplayPlacementMetrics()
-    // Shared parallel visible-band draw batch active during `place(...)` so scrollable regions
-    // join the same concurrentPerform pass as regular item bands.
-    private var newOverlays: [String: [DisplayOverlaySlot]] = [:]
+    /// The reader scrolled an item's region.
+    var regionDidScroll: () -> Void = {}
 
-    init(container: CALayer, overlayHost: DisplayOverlayHost, regionHost: ScrollableRegionHost) {
+    /// Items go into `container`, and views over them into the others.
+    init(container: CALayer, regions: DisplayPlatformView, overlays: DisplayPlatformView) {
         self.container = container
-        self.overlayHost = overlayHost
-        self.regionHost = regionHost
+        regionPool = ViewPool(container: regions)
+        overlayHost = DisplayOverlayHost(container: overlays)
     }
 
     func invalidate() {
@@ -64,8 +63,8 @@ final class DisplayItemMounter {
 
     /// Whether the items must be placed again.
     func setOverlayProvider(_ provider: (any DisplayOverlayProvider)?) -> Bool {
-        guard overlayHost.setProvider(provider) else { return false }
-        for layer in mounted.values { layer.mounted.hasCurrentOverlays = false }
+        guard overlayHost.setProvider(provider, for: Array(mounted.values)) else { return false }
+        for item in mounted.values { item.hasCurrentOverlays = false }
         isStale = true
         return true
     }
@@ -75,23 +74,24 @@ final class DisplayItemMounter {
     @discardableResult
     func setImageProvider(_ provider: (any DisplayImageProvider)?) -> Bool {
         guard imageHost.setProvider(provider) else { return false }
-        for layer in mounted.values { layer.syncImageLayers(for: []) }
+        for item in mounted.values { item.layer.syncImageLayers(for: []) }
         isStale = true
         return true
     }
 
     func releaseOffscreen(keeping visible: CGRect) {
-        for (id, layer) in mounted {
-            if !layer.mounted.placedFrame.intersects(visible) {
-                if keepsPlaceForVoiceOver, !visible.isNull { releaseDrawings(id, layer) } else { unmount(id, layer) }
-            } else {
-                let local = visible.offsetBy(
-                    dx: -layer.mounted.placedFrame.minX, dy: -layer.mounted.placedFrame.minY)
-                layer.releaseBands(outside: local)
-                layer.syncImageLayers(for: layer.imageLayers.compactMap(\.slot).filter { $0.frame.intersects(local) })
+        for (id, item) in mounted {
+            let (layer, frame) = (item.layer, item.layer.frame)
+            guard frame.intersects(visible) else {
+                if keepsPlaceForVoiceOver, !visible.isNull { releaseDrawings(of: item) } else { unmount(id) }
+                continue
             }
+            let local = visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            layer.releaseBands(outside: local)
+            layer.syncImageLayers(for: layer.imageLayers.compactMap(\.slot).filter { $0.frame.intersects(local) })
+            item.releaseRegion(outside: visible)
         }
-        regionHost.releaseBands(outside: visible)
+        regionPool.drain()
         overlayHost.drainPool()
         imageHost.releaseOffscreen()
         SpareBitmaps.shared.removeAll()
@@ -190,43 +190,34 @@ final class DisplayItemMounter {
         let kept = placement.drawn.insetBy(dx: 0, dy: -Self.keptScreensBeyondDrawn * max(1, placement.visible.height))
         var oldestKept = Int.max
         if keepsPlaceForVoiceOver {
-            let stamps = mounted.values.map(\.placementStamp).sorted(by: >)
+            let stamps = mounted.values.map(\.stamp).sorted(by: >)
             oldestKept = stamps.count > Self.keptForVoiceOver ? stamps[Self.keptForVoiceOver] + 1 : 0
         }
-        for (id, layer) in mounted where layer.placementStamp != stamp {
+        for (id, item) in mounted where item.stamp != stamp {
             guard let index = controller.itemIndex.index(for: id) else {
-                unmount(id, layer)
+                unmount(id)
                 continue
             }
-            let frame = controller.layout.frame(forItemAt: index)
+            let (old, new) = (item.layer.frame, controller.layout.frame(forItemAt: index))
             // Moving keeps the size the layer was drawn at. An item whose size changed
             // outside the drawn rect (re-prepared after a width change) would cover or
             // overhang neighbors, so its layer is dropped and drawn again once it enters drawn.
-            if frame.intersects(kept), layer.mounted.placedFrame.size == frame.size {
-                for image in layer.imageLayers { image.distance = .infinity }
-            } else if layer.placementStamp >= oldestKept,
-                layer.layoutKey?.contentVersion == controller.currentKey(forItemAt: index).contentVersion
+            if new.intersects(kept), old.size == new.size {
+                for image in item.layer.imageLayers { image.distance = .infinity }
+            } else if item.stamp >= oldestKept,
+                item.layer.entry?.key.contentVersion == controller.currentKey(forItemAt: index).contentVersion
             {
-                releaseDrawings(id, layer)
+                releaseDrawings(of: item)
             } else {
-                unmount(id, layer)
+                unmount(id)
                 continue
             }
-            move(id, layer, to: frame, placement)
-        }
-    }
-
-    private func move(_ id: String, _ layer: DisplayItemLayer, to frame: CGRect, _ placement: Placement) {
-        // Only one kept for VoiceOver can be. Its overlays get their new places when it is drawn again, and until
-        // then none may be among the next items.
-        let isResized = layer.mounted.placedFrame.size != frame.size
-        guard isResized || layer.mounted.placedFrame.origin != frame.origin else { return }
-        let origin = frame.origin
-        layer.mounted.placedFrame.origin = origin
-        layer.frame = layer.mounted.placedFrame
-        overlayHost.move(itemID: id, origin: origin, bottom: isResized ? frame.maxY : .infinity)
-        if regionHost.views[id] != nil, let entry = placement.controller.preparedEntry(forItemID: id), let region = entry.scrollableRegion {
-            regionHost.show(region, of: entry, at: origin, placement)
+            guard old != new else { continue }
+            item.layer.frame.origin = new.origin
+            item.moveRegion(dx: new.minX - old.minX, dy: new.minY - old.minY)
+            // Only one kept for VoiceOver can have another size. Its overlays get their new places when it is drawn again,
+            // and until then none may be among the next items.
+            overlayHost.placeViews(of: item, above: old.size == new.size ? .infinity : new.maxY)
         }
     }
 
@@ -257,53 +248,39 @@ final class DisplayItemMounter {
 
     /// Comes last, as the app's provider can change the list, or have it placed again.
     private func showNewOverlays() {
-        while let (itemID, slots) = newOverlays.popFirst() {
-            guard let layer = mounted[itemID] else { continue }
-            overlayHost.show(itemID: itemID, slots: slots, origin: layer.mounted.placedFrame.origin)
+        for item in mounted.values {
+            if let slots = exchange(&item.newSlots, with: nil) { overlayHost.show(slots, in: item) }
         }
     }
 
     func showSelection(_ controller: DisplayController) {
         guard drawsSelection, hasSelection || controller.selection != nil else { return }
         hasSelection = controller.selection != nil
-        for (id, layer) in mounted {
+        for (id, item) in mounted {
             guard let index = controller.itemIndex.index(for: id) else { continue }
-            let range = controller.selectedRange(inItemAt: index)
-            layer.showSelection(range, color: selectionColor)
-            regionHost.views[id]?.tiles.layer.showSelection(range, color: selectionColor)
+            item.showSelection(controller.selectedRange(inItemAt: index), color: selectionColor)
         }
     }
 
     private func mount(_ index: Int, frame: CGRect, entry: PreparedEntry, _ placement: Placement) {
-        let (controller, visible, drawn) = (placement.controller, placement.visible, placement.drawn)
-        let item = controller.items[index]
-        let layer: DisplayItemLayer
-        if let existing = mounted[item.id] {
-            layer = existing
-        } else {
-            layer = DisplayItemLayer()
+        let (controller, id) = (placement.controller, entry.itemID)
+        let item = mounted[id] ?? MountedItem()
+        let layer = item.layer
+        if mounted[id] == nil {
             container.addSublayer(layer)
-            mounted[item.id] = layer
+            mounted[id] = item
         }
-        layer.placementStamp = stamp
+        item.stamp = stamp
         // What reaches out of an item is over the one before it, whichever was shown first.
         layer.zPosition = CGFloat(index)
         layer.isHidden = false
-        let target = CGRect(
-            x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
-        if layer.mounted.placedFrame != target {
-            layer.mounted.placedFrame = target
-            layer.frame = target
-        }
-        let isNew = layer.show(
-            itemID: item.id, entry: entry, appearance: placement.appearance,
-            scale: placement.scale, colorSpace: placement.colorSpace)
-        let selectedRange = hasSelection ? controller.selectedRange(inItemAt: index) : nil
-        layer.showSelection(selectedRange, color: selectionColor)
-        let local = drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let target = CGRect(x: frame.minX, y: frame.minY, width: entry.key.width, height: frame.height)
+        if layer.frame != target { layer.frame = target }
+        let isNew = layer.show(entry, appearance: placement.appearance, scale: placement.scale, colorSpace: placement.colorSpace)
+        let local = placement.drawn.offsetBy(dx: -frame.minX, dy: -frame.minY)
         let localVisible = placement.shown.offsetBy(dx: -frame.minX, dy: -frame.minY)
         layer.drawBands(in: local, visible: localVisible, frameDraws: placement.frameDraws)
-        let kept = local.insetBy(dx: 0, dy: -visible.height)
+        let kept = local.insetBy(dx: 0, dy: -placement.visible.height)
         layer.releaseBands(outside: kept)
         var imageSlots = (entry.content as? any ImagePreparedItem)?.imageSlots() ?? []
         if !imageSlots.isEmpty || !layer.imageLayers.isEmpty {
@@ -312,35 +289,28 @@ final class DisplayItemMounter {
                 imageSlots, in: layer, appearance: placement.appearance, scale: placement.scale, visible: localVisible,
                 isResizing: controller.drawsOnlyVisible)
         }
-        if isNew || !layer.mounted.hasCurrentOverlays {
-            layer.mounted.hasCurrentOverlays = true
-            let slots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
-            newOverlays[item.id] = slots.isEmpty ? nil : slots
-            if slots.isEmpty { overlayHost.remove(itemID: item.id) }
+        if let region = entry.scrollableRegion { show(region, of: entry, in: item, placement) } else { removeRegion(of: item) }
+        item.showSelection(hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
+        if isNew || !item.hasCurrentOverlays {
+            item.hasCurrentOverlays = true
+            item.newSlots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []
         } else {
-            overlayHost.move(itemID: item.id, origin: frame.origin, bottom: .infinity)
-        }
-        if let region = entry.scrollableRegion {
-            regionHost.show(region, of: entry, at: frame.origin, placement)
-            regionHost.views[item.id]?.tiles.layer.showSelection(selectedRange, color: selectionColor)
-        } else {
-            regionHost.remove(itemID: item.id)
+            overlayHost.placeViews(of: item)
         }
     }
 
-    private func releaseDrawings(_ id: String, _ layer: DisplayItemLayer) {
-        layer.isHidden = true
-        layer.releaseBands(outside: .null)
-        layer.syncImageLayers(for: [])
-        regionHost.remove(itemID: id)
+    private func releaseDrawings(of item: MountedItem) {
+        item.layer.isHidden = true
+        item.layer.releaseBands(outside: .null)
+        item.layer.syncImageLayers(for: [])
+        removeRegion(of: item)
     }
 
-    private func unmount(_ id: String, _ layer: DisplayItemLayer) {
-        mounted[id] = nil
-        regionHost.remove(itemID: id)
-        overlayHost.remove(itemID: id)
-        layer.releaseBands(outside: .null)
-        layer.syncImageLayers(for: [])
-        layer.removeFromSuperlayer()
+    private func unmount(_ id: String) {
+        guard let item = mounted.removeValue(forKey: id) else { return }
+        item.newSlots = nil
+        overlayHost.removeViews(from: item)
+        releaseDrawings(of: item)
+        item.layer.removeFromSuperlayer()
     }
 }

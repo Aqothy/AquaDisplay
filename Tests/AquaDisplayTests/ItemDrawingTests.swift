@@ -113,7 +113,7 @@ struct ItemDrawingTests {
     {
         let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: entry.key.width, height: entry.height)
-        layer.show(itemID: "row", entry: entry, appearance: appearance, scale: 2)
+        layer.show(entry, appearance: appearance, scale: 2)
         layer.drawBands(in: layer.bounds, visible: layer.bounds)
         return layer
     }
@@ -137,7 +137,7 @@ struct ItemDrawingTests {
         }
         let appearance = DisplayAppearance.testAppearance
         let layer = mountedLayer(entry(0, width: 1_000), appearance: appearance)
-        layer.show(itemID: "row", entry: entry(1, width: 1_100), appearance: appearance, scale: 2)
+        layer.show(entry(1, width: 1_100), appearance: appearance, scale: 2)
         let bands = (layer.sublayers ?? []).compactMap { $0 as? DisplayBandLayer }.sorted { $0.frame.minX < $1.frame.minX }
         #expect(bands.map(\.isCurrent) == [true, false])
     }
@@ -155,13 +155,12 @@ struct ItemDrawingTests {
         // None stay behind when it shrinks by whole bands.
         let small = CGRect(x: 0, y: 0, width: DisplayItemLayer.bandWidth, height: DisplayItemLayer.bandHeight)
         layer.show(
-            itemID: "row",
-            entry: PreparedEntry(
+            PreparedEntry(
                 itemID: "row", key: LayoutKey(contentVersion: 1, width: content.size.width, themeVersion: 0),
                 content: Painted(painted: small)), appearance: .testAppearance, scale: 2)
         #expect((layer.sublayers ?? []).compactMap { ($0 as? DisplayBandLayer)?.frame } == [small])
         layer.show(
-            itemID: "row", entry: PreparedEntry(itemID: "row", key: key, content: content), appearance: .testAppearance,
+            PreparedEntry(itemID: "row", key: key, content: content), appearance: .testAppearance,
             scale: 2)
         // Only what is asked for is drawn.
         layer.releaseBands(outside: .null)
@@ -215,7 +214,7 @@ struct ItemDrawingTests {
             let layer = mountedLayer(entry(item, width: 400), appearance: context.appearance)
             let wider = entry(item, width: 520)
             layer.frame.size = CGSize(width: 520, height: wider.height)
-            layer.show(itemID: "row", entry: wider, appearance: context.appearance, scale: 2)
+            layer.show(wider, appearance: context.appearance, scale: 2)
             let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
             #expect(!bands.isEmpty)
             #expect(bands.allSatisfy { $0.isCurrent == isKept })
@@ -228,7 +227,7 @@ struct ItemDrawingTests {
         let layer = mountedLayer(before, appearance: appearance)
         let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
         layer.show(
-            itemID: "row", entry: before, appearance: appearance, scale: 2, colorSpace: displayP3)
+            before, appearance: appearance, scale: 2, colorSpace: displayP3)
         let bands = layer.sublayers?.compactMap { $0 as? DisplayBandLayer } ?? []
         #expect(!bands.isEmpty)
         #expect(bands.allSatisfy { !$0.isCurrent })
@@ -342,7 +341,7 @@ struct ItemDrawingTests {
         let mounter = DisplayItemMounter(container: CALayer(), overlays: overlays)
         let recorder = OverlayRecorder()
         #expect(mounter.setOverlayProvider(recorder))
-        var regionTop: CGFloat? { mounter.regionHost.views["m#0"]?.frame.minY }
+        var regionTop: CGFloat? { mounter.mounted["m#0"]?.region?.frame.minY }
         let width = controller.itemWidth
         func place(at top: CGFloat) {
             mounter.place(
@@ -430,7 +429,7 @@ struct ItemDrawingTests {
             #expect(!parts.isEmpty && Set(parts).count == parts.count)
             let inView = Set(controller.layout.indices(overlapping: visible).map(String.init))
             #expect(parts.allSatisfy { part in inView.contains { part.hasPrefix($0 + " ") } }, "\(step)")
-            for (id, view) in mounter.regionHost.views { #expect(view.scrollX == controller.scrollableRegionOffsets[id]) }
+            for (id, view) in mounter.mounted.compactMapValues(\.region) { #expect(view.scrollX == controller.scrollableRegionOffsets[id]) }
         }
     }
 
@@ -518,7 +517,7 @@ struct ItemDrawingTests {
 
         let layer = DisplayItemLayer()
         layer.frame = CGRect(x: 0, y: 0, width: 300, height: prepared.size.height)
-        layer.show(itemID: "tall", entry: entry, appearance: .testAppearance, scale: 2)
+        layer.show(entry, appearance: .testAppearance, scale: 2)
         layer.showSelection(0..<tallText.utf16.count, color: CGColor(gray: 0.5, alpha: 0.3))
         let topVisible = CGRect(x: 0, y: 0, width: 300, height: 600)
         layer.drawBands(in: CGRect(x: 0, y: 0, width: 300, height: 1200), visible: topVisible)

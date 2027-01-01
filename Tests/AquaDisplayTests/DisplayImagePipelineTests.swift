@@ -444,7 +444,7 @@ struct DisplayImagePipelineTests {
         let itemLayer = DisplayItemLayer()
         itemLayer.frame = CGRect(origin: .zero, size: card.size)
         itemLayer.show(
-            itemID: "c1", entry: PreparedEntry(itemID: "c1", key: key, content: card),
+            PreparedEntry(itemID: "c1", key: key, content: card),
             appearance: .testAppearance, scale: 1)
         itemLayer.showSelection(0..<5, color: CGColor(gray: 0.5, alpha: 0.3))
         itemLayer.drawBands(

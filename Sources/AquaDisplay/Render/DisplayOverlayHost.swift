@@ -7,123 +7,124 @@ import Foundation
     import UIKit
 #endif
 
+/// An item near the view, with all that shows it.
 @MainActor
-final class DisplayOverlayHost {
-    private struct MountedOverlay {
-        var slot: DisplayOverlaySlot
-        let view: DisplayPlatformView
+final class MountedItem {
+    let layer = DisplayItemLayer()
+    /// Its part that scrolls sideways, such as wide code.
+    var region: DisplayScrollableRegionView?
+    var overlays: [(slot: DisplayOverlaySlot, view: DisplayPlatformView)] = []
+    /// What it is to show over it next.
+    var newSlots: [DisplayOverlaySlot]?
+    var hasCurrentOverlays = false
+    /// The last placement that it was near the view in.
+    var stamp = 0
+
+    func showSelection(_ range: Range<Int>?, color: CGColor) {
+        layer.showSelection(range, color: color)
+        region?.tiles.layer.showSelection(range, color: color)
     }
 
+    func moveRegion(dx: CGFloat, dy: CGFloat) {
+        if let region { region.frame = region.frame.offsetBy(dx: dx, dy: dy) }
+    }
+
+    func releaseRegion(outside visible: CGRect) {
+        guard let region else { return }
+        region.tiles.layer.releaseBands(outside: visible.offsetBy(dx: region.scrollX - region.frame.minX, dy: -region.frame.minY))
+    }
+}
+
+/// Views for the next items that need one. Making one takes longer than showing something else in it, and SwiftUI lays out
+/// one again that is added. So they stay where they are, hidden.
+@MainActor
+final class ViewPool<View: DisplayPlatformView> {
     private let container: DisplayPlatformView
-    private var mounted: [String: [MountedOverlay]] = [:]
-    private var pool: [String: [DisplayPlatformView]] = [:]
+    private var spare: [String: [View]] = [:]
+
+    init(container: DisplayPlatformView) { self.container = container }
+
+    func take(_ kind: String = "", or make: () -> View) -> View {
+        let view = spare[kind]?.popLast() ?? make()
+        view.isHidden = false
+        if view.superview !== container { container.addSubview(view) }
+        return view
+    }
+
+    func put(_ view: View, _ kind: String = "", canReuse: Bool = true) {
+        view.isHidden = true
+        if canReuse, spare[kind, default: []].count < 16 { spare[kind, default: []].append(view) } else { view.removeFromSuperview() }
+    }
+
+    func drain() {
+        for view in spare.values.joined() { view.removeFromSuperview() }
+        spare = [:]
+    }
+}
+
+/// Shows the app's views over the items that want them.
+@MainActor
+final class DisplayOverlayHost {
+    private let pool: ViewPool<DisplayPlatformView>
     private(set) var provider: (any DisplayOverlayProvider)?
     #if os(macOS)
         // Overridable by tests, which can't turn it on.
         var isVoiceOverOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
     #endif
 
-    init(container: DisplayPlatformView) {
-        self.container = container
-    }
+    init(container: DisplayPlatformView) { pool = ViewPool(container: container) }
 
-    // Returns true when the caller must invalidate mounter overlay tracking and re-layout.
-    func setProvider(_ newProvider: (any DisplayOverlayProvider)?) -> Bool {
-        let previous = provider
-        provider = newProvider
-        if let previous, let newProvider, previous === newProvider {
-            reload()
+    /// Returns whether `items` are to show theirs again.
+    func setProvider(_ newProvider: (any DisplayOverlayProvider)?, for items: [MountedItem]) -> Bool {
+        if let provider, provider === newProvider {
+            items.forEach(configure)
             return false
         }
-        tearDownAll(using: previous)
+        items.forEach(removeViews)
         drainPool()
+        provider = newProvider
         return newProvider != nil
     }
 
-    func reload() {
-        for (itemID, entries) in mounted { configure(entries, ofItem: itemID) }
-    }
-
-    /// The app's provider can change the list or scroll, which can give the views left to other items.
-    private func configure(_ entries: [MountedOverlay], ofItem itemID: String) {
-        for entry in entries {
-            guard let current = mounted[itemID]?.first(where: { $0.view === entry.view }) else { continue }
-            provider?.configureOverlayView(current.view, for: current.slot)
+    func configure(_ item: MountedItem) {
+        for view in item.overlays.map(\.view) {
+            // The app's provider can change the list or scroll, which can give the views left to other items.
+            guard let slot = item.overlays.first(where: { $0.view === view })?.slot else { continue }
+            provider?.configureOverlayView(view, for: slot)
         }
     }
 
-    func show(itemID: String, slots: [DisplayOverlaySlot], origin: CGPoint) {
+    /// Gives `item` views for `slots`. One that it has already stays.
+    func show(_ slots: [DisplayOverlaySlot], in item: MountedItem) {
         guard let provider else { return }
-        var existing = mounted[itemID] ?? []
-        var matched: [DisplayPlatformView?] = Array(repeating: nil, count: slots.count)
-        for (index, slot) in slots.enumerated() {
-            if let match = existing.firstIndex(where: {
-                $0.slot.id == slot.id && $0.slot.reuseIdentifier == slot.reuseIdentifier
-            }) {
-                matched[index] = existing.remove(at: match).view
-            }
+        var unused = exchange(&item.overlays, with: [])
+        let kept = slots.map { slot in
+            unused.firstIndex { $0.slot.id == slot.id && $0.slot.reuseIdentifier == slot.reuseIdentifier }.map { unused.remove(at: $0).view }
         }
-        for unused in existing {
-            recycle(unused.view, reuseIdentifier: unused.slot.reuseIdentifier)
+        unused.forEach(recycle)
+        item.overlays = zip(slots, kept).map { slot, view in
+            (slot, view ?? pool.take(slot.reuseIdentifier) { provider.makeOverlayView(reuseIdentifier: slot.reuseIdentifier) })
         }
-        var next: [MountedOverlay] = []
-        next.reserveCapacity(slots.count)
-        for (index, slot) in slots.enumerated() {
-            let view: DisplayPlatformView
-            if let reused = matched[index] {
-                view = reused
-            } else {
-                view =
-                    pool[slot.reuseIdentifier]?.popLast()
-                    ?? provider.makeOverlayView(reuseIdentifier: slot.reuseIdentifier)
-                view.isHidden = false
-            }
-            if view.superview !== container { container.addSubview(view) }
-            let frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
-            if view.frame != frame { view.frame = frame }
-            next.append(MountedOverlay(slot: slot, view: view))
-        }
-        mounted[itemID] = next
-        configure(next, ofItem: itemID)
+        placeViews(of: item)
+        configure(item)
     }
 
-    func move(itemID: String, origin: CGPoint, bottom: CGFloat) {
-        guard let entries = mounted[itemID] else { return }
-        for entry in entries {
-            var frame = entry.slot.frame.offsetBy(dx: origin.x, dy: origin.y)
+    /// Puts them where the item is, but not below `bottom`.
+    func placeViews(of item: MountedItem, above bottom: CGFloat = .infinity) {
+        let origin = item.layer.frame.origin
+        for (slot, view) in item.overlays {
+            var frame = slot.frame.offsetBy(dx: origin.x, dy: origin.y)
             frame.origin.y = min(frame.minY, max(origin.y, bottom - frame.height))
-            if entry.view.frame != frame { entry.view.frame = frame }
+            if view.frame != frame { view.frame = frame }
         }
     }
 
-    func remove(itemID: String) {
-        for entry in mounted.removeValue(forKey: itemID) ?? [] {
-            recycle(entry.view, reuseIdentifier: entry.slot.reuseIdentifier)
-        }
-    }
+    func removeViews(from item: MountedItem) { exchange(&item.overlays, with: []).forEach(recycle) }
 
-    func drainPool() {
-        for views in pool.values {
-            for view in views { view.removeFromSuperview() }
-        }
-        pool.removeAll()
-    }
+    func drainPool() { pool.drain() }
 
-    private func tearDownAll(using oldProvider: (any DisplayOverlayProvider)?) {
-        for entry in mounted.values.joined() {
-            oldProvider?.prepareOverlayViewForReuse(
-                entry.view, reuseIdentifier: entry.slot.reuseIdentifier)
-            entry.view.removeFromSuperview()
-        }
-        mounted.removeAll()
-    }
-
-    private static let maxPooledViewsPerIdentifier = 16
-
-    // Keep pooled controls attached and hidden so scroll recycling does not trigger SwiftUI host re-layout.
-    private func recycle(_ view: DisplayPlatformView, reuseIdentifier: String) {
-        provider?.prepareOverlayViewForReuse(view, reuseIdentifier: reuseIdentifier)
-        view.isHidden = true
+    private func recycle(_ overlay: (slot: DisplayOverlaySlot, view: DisplayPlatformView)) {
+        provider?.prepareOverlayViewForReuse(overlay.view, reuseIdentifier: overlay.slot.reuseIdentifier)
         #if os(macOS)
             // VoiceOver stays on a view that is hidden, and would press another item's button once that has the view.
             // UIKit's moves on by itself.
@@ -131,10 +132,29 @@ final class DisplayOverlayHost {
         #else
             let canReuse = true
         #endif
-        if canReuse, pool[reuseIdentifier, default: []].count < Self.maxPooledViewsPerIdentifier {
-            pool[reuseIdentifier, default: []].append(view)
-        } else {
-            view.removeFromSuperview()
+        pool.put(overlay.view, overlay.slot.reuseIdentifier, canReuse: canReuse)
+    }
+}
+
+extension DisplayItemMounter {
+    func show(_ region: DisplayScrollableRegion, of entry: PreparedEntry, in item: MountedItem, _ placement: Placement) {
+        let view = item.region ?? regionPool.take { DisplayScrollableRegionView(frame: .zero) }
+        item.region = view
+        view.onReaderScroll = { [weak self, weak controller = placement.controller] in
+            controller?.scrollableRegionDidScroll(itemID: entry.itemID, scrollX: $0)
+            self?.regionDidScroll()
         }
+        let origin = item.layer.frame.origin
+        let frame = region.frame.offsetBy(dx: origin.x, dy: origin.y)
+        view.resize(to: frame, contentWidth: region.contentWidth)
+        view.scroll(toX: placement.controller.scrollableRegionOffsets[entry.itemID] ?? 0)
+        view.tiles.show(region, of: entry, at: frame, columns: view.visibleColumns, placement)
+    }
+
+    func removeRegion(of item: MountedItem) {
+        guard let view = exchange(&item.region, with: nil) else { return }
+        view.scroll(toX: 0)
+        view.tiles.layer.releaseBands(outside: .null)
+        regionPool.put(view)
     }
 }

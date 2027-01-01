@@ -41,7 +41,7 @@
         private static let offsetTolerance: CGFloat = 0.01
         private var isContentVisible = false
         private var laidOutSize = CGSize.zero
-        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.regionHost.views }
+        var scrollableRegions: [String: DisplayScrollableRegionView] { mounter.mounted.compactMapValues(\.region) }
         let tapDelegate = DisplayTapGestureDelegate()
         private var keyboardTransition: KeyboardTransition?
         private var lastNotifiedSelectionRects: [CGRect] = []
@@ -65,15 +65,10 @@
 
         public init(controller: DisplayController) {
             self.controller = controller
-            mounter = DisplayItemMounter(
-                container: itemsView.layer, overlayHost: DisplayOverlayHost(container: overlaysView),
-                regionHost: ScrollableRegionHost(container: scrollableRegionsView))
+            mounter = DisplayItemMounter(container: itemsView.layer, regions: scrollableRegionsView, overlays: overlaysView)
             mounter.drawsSelection = false
             super.init(frame: .zero)
-            mounter.regionHost.onReaderScroll = { [weak self] in
-                self?.controller.scrollableRegionDidScroll(itemID: $0, scrollX: $1)
-                self?.notifySelectionGeometryIfChanged()
-            }
+            mounter.regionDidScroll = { [weak self] in self?.notifySelectionGeometryIfChanged() }
             delegate = self
             contentView.controller = controller
             contentView.overlaysView = overlaysView
@@ -238,7 +233,7 @@
         /// Re-runs ``DisplayOverlayProvider/configureOverlayView(_:for:)`` on every currently
         /// mounted overlay view without remounting or re-laying out items.
         public func reloadOverlays() {
-            mounter.overlayHost.reload()
+            mounter.mounted.values.forEach(mounter.overlayHost.configure)
         }
 
         // MARK: DisplayViewportHost
