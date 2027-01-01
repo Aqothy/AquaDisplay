@@ -9,6 +9,8 @@
     public final class DisplayScrollView: UIScrollView, UIScrollViewDelegate, DisplayViewportHost {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
+        /// As ``DisplayView/itemMenu``.
+        public var itemMenu: ((DisplayMenuTarget) -> [DisplayMenuAction])?
         /// Optional tap handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume the tap.
         public var onTapItem: ((String, CGPoint) -> Bool)?
         /// Opens a link that the reader taps, unless ``onTapItem`` takes the tap. ``DisplayView`` sets SwiftUI's `openURL`.
@@ -385,6 +387,7 @@
             selection.delegate = contentView
             // Not to the scroll view, whose scrolling UIKit's text gestures would stop for a moment after each tap.
             contentView.addInteraction(selection)
+            contentView.addInteraction(UIContextMenuInteraction(delegate: contentView))
             edgeScroller = SelectionEdgeScroller(self, following: selection)
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.cancelsTouchesInView = false

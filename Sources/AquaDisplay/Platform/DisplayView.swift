@@ -8,6 +8,10 @@ public struct DisplayView: View {
     public let controller: DisplayController
     /// Optional provider returning custom actions appended to the selection context or edit menu.
     public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
+    /// Optional provider for the menu of a link, an image, or any other item, such as a bubble or a table. With actions, a
+    /// long press on iOS shows them, and doesn't select text there. On macOS, they come first in the menu of a right click.
+    /// A link can always be opened and copied.
+    public var itemMenu: ((DisplayMenuTarget) -> [DisplayMenuAction])?
     public var overlayProvider: (any DisplayOverlayProvider)?
     /// Optional asynchronous image loader for ``ImagePreparedItem`` slots.
     public var imageProvider: (any DisplayImageProvider)?
@@ -35,6 +39,7 @@ public struct DisplayView: View {
     public init(
         controller: DisplayController,
         menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])? = nil,
+        itemMenu: ((DisplayMenuTarget) -> [DisplayMenuAction])? = nil,
         overlayProvider: (any DisplayOverlayProvider)? = nil,
         imageProvider: (any DisplayImageProvider)? = nil,
         onTapItem: ((String, CGPoint) -> Bool)? = nil,
@@ -42,6 +47,7 @@ public struct DisplayView: View {
     ) {
         self.controller = controller
         self.menuActions = menuActions
+        self.itemMenu = itemMenu
         self.overlayProvider = overlayProvider
         self.imageProvider = imageProvider
         self.onTapItem = onTapItem
@@ -71,6 +77,7 @@ public struct DisplayView: View {
         func updateNSView(_ scrollView: NSScrollView, context: Context) {
             let document = scrollView.documentView as? DisplayDocumentView
             document?.menuActions = content.menuActions
+            document?.itemMenu = content.itemMenu
             document?.overlayProvider = content.overlayProvider
             document?.imageProvider = content.imageProvider
             document?.onTapItem = content.onTapItem
@@ -90,6 +97,7 @@ public struct DisplayView: View {
 
         func updateUIView(_ scrollView: DisplayScrollView, context: Context) {
             scrollView.menuActions = content.menuActions
+            scrollView.itemMenu = content.itemMenu
             scrollView.overlayProvider = content.overlayProvider
             scrollView.imageProvider = content.imageProvider
             scrollView.onTapItem = content.onTapItem

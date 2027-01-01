@@ -91,10 +91,10 @@ lint() {
 }
 
 # The same tests in an app on a simulator, then real touches, without those that need a real device: how smoothly it
-# scrolls, and Siri. The touch test that takes as long as all others has a second simulator. Both stay up, as booting
+# scrolls, and Siri. The last two touch tests, which take the longest, have a second simulator. Both stay up, as booting
 # takes longer than the tests. Touches run again only if what they touch changed, not for a change to the package's tests.
 ios_tests() {
-  local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,ScrollsRightAfterATap,OpensALinkAtOnce,ScrollBarShowsNoEmptyRows,LongPressSelectsAndCopies,HandleAtTheEdgeScrolls})
+  local touches=(TouchTests/TouchTests/test{ListShrinksUnderAFinger,StreamedReplyStaysInPlace,ScrollsRightAfterATap,OpensALinkAtOnce,ScrollBarShowsNoEmptyRows,LongPressSelectsAndCopies,LongPressShowsTheMenuOfWhatIsUnderIt,HandleAtTheEdgeScrolls})
   local simulator job=() failed=0 log="$WORK/ios.log" touched=$(state touches)
   if passed_before touches $touched; then touches=(); fi
   # The iPhone Duo's simulator doesn't turn its screen.
@@ -105,8 +105,8 @@ ios_tests() {
   export TEAM=none WIDTH=8
   ACTION=build-for-testing DEVICE=$simulators[1] Tools/Device/run.sh
   export ACTION=test-without-building
-  if (( $#touches )); then DEVICE=$simulators[2] Tools/Device/run.sh $touches[-1] > "$WORK/ios.2" & job=($!); fi
-  DEVICE=$simulators[1] Tools/Device/run.sh PackageTests $touches[1,-2] > "$WORK/ios.1" || failed=1
+  if (( $#touches )); then DEVICE=$simulators[2] Tools/Device/run.sh $touches[-2,-1] > "$WORK/ios.2" & job=($!); fi
+  DEVICE=$simulators[1] Tools/Device/run.sh PackageTests $touches[1,-3] > "$WORK/ios.1" || failed=1
   wait $job || failed=1
   cat "$WORK"/ios.[12](N) | tee "$log"
   (( $(grep -c "Test run with [1-9].*passed" "$log") == 1 )) || fail "not all package tests ran"

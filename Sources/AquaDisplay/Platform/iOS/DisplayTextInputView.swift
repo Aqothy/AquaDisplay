@@ -297,14 +297,7 @@
             }
             let custom = provider(context)
             guard !custom.isEmpty else { return UIMenu(children: suggestedActions) }
-            let uiActions = custom.map { action in
-                UIAction(
-                    title: action.title,
-                    image: action.systemImage.flatMap { UIImage(systemName: $0) }
-                ) { _ in
-                    action.action()
-                }
-            }
+            let uiActions = custom.map(UIAction.init)
             // Place custom actions immediately after .standardEdit so they stay inline instead of behind overflow.
             let standardEdit = suggestedActions.filter {
                 ($0 as? UIMenu)?.identifier == .standardEdit

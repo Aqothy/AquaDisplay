@@ -184,29 +184,23 @@
 
         public override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            let linkURL = controller.link(atDocumentPoint: point)
+            let itemActions = controller.menuPlace(at: point).map(menuActions(on:)) ?? []
             let isOnText = controller.isOnText(at: point)
             if isOnText, !isSelected(at: point) {
                 controller.setSelection(wordRange(at: point))
             }
             let hasSelection =
                 controller.hasNonEmptySelection
-                && (isOnText || linkURL == nil && controller.hasSelectionRect(near: point))
-            guard linkURL != nil || hasSelection else { return nil }
+                && (isOnText || itemActions.isEmpty && controller.hasSelectionRect(near: point))
+            guard !itemActions.isEmpty || hasSelection else { return nil }
             let menu = NSMenu()
             func add(_ action: DisplayMenuAction) {
                 let item = menu.addItem(withTitle: action.title, action: #selector(run(_:)), keyEquivalent: "")
                 (item.target, item.representedObject) = (self, action)
                 item.image = action.systemImage.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             }
-            if let linkURL {
-                add(DisplayMenuAction(title: "Open Link") { [openURL] in openURL(linkURL) })
-                add(DisplayMenuAction(title: "Copy Link") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(linkURL.absoluteString, forType: .string)
-                })
-                if hasSelection { menu.addItem(.separator()) }
-            }
+            itemActions.forEach(add)
+            if !itemActions.isEmpty, hasSelection { menu.addItem(.separator()) }
             if hasSelection {
                 for (title, action) in [("Look Up", #selector(lookUp(_:))), ("Copy", #selector(copy(_:)))] {
                     menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self

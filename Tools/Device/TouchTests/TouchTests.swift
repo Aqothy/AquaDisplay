@@ -163,6 +163,32 @@ import XCTest
         XCTAssert(waits(5) { $0.contains("selected=;") })
     }
 
+    /// A long press on a link, or on a table that the app gives a menu, shows that and selects nothing. Other text is
+    /// selected as ever, and the text of the table by two taps.
+    func testLongPressShowsTheMenuOfWhatIsUnderIt() {
+        show("menu")
+        let link = state("link").split(separator: ",").compactMap { Double($0) }
+        for (place, marked) in [
+            (app.staticTexts["Table 0"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)), "t0"),
+            (app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: link[0], dy: link[1])), "r3 link"),
+        ] {
+            place.press(forDuration: 0.6)
+            let mark = app.buttons["Mark"].firstMatch
+            XCTAssert(waits(5) { _ in mark.exists }, marked)
+            XCTAssertEqual(state("selected"), "")
+            XCTAssertEqual(app.buttons["Copy Link"].exists, marked == "r3 link")
+            mark.tap()
+            XCTAssert(waits(5) { $0.contains("marked=\(marked);") }, state("marked"))
+        }
+        let table = app.staticTexts["Table 0"].firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 22))
+        table.doubleTap()
+        XCTAssert(waits(5) { $0.contains("selected=Table;") }, state("selected"))
+        // Not the next row: iOS leaves a selection alone for a press right below it.
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row 102'")).firstMatch
+            .coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 80, dy: 16)).press(forDuration: 0.6)
+        XCTAssert(waits(5) { $0.range(of: "selected=(lorem|ipsum|Row|102);", options: .regularExpression) != nil }, state("selected"))
+    }
+
     /// As in Apple's text view: held at the bottom or top, a handle selects on past the screen, from the other handle.
     func testHandleAtTheEdgeScrolls() {
         for goesDown in [true, false] {

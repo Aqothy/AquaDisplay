@@ -6,7 +6,7 @@ import UIKit
 /// A list for the UI tests to touch. A button for each mode shows a new list, to which that mode's change
 /// happens meanwhile, and a label tells the tests what the reader sees.
 final class ListController: UIViewController {
-    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm", "bar"]
+    static let modes = ["plain", "rest", "drag", "stream", "scroll", "voiceover", "links", "photos", "storm", "bar", "menu"]
     private let mode: String
     private lazy var controller = DisplayController(
         configuration: DisplayConfiguration(scrollBehavior: ["stream", "bar"].contains(mode) ? .bottomPinned : .default))
@@ -20,6 +20,7 @@ final class ListController: UIViewController {
     private var pulls = 0
     private var taps = 0
     private var opened = 0
+    private var marked = ""
     private var focused: [String] = []
     private var hasMovedFocus = false
     private var lateFrames = 0
@@ -65,6 +66,20 @@ final class ListController: UIViewController {
                     return Message(text: Self.row(index, words), hasButtons: false, guess: [0.2, 3, 0.5, 4, 1][index / 50 % 5])
                 })
             controller.scrollToItem("r0")
+        } else if mode == "menu" {
+            controller.setItems((0..<20).flatMap { index -> [TextItem] in
+                var bubble = TextItem(id: "b\(index)", text: "Bubble \(index)", insets: DisplayEdgeInsets(horizontal: 16, vertical: 12))
+                (bubble.isSelectable, bubble.backgroundColor, bubble.cornerRadius) = (false, .secondary, 16)
+                let table = TextItem(id: "t\(index)", text: "Table \(index)", insets: DisplayEdgeInsets(horizontal: 16, vertical: 12))
+                return [Self.row(100 + index, String(repeating: "lorem ipsum ", count: 12)), bubble, Self.rowWithLink(4 * index + 3), table]
+            })
+            scrollView.itemMenu = { [weak self] target in
+                // Other text is selected by a long press.
+                if target.link == nil, target.itemID.hasPrefix("r") { return [] }
+                return [DisplayMenuAction(title: "Mark", systemImage: "star") {
+                    self?.marked = target.itemID + (target.link == nil ? "" : " link")
+                }]
+            }
         } else if mode == "links" {
             controller.setItems((0..<20).map(Self.rowWithLink))
         } else {
@@ -224,10 +239,10 @@ final class ListController: UIViewController {
             "photos-shown=\(shown.map { !$0.blankPhoto && !$0.missesRows } ?? false)", "storm=\(storm?.report ?? "")",
             "moving=\(scrollView.isTracking || scrollView.isDecelerating)",
             "past-end=\(Int(max(0, scrollView.contentOffset.y - end).rounded()))", "pulls=\(pulls)",
-            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)", "opened=\(opened)",
+            "voiceover=\(UIAccessibility.isVoiceOverRunning)", "selected=\(controller.selectedText())", "taps=\(taps)", "opened=\(opened)", "marked=\(marked)",
             "handles=\(handles())",
             // Inside the link of "Row 3 is about Link 3".
-            "link=\(mode == "links" ? onScreen(TextPosition(itemID: "r3", offset: 18)) ?? "" : "")",
+            "link=\(["links", "menu"].contains(mode) ? onScreen(TextPosition(itemID: "r3", offset: 18)) ?? "" : "")",
             "focused=\(focused.joined(separator: ","))", "width=\(Int(scrollView.bounds.width))",
             "top=\(controller.savedPlace().map { "\($0.anchorID),\($0.characterOffset ?? -1)" } ?? "")",
         ].joined(separator: ";")

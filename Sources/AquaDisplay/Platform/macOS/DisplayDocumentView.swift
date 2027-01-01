@@ -38,6 +38,8 @@
     public final class DisplayDocumentView: NSView, DisplayViewportHost {
         public let controller: DisplayController
         public var menuActions: ((DisplaySelectionContext) -> [DisplayMenuAction])?
+        /// As ``DisplayView/itemMenu``.
+        public var itemMenu: ((DisplayMenuTarget) -> [DisplayMenuAction])?
         /// Optional click handler receiving `(itemID, itemLocalPoint)`. Return `true` to consume
         /// the click and skip selection or link opening.
         public var onTapItem: ((String, CGPoint) -> Bool)?

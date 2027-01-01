@@ -61,6 +61,58 @@ struct ReaderInputTests {
         #expect(rig.opened == before)
     }
 
+    /// A link, an image, and any item that the app gives one have a menu, all over and nowhere else.
+    @Test
+    func anythingCanHaveAMenu() async throws {
+        let docs = try #require(URL(string: "https://a.b/docs"))
+        var text = StyledText("Read ", font: .system(size: 14))
+        text.append("the long docs that go on over two or three lines", font: .system(size: 14), style: TextRunStyle(linkIndex: text.link(docs)))
+        text.append(" now", font: .system(size: 14))
+        var bubble = TextItem(id: "bubble", text: "Mine", insets: DisplayEdgeInsets(horizontal: 8, vertical: 8))
+        (bubble.isSelectable, bubble.backgroundColor, bubble.cornerRadius) = (false, .secondary, 12)
+        let image = ImageItem(
+            id: "image", source: .key(DisplayImageKey("x")), sizing: .aspectRatio(2), insets: DisplayEdgeInsets(horizontal: 20, vertical: 10),
+            cornerRadius: 5)
+        let rig = await Self.makeRig([TextItem(id: "text", styledText: text), bubble, image, TextItem(id: "table", text: "a\tb")])
+        defer { rig.detach() }
+        let controller = rig.controller
+        rig.view.itemMenu = { target in
+            guard target.link == nil, target.itemID != "text" else { return [] }
+            return [DisplayMenuAction(title: target.itemID + (target.image == nil ? "" : " slot")) {}]
+        }
+        let link = controller.textRects(5..<53, inItem: "text")
+        #expect(link.count > 1)
+        let imageFrame = controller.layout.frame(forItemAt: 2).insetBy(dx: 20, dy: 10)
+        var (rng, seen) = (TestRNG(seed: 0x3E_0717), Set<String>())
+        for _ in 0..<2_000 {
+            let point = CGPoint(x: .random(in: 0..<220, using: &rng), y: .random(in: 0..<controller.layout.totalHeight, using: &rng))
+            let isLink = controller.link(atDocumentPoint: point) != nil
+            let place = controller.menuPlace(at: point)
+            let titles = place.map { rig.view.menuActions(on: $0).map(\.title) } ?? []
+            if isLink {
+                #expect(titles == ["Open Link", "Copy Link"])
+                #expect(place?.rects == link)
+            } else if controller.layout.frame(forItemAt: 1).contains(point) {
+                #expect(titles == ["bubble"] && place?.cornerRadius == 12)
+            } else if imageFrame.contains(point) {
+                #expect(titles == ["image slot"] && place?.rects == [imageFrame] && place?.cornerRadius == 5)
+            } else {
+                let index = controller.layout.index(at: point)
+                #expect(titles == (index.map { controller.items[$0].id }.flatMap { $0 == "text" ? nil : [$0] } ?? []))
+                #expect(place?.rects == index.map { [controller.layout.frame(forItemAt: $0)] })
+            }
+            #if os(macOS)
+                let menu = rig.view.menu(for: try Self.event(.rightMouseDown, at: point, in: rig))
+                #expect(Array((menu?.items ?? []).prefix(titles.count).map(\.title)) == titles)
+                // A right click on text also selects the word and has its menu.
+                #expect((menu?.items.contains { $0.title == "Look Up" } == true) == controller.isOnText(at: point))
+                controller.setSelection(nil)
+            #endif
+            seen.formUnion(titles)
+        }
+        #expect(seen == ["Open Link", "Copy Link", "bubble", "image", "image slot", "table"])
+    }
+
     /// How much longer the random tests run than while you edit, as `verify.sh` does under Address Sanitizer. On iOS
     /// always, as only these tests drive its view, and none of them run while you edit.
     nonisolated static let scale: Int = {
