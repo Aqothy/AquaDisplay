@@ -64,6 +64,8 @@ struct LineBreaker {
                 start = addShapedLines(from: start)
             }
         }
+        // It would keep the text.
+        if let tokenizer { CFStringTokenizerSetString(tokenizer, "" as CFString, CFRange()) }
     }
 
     private mutating func findTextLine(at start: Int) {
@@ -144,9 +146,16 @@ struct LineBreaker {
         return first > start && units[first - 1] == 0x20 ? first : end
     }
 
-    private static func isPlainLetter(_ unit: UInt16) -> Bool {
-        (0x61...0x7A).contains(unit) || (0x41...0x5A).contains(unit) || (0x30...0x39).contains(unit)
-    }
+    /// ASCII characters that let no line end before or after them in a word, and those of them that one can begin with.
+    private static let inWords = mask(letters + "\"#&'*<=>@^_`~),.:;]")
+    private static let startWords = mask(letters + "\"#&'*<=>@^_`~")
+    /// Those that let a line end after a space that follows them.
+    private static let endWords = mask(letters + "\"#&'*<=>@^_`~),.:;]!$%+-/?\\|}")
+    private static let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+    private static func mask(_ characters: String) -> UInt128 { characters.utf8.reduce(0) { $0 | 1 << UInt128($1) } }
+
+    private func isIn(_ mask: UInt128, _ offset: Int) -> Bool { mask >> units[offset] & 1 == 1 }
 
     private func endsLine(_ offset: Int) -> Bool { TextLayoutEngine.endsLine(units[offset - 1]) }
 
@@ -165,15 +174,24 @@ struct LineBreaker {
         if line.end == limit || endsLine(line.end) {
             return (endsLine(line.end) ? adjusted(line.end, from: start, limit: limit) : line.end, line.size)
         }
-        // Between two words of plain letters, a line always ends at the space. Asking the tokenizer took half of the time.
+        // Before most words, a line always ends at the space. Asking the tokenizer took half of the time.
         let isInWord =
-            units[word.start...line.end].allSatisfy(Self.isPlainLetter)
-            && (word.start == start || word.start > start + 1 && Self.isPlainLetter(units[word.start - 2]))
+            isIn(Self.startWords, word.start) && (word.start...line.end).allSatisfy { isIn(Self.inWords, $0) }
+            && (word.start == start || word.start > start + 1 && isIn(Self.endWords, word.start - 2))
         guard var end = isInWord ? word.start : lineEnd(from: start, before: line.end) else { return nil }
         // A word wider than the line is parted between any two letters.
         if end == start { return units[line.end - 1] < 0x7F && units[line.end] < 0x7F ? line : nil }
         end = adjusted(end, from: start, limit: limit)
         return end == word.start ? (end, word.size) : addUp(start..<end, room: .infinity).map { (end, $0.line.size) }
+    }
+
+    /// Making one takes longer than to lay out a short message, so each thread keeps its own.
+    private static func threadTokenizer() -> CFStringTokenizer? {
+        let (kept, key) = (Thread.current.threadDictionary, "AquaText.LineBreaker")
+        if let tokenizer = kept[key] { return unsafeDowncast(tokenizer as AnyObject, to: CFStringTokenizer.self) }
+        let tokenizer = CFStringTokenizerCreate(nil, "" as CFString, CFRange(), kCFStringTokenizerUnitLineBreak, nil)
+        kept[key] = tokenizer
+        return tokenizer
     }
 
     /// Where the line from `start` ends if the character at `offset` doesn't fit: after it if that is a space, or else at the
@@ -187,9 +205,9 @@ struct LineBreaker {
         // With the letter before it, as a hyphen inside a word isn't like one that begins it.
         let first = startsTextLine(start) ? start : start - 1
         let line = CFRange(location: first, length: min(limit, offset + Self.wordContext) - first)
-        if let tokenizer { CFStringTokenizerSetString(tokenizer, string, line) } else {
-            tokenizer = CFStringTokenizerCreate(nil, string, line, kCFStringTokenizerUnitLineBreak, nil)
-        }
+        if tokenizer == nil { tokenizer = Self.threadTokenizer() }
+        guard let tokenizer else { return nil }
+        CFStringTokenizerSetString(tokenizer, string, line)
         CFStringTokenizerGoToTokenAtIndex(tokenizer, offset)
         return max(start, CFStringTokenizerGetCurrentTokenRange(tokenizer).location)
     }

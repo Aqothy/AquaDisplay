@@ -409,12 +409,14 @@ struct CoreTextDifferentialOracleTests {
         let fonts =
             [13, 15, 28].map { TextFont.system(size: $0) }
             + ["Times New Roman", "Arial", "Georgia", "Zapfino", "Menlo"].map { TextFont(font: CTFontCreateWithName($0 as CFString, 15, nil)) }
-        for _ in 0..<(10 * fuzzScale) {
+        for _ in 0..<(40 * fuzzScale) {
             var text = StyledText()
             var font = rng.pick(fonts)
             for _ in 0..<rng.int(in: 1..<60) {
                 if rng.int(in: 0..<12) == 0 { font = rng.pick(fonts) }
-                text.append(rng.pick(words) + rng.pick([" ", " ", " ", " ", " ", " ", "\n", ""]), font: font)
+                // Where a line can end depends on each sign.
+                let signs = String((0..<rng.int(in: 1..<6)).map { _ in rng.pick(Array("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~aA1")) })
+                text.append(rng.pick([rng.pick(words), rng.pick(words), signs]) + rng.pick([" ", " ", " ", " ", " ", " ", "\n", ""]), font: font)
             }
             let (string, prepared) = (text.text as NSString, PreparedText(text))
             let paragraphs = Self.splitParagraphs(string).map { range in
