@@ -17,6 +17,7 @@ struct LateItemTests {
         controller.setItems((0..<100).map { GatedItem(id: "\($0)", gate: $0 == 50 ? gate : Gate(isOpen: true)) })
         controller.attach(host)
         try await TestImageHelpers.waitUntil { host.isContentVisible }
+        controller.waitsForAll = false
         host.isLiveScrolling = true
         host.simulateReaderScroll(to: 2_000, controller: controller)
         return (controller, host)
@@ -46,7 +47,7 @@ struct LateItemTests {
 
     @Test func aScrollGoesOnWhileAMessageIsRead() async throws {
         struct Message: ExpandableDisplayItem {
-            let id = "message", gate: Gate
+            let id = "message", gate: Gate, rows: Gate
             func isContentEqual(to other: any DisplayItem) -> Bool { true }
             func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize {
                 CGSize(width: constraint.width, height: 40)
@@ -56,19 +57,27 @@ struct LateItemTests {
             ) -> any DisplayPreparedItem { EmptyPreparedItem(width: constraint.width, height: 40) }
             func expand(context: DisplayContext) -> [any DisplayItem] {
                 gate.pass()
-                return [GatedItem(id: "row 1"), GatedItem(id: "row 2")]
+                return [GatedItem(id: "row 1", gate: rows), GatedItem(id: "row 2")]
             }
         }
-        let gate = Gate()
+        let (gate, rows) = (Gate(), Gate())
         let (controller, host) = try await scrolled(to: Gate(isOpen: true))
-        controller.replaceItems(50..<51, with: [Message(gate: gate)])
+        controller.replaceItems(50..<51, with: [Message(gate: gate, rows: rows)])
         for _ in 0..<3 { placeItems(controller, host) }
         #expect(gate.runs <= 1 && controller.itemIndex.index(for: "message") != nil)
         try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "51") != nil }
 
+        // A frame has waited for it, so none waits for its rows, as the next one may begin right now.
+        (controller.longestWait, host.frameDuration) = (0.6, 100)
         gate.open()
-        try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "row 2") != nil }
+        try await TestImageHelpers.waitUntil {
+            placeItems(controller, host)
+            return controller.preparedEntry(forItemID: "row 2") != nil
+        }
         #expect(gate.runs == 1 && controller.itemIndex.index(for: "message") == nil)
+        #expect(controller.preparedEntry(forItemID: "row 1") == nil)
+        rows.open()
+        try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "row 1") != nil }
     }
 
     /// Else the cores are busy with messages that the reader has passed when the next ones come into view.
@@ -81,14 +90,15 @@ struct LateItemTests {
             (0..<1_000).map { GatedItem(id: "\($0)", height: 100 / CGFloat(cores), gate: $0 < 500 ? Gate(isOpen: true) : gate) })
         controller.attach(host)
         try await TestImageHelpers.waitUntil { host.isContentVisible && controller.isIdle }
-        host.isLiveScrolling = true
+        controller.waitsForAll = false
         host.simulateReaderScroll(to: controller.layout.frame(forItemAt: 600).minY, controller: controller)
         placeItems(controller, host)
         #expect(controller.lateLayouts.count >= 4 * cores)
         host.simulateReaderScroll(to: 0, controller: controller)
+        let requests = host.placementRequests
         gate.open()
         try await TestImageHelpers.waitUntil { controller.isIdle }
-        #expect(gate.runs <= 2 * cores)
+        #expect(gate.runs <= 2 * cores && host.placementRequests - requests <= 2 * cores)
     }
 
     @Test func aScrollGoesOnWhileABandIsDrawn() async throws {
@@ -112,7 +122,7 @@ struct LateItemTests {
         controller.setItems([Drawing(gate: gate)])
         controller.attach(host)
         try await TestImageHelpers.waitUntil { controller.isIdle }
-        host.isLiveScrolling = true
+        controller.waitsForAll = false
         controller.longestWait = 0
         host.simulateReaderScroll(to: 100, controller: controller)
         mounter.place(controller, for: host)
@@ -144,15 +154,27 @@ struct LateItemTests {
         controller.setItems([GatedItem(id: "0", gate: gate), GatedItem(id: "1")])
         controller.attach(host)
         try await TestImageHelpers.waitUntil { host.isContentVisible }
+        controller.waitsForAll = false
         gate.close()
         return (controller, host)
     }
 
-    @Test func anItemWithNothingToShowIsWaitedFor() async throws {
-        let (controller, host) = try await shown(Gate(isOpen: true))
-        controller.setItems((0..<5).map { GatedItem(id: "new\($0)") })
+    /// There is nothing else to look at, so a blank view would only flash.
+    @Test func aJumpWaitsForAllThatItShows() async throws {
+        let (controller, host) = try await scrolled(to: Gate(isOpen: true))
+        controller.scrollToItem("80")
         placeItems(controller, host)
-        #expect((0..<5).allSatisfy { controller.preparedEntry(forItemID: "new\($0)") != nil })
+        #expect((80..<90).allSatisfy { controller.preparedEntry(forItemID: "\($0)") != nil })
+    }
+
+    /// What the app adds is no reason for a late frame either.
+    @Test func aNewItemThatTakesLongIsNotWaitedFor() async throws {
+        let (gate, (controller, host)) = (Gate(), try await shown(Gate(isOpen: true)))
+        controller.setItems([GatedItem(id: "new", gate: gate), GatedItem(id: "next")])
+        placeItems(controller, host)
+        #expect(controller.preparedEntry(forItemID: "new") == nil)
+        gate.open()
+        try await TestImageHelpers.waitUntil { controller.preparedEntry(forItemID: "new") != nil }
     }
 
     /// Dragging the window's edge doesn't wait, or lay out a long message for each width that has already passed.
@@ -200,6 +222,7 @@ struct LateItemTests {
         controller.setItems([Lines(gate: gate)])
         controller.attach(host)
         try await TestImageHelpers.waitUntil { controller.isIdle }
+        controller.waitsForAll = false
         func shown(_ width: CGFloat) -> [String] {
             func tiles(_ layer: CALayer) -> [String] {
                 let own = (layer.contents as? IOSurface).map {

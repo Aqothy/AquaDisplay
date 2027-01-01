@@ -118,7 +118,7 @@ extension DisplayController {
         let placeholders = placeholders(at: indices).filter { !lateLayouts.contains($0.source.id) }
         guard !placeholders.isEmpty else { return prepareNow(indices) }
         let context = context
-        prepare(placeholders, until: isLiveScrolling ? scrollWaitEnd : .distantFuture, id: \.source.id) {
+        prepare(placeholders, id: \.source.id) {
             $0.expanded(context)
         } take: { controller, expanded, _ in
             controller.replace(expanded)
@@ -127,8 +127,14 @@ extension DisplayController {
         prepareNow(layout.indices(overlapping: CGRect(origin: CGPoint(x: visible.minX, y: top), size: visible.size)))
     }
 
-    /// Until when a frame that begins now waits. See ``longestWait``.
-    private func waitEnd() -> DispatchTime { .now() + longestWait * (host?.frameDuration ?? 0) }
+    /// Until when this frame waits, whatever for. See ``longestWait``.
+    func waitEnd() -> DispatchTime {
+        guard !waitsForAll else { return .distantFuture }
+        if frameBegan + frameDuration <= .now() { frameBegan = .now() }
+        return frameBegan + longestWait * frameDuration
+    }
+
+    private var frameDuration: Double { host?.frameDuration ?? 0 }
 
     /// Lays out the items in view, at a new width or theme.
     private func prepareItemsInView() {
@@ -145,13 +151,7 @@ extension DisplayController {
     /// See ``longestWait``.
     private func prepareNow(_ indices: [Int]) {
         let requests = indices.filter(needsLayout).map(layoutRequest)
-        let isShown = requests.map { preparedCache[$0.item.id] != nil }
-        prepare(zip(requests, isShown).filter { !$1 }.map(\.0), until: isLiveScrolling ? scrollWaitEnd : .distantFuture)
-        prepare(zip(requests, isShown).filter { $1 }.map(\.0), until: isLiveScrolling ? scrollWaitEnd : waitEnd())
-    }
-
-    private func prepare(_ requests: [LayoutRequest], until end: DispatchTime) {
-        prepare(requests, until: end, id: \.item.id) {
+        prepare(requests, id: \.item.id) {
             $0.prepare()
         } take: { controller, entries, isLate in
             if isLate, !controller.isLiveScrolling {
@@ -162,31 +162,38 @@ extension DisplayController {
         }
     }
 
-    /// Does `work` for all of `inputs`, and takes what is ready at `end`. What is late is taken in once it is ready. If the
-    /// view moved on before that was begun, it isn't done unless it still shows.
+    /// Does `work` for all of `inputs`, and takes what is ready in time for this frame. What is late is taken in once it is
+    /// ready. If the view moved on before that was begun, it isn't done unless it still shows.
     private func prepare<Input: Sendable, Output: Sendable>(
-        _ inputs: [Input], until end: DispatchTime, id: @escaping @Sendable (Input) -> String,
+        _ inputs: [Input], id: @escaping @Sendable (Input) -> String,
         _ work: @escaping @Sendable (Input) -> Output,
         take: @escaping @MainActor (_ controller: DisplayController, [Output], _ isLate: Bool) -> Void
     ) {
         guard !inputs.isEmpty else { return }
         let move = moves.load(ordering: .relaxed)
-        let outputs = concurrentMap(inputs, until: end) { [weak self] in
+        let outputs = concurrentMap(inputs, until: waitEnd()) { [weak self] in
             self?.moves.load(ordering: .relaxed) == move
         } _: {
             work($0)
         } late: { [weak self] input, output in
             Task { @MainActor in
                 guard let self, self.lateLayouts.remove(id(input)) != nil else { return }
+                // A frame has waited for it already, and the next one may begin right now.
+                self.frameBegan = .now() - self.longestWait * self.frameDuration
                 self.updating {
                     if let output { take(self, [output], true) }
-                    self.requestPlacement()
+                    if output != nil || self.isInView(id(input)) { self.requestPlacement() }
                     self.requestWork()
                 }
             }
         }
         for (input, output) in zip(inputs, outputs) where output == nil { lateLayouts.insert(id(input)) }
         take(self, outputs.compactMap { $0 }, false)
+    }
+
+    private func isInView(_ id: String) -> Bool {
+        guard let index = itemIndex.index(for: id), let host else { return false }
+        return layout.frame(forItemAt: index).intersects(host.shownRect)
     }
 
     /// Whether the item at `index` still has to be laid out as it is now. A late one already is being laid out.
@@ -289,8 +296,6 @@ extension DisplayController {
     }
 
     func viewportDidMove(jumped: Bool = false) {
-        scrollWaitEnd = waitEnd()
-        moves.add(1, ordering: .relaxed)
         loadPagesIfNeeded(viewportMoved: true)
         if jumped, configuration.laysOutItems, !isAwaitingInitialAlignment { waitForRest() }
         requestWork()

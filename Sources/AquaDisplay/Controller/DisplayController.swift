@@ -75,11 +75,13 @@ public final class DisplayController {
     public var viewportWidth: CGFloat { layout.viewportWidth }
     @ObservationIgnored var preparedCache = PreparedCache()
     @ObservationIgnored var measuredItemSizes: [String: CGSize] = [:]
-    /// The part of a frame in which a scroll waits until what comes into view is read, laid out, and drawn. The rest is for
-    /// the system, so that no frame is late. What isn't ready by then is empty until it is, or still shows its old lines.
+    /// The part of a frame in which the main thread waits for what the frame shows, such as to read, lay out, and draw a
+    /// message. The rest is for the system. What isn't ready by then is empty until it is, or still shows its old lines.
     @ObservationIgnored var longestWait = 0.6
-    /// Until when the frame in which the view last moved waits. What is ready later shows without another wait.
-    @ObservationIgnored var scrollWaitEnd = DispatchTime.now()
+    /// When the frame began that all waits share.
+    @ObservationIgnored var frameBegan = DispatchTime.now()
+    /// Whether the next frame waits for all that it shows, as it is the first of a chat or after a jump.
+    @ObservationIgnored var waitsForAll = false
     /// How often the view moved.
     @ObservationIgnored nonisolated let moves = Atomic(0)
     /// The items that weren't ready in time, and are still being read or laid out.

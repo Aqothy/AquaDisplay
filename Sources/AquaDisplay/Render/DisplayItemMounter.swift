@@ -120,8 +120,9 @@ final class DisplayItemMounter {
         place(
             controller, visible: visible, documentWidth: visible.width, appearance: controller.appearance, scale: host.scale,
             colorSpace: host.colorSpace, showsContent: !controller.isAwaitingInitialAlignment,
-            until: host.isLiveScrolling ? controller.scrollWaitEnd : .distantFuture)
+            until: controller.waitEnd())
         CATransaction.commit()
+        controller.waitsForAll = false
     }
 
     func place(

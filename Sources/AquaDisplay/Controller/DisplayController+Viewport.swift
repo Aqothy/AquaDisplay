@@ -13,6 +13,7 @@ extension DisplayController {
         updating {
             self.host = host
             lastViewport = nil
+            waitsForAll = true
             host.setContentVisible(!isAwaitingInitialAlignment)
             adjusting { host.setDocumentHeight(layout.totalHeight) }
             if let viewport = host.viewport { fit(viewport) }
@@ -50,10 +51,14 @@ extension DisplayController {
             lastViewport?.size.height = 0  // However tall it opens again, that is a new height.
             return
         }
-        guard viewport == lastViewport else { return fit(viewport) }
+        guard viewport == lastViewport else {
+            noteMove()
+            return fit(viewport)
+        }
         let top = host.viewportTop
         let from = baselineTop
         guard abs(top - from) > halfPixel else { return }
+        noteMove()
         // From past the end the rubber band returns to the end, but AppKit's settles on the end
         // as it was a frame earlier, short of an end the document has grown past since: that is
         // not the reader leaving the end, so the view goes to the end in the same pass.
@@ -77,6 +82,12 @@ extension DisplayController {
         }
         updateEndVisibility()
         viewportDidMove(jumped: abs(top - from) > viewport.visibleHeight)
+    }
+
+    /// A view moves once in each frame.
+    private func noteMove() {
+        frameBegan = .now()
+        moves.add(1, ordering: .relaxed)
     }
 
     /// Keeps where the document ended when the reader turned toward it, from when that item's real height is known.
@@ -235,6 +246,7 @@ extension DisplayController {
             top(of: place, visibleHeight: viewport.visibleHeight).map { min($0, endTop(viewport)) } ?? viewportTop
         }
         var state: (CGFloat, CGFloat, CGFloat) { (target, viewportTop, layout.totalHeight) }
+        waitsForAll = true
         // The end that the list follows would take it back there each time something is prepared.
         let followed = follow
         follow = .off

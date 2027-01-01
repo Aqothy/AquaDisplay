@@ -99,6 +99,7 @@ extension DisplayController {
 final class FakeDisplayHost: DisplayViewportHost {
     var viewport: DisplayViewport?
     var isLiveScrolling = false
+    var frameDuration = 1.0 / 60
     var viewportTop: CGFloat = 0
     var scale: CGFloat = 2
     var documentHeight: CGFloat = 0
