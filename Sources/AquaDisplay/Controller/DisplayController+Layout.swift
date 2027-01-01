@@ -48,9 +48,12 @@ extension DisplayController {
     private func take(_ entries: [PreparedEntry], showsOld: Bool = false) {
         var (updates, unseen): ([(index: Int, size: CGSize)], Set<Int>) = ([], [])
         for entry in entries {
-            guard let index = itemIndex.index(for: entry.itemID) else { continue }
+            guard let index = itemIndex.index(for: entry.itemID), !(items[index] is any ExpandableDisplayItem) else { continue }
             let isCurrent = entry.key == currentKey(forItemAt: index)
-            guard isCurrent || showsOld && !isPrepared(at: index) else { continue }
+            let isUsableOld =
+                showsOld && !isPrepared(at: index) && entry.key.themeVersion == appearance.themeVersion
+                && (preparedCache[entry.itemID].map { entry.key.contentVersion >= $0.key.contentVersion } ?? true)
+            guard isCurrent || isUsableOld else { continue }
             if isUnseen(preparedCache.insert(entry), before: entry) { unseen.insert(index) }
             if isCurrent { measuredItemSizes[entry.itemID] = entry.size }
             updates.append((index, entry.size))

@@ -167,6 +167,27 @@ struct LateItemTests {
         }
         #expect(heights.removingRepeats() == [40, 50, 70])
     }
+
+    @Test func aLateLayoutFromAnotherThemeOrReplacedByAPlaceholderIsDropped() async throws {
+        let gate = Gate()
+        let (controller, host) = try await scrolled(to: gate)
+        placeItems(controller, host)
+        // Replaced by a placeholder with the same ID while the old layout is still running.
+        let placeholder = LazyPlaceholderItem(id: "50", groupID: "50", sourceText: "src", expandedParts: ["child"])
+        controller.replaceItems(50..<51, with: [placeholder])
+        gate.open()
+        try await TestImageHelpers.waitUntil { controller.lateLayouts.isEmpty }
+        #expect(controller.preparedEntry(forItemID: "50") == nil)
+
+        // Theme version changed while an item is late: the stale theme's layout must not be cached.
+        let themeGate = Gate()
+        let (controller2, host2) = try await scrolled(to: themeGate)
+        placeItems(controller2, host2)
+        controller2.setTheme("t1", version: 1)
+        themeGate.open()
+        try await TestImageHelpers.waitUntil { controller2.lateLayouts.isEmpty }
+        #expect(controller2.preparedEntry(forItemID: "50")?.key.themeVersion != 0)
+    }
 }
 
 extension [CGFloat] {

@@ -145,6 +145,7 @@ extension DisplayController {
         for item in old where itemIndex.index(for: item.id) == nil {
             removed += 1
             preparedCache.remove(item.id)
+            lateLayouts.remove(item.id)
             if !measuredItemSizes.isEmpty { measuredItemSizes.removeValue(forKey: item.id) }
             if !scrollableRegionOffsets.isEmpty { scrollableRegionOffsets.removeValue(forKey: item.id) }
         }
