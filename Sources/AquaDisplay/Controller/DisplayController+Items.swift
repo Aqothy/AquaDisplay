@@ -167,30 +167,9 @@ extension DisplayController {
         prepared: [String: any DisplayPreparedItem] = [:]
     ) {
         updating {
-            var resolvedSizes = sizes
-
-            changeGeometry {
-                beginSelectionEdit(pendingSplice(of: updates, prepared: prepared))
-                for (index, item) in updates
-                where items.indices.contains(index) && items[index].id == item.id {
-                    let changed = !items[index].isContentEqual(to: item)
-                    let preparedContent = prepared[item.id]
-                    if changed {
-                        itemVersions[index] = nextContentVersion()
-                        forgetSizes(of: items[index])
-                    }
-                    items[index] = item
-                    if let preparedContent {
-                        keep(preparedContent, for: item.id, version: itemVersions[index])
-                        resolvedSizes[item.id] = preparedContent.size
-                    }
-                    itemIndex.setGroup(item.groupID, at: index)
-                    if changed { selectableSpans.forget(after: index) }
-                }
-                finishSelectionEdit()
-                layout.setSizes(indexed(resolvedSizes))
+            for (index, item) in updates where items.indices.contains(index) && items[index].id == item.id {
+                splice(index..<(index + 1), with: [item], sizes: sizes, prepared: prepared, keepsSizes: true)
             }
-            if preparedCache.isFull { dropFarPreparedItems() }
             requestWork()
         }
     }
@@ -203,17 +182,6 @@ extension DisplayController {
             themeVersion: appearance.themeVersion)
         measuredItemSizes[id] = content.size
         preparedCache.insert(PreparedEntry(itemID: id, key: key, content: content))
-    }
-
-    private func pendingSplice(
-        of updates: [(index: Int, item: any DisplayItem)], prepared: [String: any DisplayPreparedItem]
-    ) -> PendingSplice {
-        let updates = updates.filter { items.indices.contains($0.index) && items[$0.index].id == $0.item.id }
-        let first = updates.map(\.index).min() ?? 0
-        let range = first..<(updates.map(\.index).max().map { $0 + 1 } ?? first)
-        var new = Array(items[range])
-        for (index, item) in updates { new[index - first] = item }
-        return PendingSplice(range: range, items: new, prepared: prepared)
     }
 
     private func nextContentVersion() -> Int {

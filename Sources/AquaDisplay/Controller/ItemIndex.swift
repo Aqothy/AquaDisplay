@@ -24,7 +24,6 @@ struct ItemIndex: Sendable {
     }
 
     func groupID(at index: Int) -> String { groups[index] }
-    mutating func setGroup(_ group: String, at index: Int) { groups[index] = group }
 
     /// The items around `index` with the same group.
     func group(around index: Int) -> ClosedRange<Int> {
