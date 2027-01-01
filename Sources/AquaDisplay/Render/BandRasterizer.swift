@@ -220,7 +220,9 @@ final class RasterQueue {
 
     private func drawNearest() {
         guard drawing.isEmpty else { return }
-        waiting = waiting.filter(\.isWanted).sorted { $0.distance < $1.distance }
+        // A band that is late is asked for again in each frame.
+        var bands: Set<DisplayBandLayer?> = []
+        waiting = waiting.filter(\.isWanted).sorted { $0.distance < $1.distance }.filter { bands.insert($0.band).inserted }
         drawing = Array(waiting.prefix(DisplayConfiguration.defaultConcurrency))
         waiting.removeFirst(drawing.count)
         let rasters = drawing.map(\.raster)

@@ -247,6 +247,26 @@ struct ItemDrawingTests {
         #expect(!bands[19].isCurrent && bands[19].contents == nil)
     }
 
+    /// A band that is late is asked for again in each frame of a scroll.
+    @Test func aBandThatIsAskedForAgainIsDrawnOnce() async throws {
+        struct Drawing: DisplayPreparedItem {
+            let gate: Gate, size = CGSize(width: 30, height: 30)
+            func draw(in context: CGContext, clip: CGRect, displayContext: DisplayContext) { gate.pass() }
+        }
+        func raster(_ gate: Gate) -> BandRaster {
+            BandRaster(
+                content: Drawing(gate: gate), appearance: .testAppearance, rect: CGRect(x: 0, y: 0, width: 30, height: 30), scale: 2,
+                colorSpace: DisplayRasterizer.defaultColorSpace)
+        }
+        let (first, gate, queue) = (Gate(), Gate(isOpen: true), RasterQueue())
+        let (other, band) = (DisplayBandLayer(), DisplayBandLayer())
+        queue.submit(other, raster(first), distance: 0)
+        for _ in 0..<4 { queue.submit(band, raster(gate), distance: 0) }
+        first.open()
+        try await TestImageHelpers.waitUntil { band.isCurrent && !queue.isDrawing }
+        #expect(gate.runs == 1)
+    }
+
     /// Most rows of a chat are short, and look the same at every width of a window that is resized.
     @Test func aNewWidthRedrawsOnlyTextThatWrapsAnew() {
         let context = DisplayContext(appearance: .testAppearance)
