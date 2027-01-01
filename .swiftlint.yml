@@ -131,7 +131,7 @@ custom_rules:
     name: "Reading Place Stays in Viewport"
     included: "Sources/AquaDisplay/.*\\.swift"
     excluded: "Sources/AquaDisplay/Controller/DisplayController(\\+Viewport)?\\.swift"
-    regex: "\\b(baselineTop|lostPlace|unseenJump|isAdjusting)\\b"
+    regex: "\\b(baselineTop|unseenJump|isAdjusting)\\b"
     message: "Only DisplayController+Viewport.swift reads and sets these. Ask viewportTop, or move(to:)."
     severity: error
 

@@ -15,8 +15,7 @@ extension DisplayController {
             lastViewport = nil
             host.setContentVisible(!isAwaitingInitialAlignment)
             adjusting { host.setDocumentHeight(layout.totalHeight) }
-            if let viewport = host.viewport { viewportBecameAvailable(viewport) }
-            alignInitialIfPossible()
+            if let viewport = host.viewport { fit(viewport) }
             requestWork()
             requestPlacement()
             host.setNeedsFrameUpdates(needsFrameUpdates)
@@ -29,8 +28,8 @@ extension DisplayController {
         baselineTop = viewportTop
         onDetach?(isAwaitingInitialAlignment ? nil : savedPlace())
         dropFarPreparedItems()
-        reveal?.timeout?.cancel()
-        reveal?.timeout = nil
+        hold?.cancel()
+        hold = nil
         endAhead = nil
         layoutAhead?.cancel()
         layoutAhead = nil
@@ -51,42 +50,8 @@ extension DisplayController {
             lastViewport?.size.height = 0  // However tall it opens again, that is a new height.
             return
         }
+        guard viewport == lastViewport else { return fit(viewport) }
         let top = host.viewportTop
-        guard let last = lastViewport else {
-            updating {
-                viewportBecameAvailable(viewport)
-                alignInitialIfPossible()
-            }
-            return
-        }
-        if viewport != last {
-            updating {
-                lastViewport = viewport
-                let widthChanged = viewport.size.width != last.size.width
-                let resizeAnchor =
-                    widthChanged && !isFollowingEnd && !isAwaitingInitialAlignment
-                    ? LineAnchor(atViewportTop: baselineTop, height: last.visibleHeight, in: self) : nil
-                if widthChanged { setViewportWidth(viewport.size.width) }
-                if isAwaitingInitialAlignment {
-                    move(to: initialTargetTop(viewport).top)
-                } else if makeUnseenJump() {
-                    // It moved the view.
-                } else if isFollowingEnd
-                    || (follow != .off
-                        && viewport.bottomInset != last.bottomInset
-                        && isNearEnd(top: baselineTop, last))
-                {
-                    move(to: endTop(viewport))
-                } else if let restoredTop = resizeAnchor?.viewportTop(in: self) {
-                    move(to: restoredTop)
-                } else {
-                    move(to: baselineTop)
-                }
-                alignInitialIfPossible()
-                viewportDidMove()
-            }
-            return
-        }
         let from = baselineTop
         guard abs(top - from) > halfPixel else { return }
         // From past the end the rubber band returns to the end, but AppKit's settles on the end
@@ -116,15 +81,11 @@ extension DisplayController {
 
     /// Keeps where the document ended when the reader turned toward it, from when that item's real height is known.
     private func noteEndAhead() {
-        if endAhead == nil, let last = items.last {
-            endAhead = ReadingPlace(
-                anchorID: last.id, offsetIntoItem: .infinity, groupID: last.groupID, offsetIntoGroup: .infinity,
-                viewportTop: 0)
-        }
-        guard let place = endAhead, place.offsetIntoItem == .infinity, let index = itemIndex.index(for: place.anchorID),
-            preparedCache[place.anchorID] != nil || measuredItemSizes[place.anchorID] != nil
+        if endAhead == nil { endAhead = items.last.map { ($0.id, $0.groupID, nil) } }
+        guard let end = endAhead, end.height == nil, let index = itemIndex.index(for: end.itemID),
+            preparedCache[end.itemID] != nil || measuredItemSizes[end.itemID] != nil
         else { return }
-        endAhead?.offsetIntoItem = layout.size(at: index).height
+        endAhead?.height = layout.size(at: index).height
     }
 
     /// Hosts call this when ``DisplayViewportHost/isLiveScrolling`` turns false. The list follows the end again if the
@@ -134,47 +95,46 @@ extension DisplayController {
         noteEndAhead()
         defer { endAhead = nil }
         guard follow != .off, !isFollowing, !isAwaitingInitialAlignment, !hasNonEmptySelection, let viewport = host?.viewport,
-            let end = endAhead.flatMap({ offset(for: $0) }),
+            let last = endAhead,
+            let end = itemIndex.index(for: last.itemID).map({ layout.frame(forItemAt: $0).minY + (last.height ?? .infinity) })
+                ?? extent(ofGroup: last.groupID)?.bottom,
             min(end - viewport.visibleHeight, endTop(viewport)) - viewportTop <= ScrollFollowPolicy.nearEndDistance
         else { return }
         onReaderScroll?(.reachedEnd)
         if isNearEnd(top: viewportTop, viewport) { follow.note(.reachedEnd) } else { jumpToEnd() }
     }
 
-    private func viewportBecameAvailable(_ viewport: DisplayViewport) {
+    /// Shows the same place in `viewport`: the end if the list follows it, or else the line at the top.
+    private func fit(_ viewport: DisplayViewport) {
         updating {
+            let last = lastViewport
             lastViewport = viewport
-            let wasAwaiting = isAwaitingInitialAlignment
-            let (top, place) = (baselineTop, readingPlace(atViewportTop: baselineTop))
-            let widthChanged = viewportWidth != viewport.size.width
-            let resizeAnchor =
-                widthChanged && !wasAwaiting
-                ? LineAnchor(atViewportTop: baselineTop, height: anchoredHeight, in: self) : nil
-            if widthChanged { setViewportWidth(viewport.size.width) }
-            if !isAwaitingInitialAlignment {
-                if !makeUnseenJump(), !wasAwaiting {
-                    move(
-                        to: isFollowingEnd
-                            ? endTop(viewport)
-                            : resizeAnchor?.viewportTop(in: self) ?? place.flatMap { offset(for: $0) } ?? top)
-                }
-            } else if !items.isEmpty {
-                move(to: initialTargetTop(viewport).top)
+            let line =
+                viewport.size.width != viewportWidth && !isFollowingEnd
+                ? linePlace(atViewportTop: baselineTop, height: (last ?? viewport).visibleHeight) : nil
+            setViewportWidth(viewport.size.width)
+            if isAwaitingInitialAlignment {
+                move(to: top(of: firstPlace, visibleHeight: viewport.visibleHeight) ?? 0)
+            } else if let jump = unseenJump, top(of: jump, visibleHeight: viewport.visibleHeight) != nil {
+                go(to: jump)
+            } else if isFollowingEnd
+                || follow != .off && last.map({ viewport.bottomInset != $0.bottomInset && isNearEnd(top: baselineTop, $0) }) == true
+            {
+                move(to: endTop(viewport))
             } else {
-                baselineTop = host?.viewportTop ?? 0
-                updateEndVisibility()
+                move(to: line.flatMap(topOfLine) ?? baselineTop)
             }
+            // An item that isn't there may still come before the first screen.
+            if !isAwaitingInitialAlignment { unseenJump = nil }
             viewportDidMove()
         }
     }
 
     /// Keeps the line at the top of the view there through `change`, which lays out the items in view again.
     func keepingLine(_ change: () -> Void) {
-        let line =
-            isFollowingEnd || isAwaitingInitialAlignment
-            ? nil : LineAnchor(atViewportTop: viewportTop, height: anchoredHeight, in: self)
+        let line = isFollowingEnd || isAwaitingInitialAlignment ? nil : linePlace(atViewportTop: viewportTop, height: anchoredHeight)
         change()
-        guard let top = line?.viewportTop(in: self) else { return }
+        guard let top = line.flatMap(topOfLine) else { return }
         baselineTop = top
         move(to: top)
     }
@@ -194,7 +154,7 @@ extension DisplayController {
         adjusting { host?.setDocumentHeight(layout.totalHeight) }
         if let viewport = host?.viewport {
             if isAwaitingInitialAlignment {
-                move(to: initialTargetTop(viewport).top)
+                move(to: self.top(of: firstPlace, visibleHeight: viewport.visibleHeight) ?? 0)
             } else if stretch != 0 {
                 move(to: stretch < 0 ? top : endTop(viewport) + stretch)
             } else if follows {
@@ -205,48 +165,27 @@ extension DisplayController {
                 move(to: isLiveScrolling ? min(max(target, 0), endTop(viewport)) : target)
             }
         } else {
-            let place = lostPlace ?? place
-            let target = place.flatMap { offset(for: $0) }
-            baselineTop = target ?? top
-            if target == nil { lostPlace = place }
+            let kept = place.flatMap { offset(for: $0) }
+            // If every item around it went, the next view shows it once they are back.
+            if unseenJump == nil, kept == nil { unseenJump = place.map { .item($0.item, nil) } }
+            baselineTop = unseenJump.flatMap(topWithoutView) ?? kept ?? top
         }
         alignInitialIfPossible()
         requestPlacement()
     }
 
+    /// Somewhere to go.
+    enum Place {
+        case top, end
+        /// Without an alignment, one that the reader left.
+        case item(DisplaySavedPlace, DisplayScrollAlignment?)
+    }
+
     /// Scrolls to the bottom of the document and resumes end-following when
     /// ``ScrollBehavior/pinsToEnd`` is enabled.
     public func jumpToEnd() {
-        reveal?.pendingRestore = nil
-        reveal?.opensAtEnd = true
-        endAhead = nil
         follow.note(.reachedEnd)
-        unseenJump = nil
-        guard let host, let viewport = host.viewport else {
-            // In the last point of the last item, the end of a view of any height.
-            baselineTop = max(0, layout.totalHeight - 1)
-            if !isAwaitingInitialAlignment { unseenJump = .end }
-            return
-        }
-        host.stopDeceleration()
-        if isAwaitingInitialAlignment {
-            move(to: endTop(viewport))
-            alignInitialIfPossible()
-        } else {
-            arriveAtEnd(viewport)
-            requestPlacement()
-            viewportDidMove()
-        }
-    }
-
-    /// Goes to the end. The real heights of the items there decide where that is, and can bring others into view.
-    private func arriveAtEnd(_ viewport: DisplayViewport) {
-        var height: CGFloat
-        repeat {
-            height = layout.totalHeight
-            move(to: endTop(viewport))
-            ensureVisibleItemsReady(in: viewRect(viewport))
-        } while layout.totalHeight != height
+        go(to: .end)
     }
 
     /// Scrolls so that the item with `id` is aligned in the viewport according to `alignment` (as
@@ -259,36 +198,41 @@ extension DisplayController {
         _ id: String, alignment: DisplayScrollAlignment = .top, offset: CGFloat = 0
     ) {
         guard let index = itemIndex.index(for: id) else { return }
-        let place = DisplaySavedPlace(
-            anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
-        reveal?.opensAtEnd = false
-        reveal?.pendingAlignment = alignment
-        reveal?.pendingRestore = place
+        let place = DisplaySavedPlace(anchorID: id, offsetIntoItem: offset, groupID: items[index].groupID, offsetIntoGroup: 0)
+        go(to: .item(place, alignment))
+    }
+
+    /// Schedules `saved` to be restored when initial alignment completes.
+    ///
+    /// Has no effect after initial alignment has already completed.
+    public func restoreSavedPlace(_ saved: DisplaySavedPlace) {
+        if isAwaitingInitialAlignment { unseenJump = .item(saved, nil) }
+    }
+
+    /// Goes to `place`, or once there is a view to show it in.
+    private func go(to place: Place) {
         endAhead = nil
-        unseenJump = nil
+        unseenJump = place
         guard let host, let viewport = host.viewport else {
-            baselineTop = scrollTop(for: place, alignment: alignment, visibleHeight: anchoredHeight) ?? baselineTop
-            if !isAwaitingInitialAlignment {
-                unseenJump = .item(id, alignment: alignment, offset: offset)
-            }
+            baselineTop = topWithoutView(of: place) ?? baselineTop
             return
         }
         host.stopDeceleration()
-        arrive(at: place, alignment: alignment, viewport)
-        if isAwaitingInitialAlignment {
-            alignInitialIfPossible()
-        } else {
-            follow.note(isEndVisible ? .reachedEnd : .awayFromEnd)
-            requestPlacement()
-            viewportDidMove()
+        guard !isAwaitingInitialAlignment else {
+            move(to: top(of: firstPlace, visibleHeight: viewport.visibleHeight) ?? 0)
+            return alignInitialIfPossible()
         }
+        unseenJump = nil
+        arrive(at: place, viewport)
+        if case .item(_, _?) = place { follow.note(isEndVisible ? .reachedEnd : .awayFromEnd) }
+        requestPlacement()
+        viewportDidMove()
     }
 
     /// Goes to `place` and prepares what is in view there, until that no longer moves it.
-    private func arrive(at place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, _ viewport: DisplayViewport) {
+    private func arrive(at place: Place, _ viewport: DisplayViewport) {
         var target: CGFloat {
-            scrollTop(for: place, alignment: alignment, visibleHeight: viewport.visibleHeight)
-                .map { min($0, endTop(viewport)) } ?? viewportTop
+            top(of: place, visibleHeight: viewport.visibleHeight).map { min($0, endTop(viewport)) } ?? viewportTop
         }
         var state: (CGFloat, CGFloat, CGFloat) { (target, viewportTop, layout.totalHeight) }
         // The end that the list follows would take it back there each time something is prepared.
@@ -305,38 +249,37 @@ extension DisplayController {
         }
     }
 
-    /// The viewport top that shows `place`, or `nil` if its item and group are gone. Without an `alignment`, the
-    /// place is one that the reader left.
-    private func scrollTop(
-        for place: DisplaySavedPlace, alignment: DisplayScrollAlignment?, visibleHeight: CGFloat
-    ) -> CGFloat? {
-        guard let alignment else { return offset(for: place).map { max(0, $0) } }
-        guard let (top, bottom) = extent(of: place) else { return nil }
-        let base =
-            switch alignment {
-            case .top: top
-            case .center: (top + bottom - visibleHeight) / 2
-            case .bottom: bottom - visibleHeight
-            }
-        return max(0, base + place.offsetIntoItem)
+    /// The last point of the last item is at the end of a view of any height.
+    private func topWithoutView(of place: Place) -> CGFloat? {
+        if case .end = place { top(of: place, visibleHeight: 1) } else { top(of: place, visibleHeight: anchoredHeight) }
     }
 
-    enum UnseenJump {
-        case end
-        case item(String, alignment: DisplayScrollAlignment, offset: CGFloat)
-    }
-
-    /// Makes the jump that had no viewport. Returns `false` if there is none, or its item is gone.
-    private func makeUnseenJump() -> Bool {
-        defer { unseenJump = nil }
-        switch unseenJump {
-        case nil: return false
-        case .end: jumpToEnd()
-        case .item(let id, let alignment, let offset):
-            guard itemIndex.index(for: id) != nil else { return false }
-            scrollToItem(id, alignment: alignment, offset: offset)
+    /// The viewport top that shows `place`, or `nil` if its item and group are gone.
+    private func top(of place: Place, visibleHeight: CGFloat) -> CGFloat? {
+        switch place {
+        case .top: return 0
+        case .end: return max(0, layout.totalHeight - visibleHeight)
+        case .item(let saved, nil): return offset(for: saved).map { max(0, $0) }
+        case .item(let item, let alignment?):
+            guard let (top, bottom) = extent(of: item) else { return nil }
+            let base =
+                switch alignment {
+                case .top: top
+                case .center: (top + bottom - visibleHeight) / 2
+                case .bottom: bottom - visibleHeight
+                }
+            return max(0, base + item.offsetIntoItem)
         }
-        return true
+    }
+
+    private var pendingRestore: DisplaySavedPlace? {
+        if case .item(let place, _) = unseenJump { place } else { nil }
+    }
+
+    /// What the first screen shows.
+    private var firstPlace: Place {
+        if let jump = unseenJump, top(of: jump, visibleHeight: 0) != nil { return jump }
+        return configuration.scrollBehavior.anchorEdge == .bottom || isFollowingEnd ? .end : .top
     }
 
     /// Temporarily pauses end-following while an item expands in place, automatically resuming once
@@ -407,15 +350,6 @@ extension DisplayController {
         return distance(viewport) < max(Self.edgeMinimumDistance, viewport.visibleHeight)
     }
 
-    func initialTargetTop(_ viewport: DisplayViewport) -> (top: CGFloat, restored: Bool) {
-        if let reveal, let place = reveal.pendingRestore,
-            let top = scrollTop(for: place, alignment: reveal.pendingAlignment, visibleHeight: viewport.visibleHeight)
-        {
-            return (min(top, endTop(viewport)), true)
-        }
-        return (reveal?.opensAtEnd == true || configuration.scrollBehavior.anchorEdge == .bottom ? endTop(viewport) : 0, false)
-    }
-
     private func updateEndVisibility() {
         guard let host, let viewport = host.viewport, !items.isEmpty, !isAwaitingInitialAlignment
         else {
@@ -430,32 +364,24 @@ extension DisplayController {
     /// Shows the first screen, laid out, unless the app holds it back.
     func alignInitialIfPossible() {
         // An update ends first: opening placeholders here would move the items that it still has to change.
-        guard updateDepth == 0, let reveal, let host, let viewport = host.viewport,
+        guard updateDepth == 0, isAwaitingInitialAlignment, let host, let viewport = host.viewport,
             viewport.visibleHeight > 0, itemWidth > 0, !items.isEmpty
         else { return }
-        if !reveal.isDue, isInitialAlignmentBlocked?(reveal.pendingRestore) == true {
-            guard reveal.timeout == nil else { return }
-            self.reveal?.timeout = Task { [weak self, revealTimeout] in
+        if !isHoldOver, isInitialAlignmentBlocked?(pendingRestore) == true {
+            guard hold == nil else { return }
+            hold = Task { [weak self, revealTimeout] in
                 try? await Task.sleep(for: revealTimeout)
                 guard !Task.isCancelled else { return }
-                self?.reveal?.isDue = true
+                self?.isHoldOver = true
                 self?.alignInitialIfPossible()
             }
             return
         }
-        let target = initialTargetTop(viewport)
-        reveal.timeout?.cancel()
-        self.reveal = nil
-        if target.restored, let place = reveal.pendingRestore {
-            arrive(at: place, alignment: reveal.pendingAlignment, viewport)
-            if !isEndVisible { follow.note(.awayFromEnd) }
-        } else if target.top > 0 {
-            arriveAtEnd(viewport)
-        } else {
-            move(to: 0)
-            ensureVisibleItemsReady(in: viewRect(viewport))
-            if isFollowingEnd { arriveAtEnd(viewport) }
-        }
+        hold?.cancel()
+        let place = firstPlace
+        (isAwaitingInitialAlignment, unseenJump) = (false, nil)
+        arrive(at: place, viewport)
+        if case .item = place, !isEndVisible { follow.note(.awayFromEnd) }
         host.setContentVisible(true)
         requestPlacement()
         requestWork()

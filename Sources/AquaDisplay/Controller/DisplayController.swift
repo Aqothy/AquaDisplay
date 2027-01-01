@@ -30,44 +30,33 @@ public final class DisplayController {
     @ObservationIgnored public internal(set) var layout: ListLayout
     @ObservationIgnored var follow: FollowState
     /// Where the document ended when the reader last turned toward the end, for ``liveScrollDidEnd()``.
-    @ObservationIgnored var endAhead: ReadingPlace?
+    @ObservationIgnored var endAhead: (itemID: String, groupID: String, height: CGFloat?)?
     @ObservationIgnored var isAdjusting = false
     @ObservationIgnored private(set) var updateDepth = 0
-    struct RevealState {
-        var pendingRestore: DisplaySavedPlace?
-        /// How ``DisplayController/scrollToItem(_:alignment:offset:)`` asked for `pendingRestore`, if it did.
-        var pendingAlignment: DisplayScrollAlignment?
-        var opensAtEnd = false
-        /// Set while the app holds the first screen back.
-        var timeout: Task<Void, Never>?
-        var isDue = false
-    }
-
     @ObservationIgnored private var needsPlacement = false
     @ObservationIgnored private var needsWork = false
     @ObservationIgnored var pendingSelectionEdit: SelectionEdit?
     // Owned by the controller during a drag so item mutations keep the drag anchor on its text.
     @ObservationIgnored var dragAnchor: DisplaySelection?
     /// Where the controller last put the view or saw it. While there is no viewport, the reading place.
-    @ObservationIgnored var baselineTop: CGFloat = 0 { didSet { lostPlace = nil } }
+    @ObservationIgnored var baselineTop: CGFloat = 0
     /// The character that was at the top of the view when the width or the theme last changed.
     @ObservationIgnored var keptCharacter: (itemID: String, offset: Int)?
-    /// Where the reader was when the view was away and every item around them went, in case they return.
-    @ObservationIgnored var lostPlace: ReadingPlace?
     /// What the items in view were last prepared for.
     @ObservationIgnored var shownFor: (constraint: DisplaySizeConstraint, themeVersion: Int)?
     @ObservationIgnored public internal(set) var lastViewport: DisplayViewport?
-    /// `nil` once the first screen is shown.
-    @ObservationIgnored var reveal: RevealState? = RevealState()
-    /// One made without a viewport, to be made again in the next, where the rows it goes to get their real heights.
-    @ObservationIgnored var unseenJump: UnseenJump?
+    /// Where to go once there is a view, which gives the rows there their real heights.
+    @ObservationIgnored var unseenJump: Place?
+    /// Set while the app holds the first screen back.
+    @ObservationIgnored var hold: Task<Void, Never>?
+    @ObservationIgnored var isHoldOver = false
     @ObservationIgnored private(set) var needsFrameUpdates = false
     @ObservationIgnored let olderPages = PageLoader()
     @ObservationIgnored let newerPages = PageLoader()
 
     /// Whether content is still held hidden while waiting for initial visible items to prepare and
     /// initial scroll alignment to complete.
-    public var isAwaitingInitialAlignment: Bool { reveal != nil }
+    @ObservationIgnored public internal(set) var isAwaitingInitialAlignment = true
 
     /// Colors and theme items are prepared and drawn with; change it through
     /// ``setAppearance(_:)`` or ``setTheme(_:version:)`` so affected items re-measure.
