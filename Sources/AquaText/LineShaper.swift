@@ -21,27 +21,31 @@ final class LineShaper: @unchecked Sendable {
 
     let range: Range<Int>
     // Core Text allows one thread at a time to use a typesetter and the lines cut from it.
-    private let typesetter: CTTypesetter
     private let lock = NSLock()
+    /// The first thread that needs it makes it, and all others that draw a part of the same text line wait.
+    private lazy var typesetter: CTTypesetter = {
+        // Without this, Core Text can end lines too early in text of more than 10,240 characters.
+        let options = [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary
+        return CTTypesetterCreateWithAttributedStringAndOptions(text, options) ?? CTTypesetterCreateWithAttributedString(text)
+    }()
+    private let text: NSAttributedString
 
     /// `range` is in a text line that runs from right to left if `isRTL`.
     init(_ range: Range<Int>, of prepared: PreparedText, isRTL: Bool) {
         self.range = range
-        let text = StyledText.attributedSlice(
+        text = StyledText.attributedSlice(
             of: prepared.string, range: range, runs: prepared.runs, baseWritingDirection: isRTL ? .rightToLeft : .leftToRight)
-        // Without this, Core Text can end lines too early in text of more than 10,240 characters.
-        let options = [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary
-        typesetter =
-            CTTypesetterCreateWithAttributedStringAndOptions(text, options) ?? CTTypesetterCreateWithAttributedString(text)
     }
 
     /// The text line in `range`.
     static func textLine(_ range: Range<Int>, of prepared: PreparedText, isRTL: Bool) -> LineShaper {
         let key = NSNumber(value: prepared.cacheID << 32 | UInt64(range.lowerBound))
-        if let known = kept.withLock({ $0.object(forKey: key) }) { return known }
-        let shaped = LineShaper(range, of: prepared, isRTL: isRTL)
-        kept.withLock { $0.setObject(shaped, forKey: key, cost: min(range.count, keptLength / 2)) }
-        return shaped
+        return kept.withLock { kept in
+            if let known = kept.object(forKey: key) { return known }
+            let shaped = LineShaper(range, of: prepared, isRTL: isRTL)
+            kept.setObject(shaped, forKey: key, cost: min(range.count, keptLength / 2))
+            return shaped
+        }
     }
 
     /// What `line` is cut from.

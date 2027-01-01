@@ -1,10 +1,22 @@
 import CoreGraphics
+import CoreText
 import Testing
 
 @testable import AquaText
 
 /// What stays measured when a text changes must be what measuring all of it again gives.
 struct PreparedTextReuseTests {
+    /// A long line in Arabic takes milliseconds to shape, and all bands that show a part of it need that at once.
+    @Test func aTextLineIsShapedOnceForAllThreads() {
+        let text = PreparedText(StyledText(String(repeating: "مرحبا بالعالم ", count: 140), font: TextTestFonts.body))
+        let shaped = concurrentMap(Array(0..<16)) { _ in
+            let shaper = LineShaper.textLine(0..<text.length, of: text, isRTL: true)
+            #expect(shaper.withLine(0..<text.length) { CTLineGetGlyphCount($0) } > 0)
+            return shaper
+        }
+        #expect(shaped.allSatisfy { $0 === shaped[0] })
+    }
+
     // One by one, as Core Text can stop for good when every thread for tasks asks for its first font at once.
     @Test(.serialized, arguments: 0..<UInt64(4 * fuzzScale))
     func aChangedTextIsAsMeasuredAnew(seed: UInt64) {
