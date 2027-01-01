@@ -1,19 +1,6 @@
 #if os(macOS)
     public import AppKit
 
-    @MainActor
-    final class MenuActionTarget: NSObject {
-        private let handler: @MainActor () -> Void
-
-        init(_ handler: @escaping @MainActor () -> Void) {
-            self.handler = handler
-        }
-
-        @objc func run(_ sender: Any?) {
-            handler()
-        }
-    }
-
     extension DisplayDocumentView {
         enum Granularity {
             case character, word, paragraph
@@ -211,32 +198,24 @@
                 && (isOnText || linkURL == nil && isPointNearSelection(point))
             guard linkURL != nil || hasSelection else { return nil }
             let menu = NSMenu()
+            func add(_ action: DisplayMenuAction) {
+                let item = menu.addItem(withTitle: action.title, action: #selector(run(_:)), keyEquivalent: "")
+                (item.target, item.representedObject) = (self, action)
+                item.image = action.systemImage.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            }
             if let linkURL {
-                menu.addItem(
-                    Self.menuItem(title: "Open Link") { [openURL] in
-                        openURL(linkURL)
-                    })
-                menu.addItem(
-                    Self.menuItem(title: "Copy Link") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(linkURL.absoluteString, forType: .string)
-                    })
+                add(DisplayMenuAction(title: "Open Link") { [openURL] in openURL(linkURL) })
+                add(DisplayMenuAction(title: "Copy Link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(linkURL.absoluteString, forType: .string)
+                })
                 if hasSelection { menu.addItem(.separator()) }
             }
             if hasSelection {
                 for (title, action) in [("Look Up", #selector(lookUp(_:))), ("Copy", #selector(copy(_:)))] {
                     menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
                 }
-                if let context = controller.selectionContext() {
-                    for custom in menuActions?(context) ?? [] {
-                        let item = Self.menuItem(title: custom.title, action: custom.action)
-                        if let symbol = custom.systemImage {
-                            item.image = NSImage(
-                                systemSymbolName: symbol, accessibilityDescription: nil)
-                        }
-                        menu.addItem(item)
-                    }
-                }
+                if let context = controller.selectionContext() { menuActions?(context).forEach(add) }
                 menu.addItem(.separator())
                 let sharePicker = NSSharingServicePicker(items: [controller.selectedText()])
                 menu.addItem(sharePicker.standardShareMenuItem)
@@ -244,16 +223,7 @@
             return menu
         }
 
-        private static func menuItem(title: String, action: @escaping @MainActor () -> Void)
-            -> NSMenuItem
-        {
-            let handler = MenuActionTarget(action)
-            let item = NSMenuItem(
-                title: title, action: #selector(MenuActionTarget.run(_:)), keyEquivalent: "")
-            item.target = handler
-            item.representedObject = handler
-            return item
-        }
+        @objc private func run(_ item: NSMenuItem) { (item.representedObject as? DisplayMenuAction)?.action() }
 
         public override func quickLook(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
