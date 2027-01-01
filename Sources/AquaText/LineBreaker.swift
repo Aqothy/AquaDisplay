@@ -18,8 +18,6 @@ struct LineBreaker {
     private var tableIndices: [Int] = []
     private var tokenizer: CFStringTokenizer?
     private var paragraphIndex = 0
-    /// The one that lines were last set in.
-    private var textLine = (range: 0..<0, hasBiDiUnits: false, isRTL: false)
     private(set) var lines: [TextLine]
     /// The most of any line.
     private(set) var overhang: GlyphOverhang
@@ -56,8 +54,7 @@ struct LineBreaker {
         var start = lines.last?.range.upperBound ?? 0
         while start < prepared.length {
             while paragraph.range.upperBound <= start { paragraphIndex += 1 }
-            if prepared.hasBiDiUnits { findTextLine(at: start) }
-            if !textLine.hasBiDiUnits, let line = lineOfLetters(from: start) {
+            if !(prepared.hasBiDiUnits && prepared.textLine(at: start).hasBiDiUnits), let line = lineOfLetters(from: start) {
                 add(start..<line.end, line.size, isRTL: false)
                 start = line.end
             } else {
@@ -68,18 +65,11 @@ struct LineBreaker {
         if let tokenizer { CFStringTokenizerSetString(tokenizer, "" as CFString, CFRange()) }
     }
 
-    private mutating func findTextLine(at start: Int) {
-        guard !textLine.range.contains(start) else { return }
-        let range = prepared.textLine(around: start..<start + 1)
-        let hasBiDiUnits = prepared.hasBiDiUnits(in: range)
-        textLine = (range, hasBiDiUnits, hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(string, startingAt: range.lowerBound))
-    }
-
     /// Adds lines as Core Text sets them, up to the end of the text line that `start` is in, or of a part of that if it is
     /// long. Returns where the last one ends.
     private mutating func addShapedLines(from start: Int) -> Int {
-        findTextLine(at: start)
-        let (whole, _, isRTL) = textLine
+        let textLine = prepared.textLine(at: start)
+        let (whole, isRTL) = (textLine.range, textLine.isRTL)
         let limit = min(whole.upperBound, paragraph.range.upperBound)
         var (length, ends) = (LineShaper.maxLength, [Int]())
         while true {
@@ -92,8 +82,8 @@ struct LineBreaker {
                 part = context..<(end == limit ? end : max(start + 1, TextLayoutEngine.clusterRange(in: string, at: end).location))
             }
             let shaped =
-                part == whole
-                ? LineShaper.textLine(whole, of: prepared, isRTL: isRTL) : LineShaper(part, of: prepared, isRTL: isRTL)
+                whole.count <= LineShaper.maxLength
+                ? LineShaper.whole(textLine, of: prepared) : LineShaper(part, of: prepared, isRTL: isRTL, findsLineEnds: true)
             let end = min(part.upperBound, limit)
             shaped.withTypesetter { typesetter in
                 var next = start

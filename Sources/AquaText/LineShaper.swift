@@ -24,25 +24,28 @@ final class LineShaper: @unchecked Sendable {
     private let lock = NSLock()
     /// The first thread that needs it makes it, and all others that draw a part of the same text line wait.
     private lazy var typesetter: CTTypesetter = {
-        // Without this, Core Text can end lines too early in text of more than 10,240 characters.
         let options = [kCTTypesetterOptionAllowUnboundedLayout: true] as CFDictionary
-        return CTTypesetterCreateWithAttributedStringAndOptions(text, options) ?? CTTypesetterCreateWithAttributedString(text)
+        return (findsLineEnds ? CTTypesetterCreateWithAttributedStringAndOptions(text, options) : nil)
+            ?? CTTypesetterCreateWithAttributedString(text)
     }()
     private let text: NSAttributedString
+    private let findsLineEnds: Bool
 
-    /// `range` is in a text line that runs from right to left if `isRTL`.
-    init(_ range: Range<Int>, of prepared: PreparedText, isRTL: Bool) {
-        self.range = range
+    /// `range` is in a text line that runs from right to left if `isRTL`. In text of more than 10,240 characters, Core Text
+    /// can end lines too early, unless it `findsLineEnds`. That takes it a second for 64,000 characters of Arabic.
+    init(_ range: Range<Int>, of prepared: PreparedText, isRTL: Bool, findsLineEnds: Bool = false) {
+        (self.range, self.findsLineEnds) = (range, findsLineEnds)
         text = StyledText.attributedSlice(
             of: prepared.string, range: range, runs: prepared.runs, baseWritingDirection: isRTL ? .rightToLeft : .leftToRight)
     }
 
-    /// The text line in `range`.
-    static func textLine(_ range: Range<Int>, of prepared: PreparedText, isRTL: Bool) -> LineShaper {
+    /// All of `textLine`.
+    static func whole(_ textLine: PreparedText.TextLineInfo, of prepared: PreparedText) -> LineShaper {
+        let range = textLine.range
         let key = NSNumber(value: prepared.cacheID << 32 | UInt64(range.lowerBound))
         return kept.withLock { kept in
             if let known = kept.object(forKey: key) { return known }
-            let shaped = LineShaper(range, of: prepared, isRTL: isRTL)
+            let shaped = LineShaper(range, of: prepared, isRTL: textLine.isRTL)
             kept.setObject(shaped, forKey: key, cost: min(range.count, keptLength / 2))
             return shaped
         }
@@ -50,11 +53,9 @@ final class LineShaper: @unchecked Sendable {
 
     /// What `line` is cut from.
     static func around(_ line: TextLine, of prepared: PreparedText) -> LineShaper {
-        let textLine = prepared.textLine(around: line.range)
-        guard textLine.count <= maxLength || prepared.hasBiDiUnits(in: textLine) else {
-            return LineShaper(line.range, of: prepared, isRTL: false)
-        }
-        return Self.textLine(textLine, of: prepared, isRTL: line.bidiIsRTL)
+        let textLine = prepared.textLine(at: line.range.lowerBound)
+        return textLine.range.count <= maxLength || textLine.hasBiDiUnits
+            ? whole(textLine, of: prepared) : LineShaper(line.range, of: prepared, isRTL: false)
     }
 
     func withTypesetter<Result>(_ body: (CTTypesetter) -> Result) -> Result { lock.withLock { body(typesetter) } }
@@ -68,18 +69,29 @@ final class LineShaper: @unchecked Sendable {
 }
 
 extension PreparedText {
-    /// The text between two line breaks that `line` is in, which decides its order.
-    func textLine(around line: Range<Int>) -> Range<Int> {
-        let string = string
-        func endsTextLine(_ offset: Int) -> Bool { TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: offset - 1)) }
-        var (start, end) = (line.lowerBound, line.upperBound)
-        while start > 0, !endsTextLine(start) { start -= 1 }
-        while end < length, end == start || !endsTextLine(end) { end += 1 }
-        if end < length, end > 0, string.character(at: end - 1) == 0x0D, string.character(at: end) == 0x0A { end += 1 }
-        return start..<end
+    /// The text between two line breaks, which decides the order of each line in it.
+    struct TextLineInfo {
+        var range = 0..<0
+        var hasBiDiUnits = false
+        var isRTL = false
     }
 
-    func hasBiDiUnits(in range: Range<Int>) -> Bool {
-        hasBiDiUnits && string.units(in: range).contains(where: TextLayoutEngine.isBiDiCodeUnit)
+    /// The text line that the character at `offset` is in.
+    func textLine(at offset: Int) -> TextLineInfo {
+        // Going through a long one for each of its lines took longer than to draw them.
+        let last = lastTextLine.withLock { $0 }
+        if last.range.contains(offset) { return last }
+        let string = string
+        func endsTextLine(_ offset: Int) -> Bool { TextLayoutEngine.isBiDiParagraphSeparator(string.character(at: offset - 1)) }
+        var (start, end) = (offset, min(offset + 1, length))
+        while start > 0, !endsTextLine(start) { start -= 1 }
+        while end < length, !endsTextLine(end) { end += 1 }
+        if end < length, end > 0, string.character(at: end - 1) == 0x0D, string.character(at: end) == 0x0A { end += 1 }
+        let hasBiDiUnits = hasBiDiUnits && string.units(in: start..<end).contains(where: TextLayoutEngine.isBiDiCodeUnit)
+        let found = TextLineInfo(
+            range: start..<end, hasBiDiUnits: hasBiDiUnits,
+            isRTL: hasBiDiUnits && TextLayoutEngine.paragraphIsRTL(string, startingAt: start))
+        lastTextLine.withLock { $0 = found }
+        return found
     }
 }

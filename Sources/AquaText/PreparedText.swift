@@ -62,6 +62,7 @@ public final class PreparedText: Sendable {
     /// Those of the text before it changed, up to the change.
     private let settled: FittedLines?
     private let lastFit = Mutex<FittedLines?>(nil)
+    let lastTextLine = Mutex(TextLineInfo())
 
     public static let empty = PreparedText(StyledText(), options: TextLayoutOptions())
 

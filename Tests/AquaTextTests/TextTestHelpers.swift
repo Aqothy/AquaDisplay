@@ -166,7 +166,7 @@ enum TextTestRender {
 extension TextLayout {
     /// `line` as Core Text sets it in the text around it, as a framesetter does, with `colors` in the text itself.
     func shaped(_ line: TextLine, colors: (any TextColorResolving)? = nil) -> CTLine {
-        let range = prepared.textLine(around: line.range)
+        let range = prepared.textLine(at: line.range.lowerBound).range
         let text = NSMutableAttributedString(
             attributedString: StyledText.attributedSlice(
                 of: prepared.text as NSString, range: range, runs: prepared.runs,

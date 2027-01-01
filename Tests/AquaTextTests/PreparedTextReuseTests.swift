@@ -10,11 +10,30 @@ struct PreparedTextReuseTests {
     @Test func aTextLineIsShapedOnceForAllThreads() {
         let text = PreparedText(StyledText(String(repeating: "مرحبا بالعالم ", count: 140), font: TextTestFonts.body))
         let shaped = concurrentMap(Array(0..<16)) { _ in
-            let shaper = LineShaper.textLine(0..<text.length, of: text, isRTL: true)
+            let shaper = LineShaper.whole(text.textLine(at: 0), of: text)
             #expect(shaper.withLine(0..<text.length) { CTLineGetGlyphCount($0) } > 0)
             return shaper
         }
         #expect(shaped.allSatisfy { $0 === shaped[0] })
+    }
+
+    /// Drawing some lines in the middle of a paragraph takes no longer if that is 32 times as long, or in Arabic, where
+    /// all of it is shaped first, not much longer.
+    @Test(arguments: [("Кириллица и текст ", 4_000, 128_000), ("مرحبا بالعالم ", 8_000, 32_000)])
+    func linesOfALongParagraphAreDrawnAsFast(word: String, short: Int, long: Int) throws {
+        func drawingTime(_ length: Int) throws -> UInt64 {
+            try (0..<4).map { _ in
+                let text = StyledText(String(repeating: word, count: length / word.utf16.count), font: TextTestFonts.body)
+                let layout = TextLayoutEngine.layout(text, width: 600)
+                let context = try #require(TextTestRender.bitmapContext(width: 600, height: 256))
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                TextRenderer.draw(
+                    layout, at: CGPoint(x: 0, y: -(layout.size.height / 2).rounded()), clip: CGRect(x: 0, y: 0, width: 600, height: 256),
+                    colors: TextColorMap.lightFallback, in: context)
+                return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            }.min() ?? 0
+        }
+        #expect(try drawingTime(long) < 5 * drawingTime(short))
     }
 
     // One by one, as Core Text can stop for good when every thread for tasks asks for its first font at once.
