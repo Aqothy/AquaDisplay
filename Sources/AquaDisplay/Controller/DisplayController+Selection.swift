@@ -293,7 +293,9 @@ extension DisplayController {
         }
     }
 
+    /// `nil` for an item that can't be selected.
     func selectionSource(ofItemAt index: Int) -> SelectionSource? {
+        guard isSelectable(at: index) else { return nil }
         if let placeholder = items[index] as? any ExpandableDisplayItem {
             return SelectionSource(rendered: placeholder.expandedText(context: context), of: placeholder, context: context)
         }

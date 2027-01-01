@@ -80,6 +80,23 @@ struct CopyTextTests {
         return controller
     }
 
+    /// What an app doesn't let the reader select is in no text either, also before it is expanded.
+    @Test func aPlaceholderThatCannotBeSelectedHasNoText() {
+        struct Steps: ExpandableDisplayItem {
+            let id = "steps"
+            func isContentEqual(to other: any DisplayItem) -> Bool { true }
+            func estimatedSize(for constraint: DisplaySizeConstraint, context: DisplayContext) -> CGSize { .zero }
+            func prepare(
+                for constraint: DisplaySizeConstraint, context: DisplayContext, previous: DisplayPreviousPrepared?
+            ) -> any DisplayPreparedItem { EmptyPreparedItem(width: 0, height: 0) }
+            func expand(context: DisplayContext) -> [any DisplayItem] { [TestTextItem(id: "step", text: "hidden")] }
+        }
+        let controller = DisplayController()
+        controller.setItems([TestTextItem(id: "a", text: "one"), Steps(), TestTextItem(id: "b", text: "two")])
+        let (start, end) = (TextPosition(itemID: "a", offset: 0), TextPosition(itemID: "b", offset: 3))
+        #expect(controller.text(from: start, to: end) == "one\ntwo")
+    }
+
     @Test func copyingSetsParagraphsApartWithBlankLinesLikeChrome() {
         let controller = makeController([
             TestTextItem(id: "h", text: "Title"),

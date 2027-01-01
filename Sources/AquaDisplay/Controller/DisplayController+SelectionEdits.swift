@@ -92,7 +92,7 @@ extension DisplayController {
                 ?? splice.items.firstIndex(where: { isPlaceholder && $0.groupID == item.groupID })
         else { return nil }
         if splice.items[first].id == item.id, splice.items[first].isContentEqual(to: item) { return position }
-        guard let old = isSelectable(at: index) ? selectionSource(ofItemAt: index) : nil else { return nil }
+        guard let old = selectionSource(ofItemAt: index) else { return nil }
         let end = old.offsetInText(position.offset)
         var (text, last) = ("", nil as (id: String, source: SelectionSource, start: Int)?)
         for item in splice.items[first...] {
@@ -124,7 +124,7 @@ extension DisplayController {
         let last = index(of: isForward ? landing.focus : landing.anchor) ?? splice.items.count
         let new = splice.items[first..<max(first, last)]
         if old.count == new.count, zip(items[old], new).allSatisfy({ $1.isContentEqual(to: $0) }) { return false }
-        return old.compactMap { isSelectable(at: $0) ? selectionSource(ofItemAt: $0)?.text : nil }
+        return old.compactMap { selectionSource(ofItemAt: $0)?.text }
             != new.compactMap { source(of: $0, prepared: splice.prepared)?.text }
     }
 
