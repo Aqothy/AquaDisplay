@@ -386,32 +386,37 @@ final class FindTests {
         }
 
         @Test func selectionAndOtherAppsSetTheQuery() async throws {
-            let (window, document) = try await show(
-                ["a", "b", "c"].map { TextItem(id: $0, text: "Alpha Bravo Charlie") } + (0..<60).map { TextItem(id: "\($0)", text: "hay") }
-                    + [TextItem(id: "end", text: "end")])
+            let (window, document) = try await show(["a", "b", "c"].map { TextItem(id: $0, text: "Alpha Bravo Charlie") })
             defer { withExtendedLifetime(window) {} }
             let controller = document.controller
             search(document, for: "Alpha")
             controller.dismissFind()
-            // The bar shows where the selected one is among the others, without taking the focus.
-            window.makeFirstResponder(document)
-            controller.setSelection(DisplaySelection(anchor: TextPosition(itemID: "b", offset: 11), focus: TextPosition(itemID: "b", offset: 6)))
-            #expect(try press("e", in: document))
-            try await TestImageHelpers.waitUntil { document.findBar?.countLabel.stringValue == "2 of 3" }
-            #expect(window.firstResponder === document)
-            #expect(pasteboard.string(forType: .string) == "Bravo")
-            #expect(try press("g", in: document))
-            #expect(controller.activeFindMatch?.itemID == "c")
-
-            document.scroll(.zero)
-            let jump = NSMenuItem(title: "", action: #selector(NSResponder.centerSelectionInVisibleArea(_:)), keyEquivalent: "")
-            #expect(document.validateMenuItem(jump))
-            controller.setSelection(DisplaySelection(anchor: TextPosition(itemID: "end", offset: 0), focus: TextPosition(itemID: "end", offset: 3)))
-            document.centerSelectionInVisibleArea(nil)
-            #expect(document.visibleRect.contains(document.selectionAnchorRect))
-            controller.setSelection(nil)
-            #expect(!document.validateMenuItem(jump))
+            func select(_ start: (String, Int), _ end: (String, Int)) {
+                window.makeFirstResponder(document)
+                controller.setSelection(
+                    DisplaySelection(anchor: TextPosition(itemID: end.0, offset: end.1), focus: TextPosition(itemID: start.0, offset: start.1)))
+            }
+            for key in ["f", "e"] {
+                select(("b", 6), ("b", 11))
+                #expect(try press(key, in: document))
+                try await TestImageHelpers.waitUntil { document.findBar?.countLabel.stringValue == "2 of 3" }
+                #expect(pasteboard.string(forType: .string) == "Bravo")
+                #expect(try press("g", in: document))
+                #expect(controller.activeFindMatch?.itemID == "c")
+                controller.dismissFind()
+            }
+            // One over several lines isn't searched for.
+            select(("a", 6), ("b", 5))
+            #expect(try press("f", in: document))
+            #expect(document.findBar?.searchField.stringValue == "Bravo")
+            // Nor is an old one, once the reader types.
+            select(("a", 0), ("a", 5))
+            document.findBar?.search(for: "Charlie")
+            document.findBar?.searchField.selectText(nil)
+            #expect(try press("f", in: document))
+            #expect(document.findBar?.searchField.stringValue == "Charlie")
             controller.dismissFind()
+            controller.setSelection(nil)
             search(document, for: "Charlie")
             try await TestImageHelpers.waitUntil { controller.activeFindMatch?.range == 12..<19 }
         }

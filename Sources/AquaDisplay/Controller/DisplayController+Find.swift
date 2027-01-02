@@ -69,17 +69,12 @@ extension DisplayController {
         onFindResultsDidChange?()
     }
 
-    /// Where the selection starts.
-    var selectionStart: DisplayFindMatch? {
-        orderedSelectionEnds.map { DisplayFindMatch(itemID: $0.start.itemID, listItemID: $0.start.itemID, range: $0.start.offset..<$0.start.offset + 1) }
-    }
-
-    func goToSelection() {
-        guard let selectionStart else { return }
-        updating {
-            goTo(selectionStart)
-            requestPlacement()
-        }
+    /// The selection if it can be searched for, as a match is in one line.
+    var selectedMatch: (text: String, match: DisplayFindMatch)? {
+        guard let (start, end) = orderedSelectionEnds, start.itemID == end.itemID, start.offset < end.offset else { return nil }
+        let text = selectedText()
+        guard !text.contains(where: \.isNewline) else { return nil }
+        return (text, DisplayFindMatch(itemID: start.itemID, listItemID: start.itemID, range: start.offset..<end.offset))
     }
 
     func stepFindMatch(forward: Bool) {
