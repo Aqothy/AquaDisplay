@@ -426,6 +426,33 @@ extension TextLayout {
         return rects
     }
 
+    /// Where `ranges`, which are in order, are on their lines, by the widths that the lines were set with. Next to quotes, carets
+    /// can be a point off from these, and Core Text takes 100 times longer to tell where they are.
+    package func highlightRects(for ranges: [Range<Int>]) -> [CGRect] {
+        guard !ranges.isEmpty else { return [] }
+        return prepared.withUnits(in: 0..<length) { units in
+            let breaker = LineBreaker(prepared, width: 0, units: units)
+            var rects: [CGRect] = []
+            // Up to where the line is added up.
+            var (current, offset, x) = (-1, 0, CGFloat(0))
+            for range in ranges {
+                for index in firstLine(where: { $0.range.upperBound > range.lowerBound })..<firstLine(where: { $0.range.lowerBound >= range.upperBound }) {
+                    let line = lines[index]
+                    let part = range.clamped(to: line.range)
+                    if index != current { (current, offset, x) = (index, line.range.lowerBound, line.x) }
+                    // A dash can be drawn together with the next one, and then has no width of its own.
+                    if !prepared.hasBiDiUnits, let before = breaker.width(of: offset..<part.lowerBound), let width = breaker.width(of: part), width > 0 {
+                        rects.append(CGRect(x: x + before, y: line.top, width: width, height: line.height))
+                        (offset, x) = (part.upperBound, x + before + width)
+                    } else {
+                        rects += selectionRects(for: part).map { CGRect(x: $0.minX, y: line.top, width: $0.width, height: line.height) }
+                    }
+                }
+            }
+            return rects
+        }
+    }
+
     private func appendSelectionRects(forLineAt index: Int, range: Range<Int>, to rects: inout [CGRect]) {
         let line = lines[index]
         let selected = range.clamped(to: line.range)

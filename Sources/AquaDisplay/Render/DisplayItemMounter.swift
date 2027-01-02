@@ -305,6 +305,7 @@ final class DisplayItemMounter {
         }
         if let region = entry.scrollableRegion { show(region, of: entry, in: item, placement) } else { removeRegion(of: item) }
         item.showSelection(hasSelection ? controller.selectedRange(inItemAt: index) : nil, color: selectionColor)
+        item.showFindMatches(controller.findHighlights(inItemAt: index))
         if isNew || !item.hasCurrentOverlays {
             item.hasCurrentOverlays = true
             item.newSlots = (entry.content as? any OverlayPreparedItem)?.overlaySlots() ?? []

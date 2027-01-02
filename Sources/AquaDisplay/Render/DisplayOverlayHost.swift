@@ -25,6 +25,11 @@ final class MountedItem {
         region?.tiles.layer.showSelection(range, color: color)
     }
 
+    func showFindMatches(_ matches: DisplayController.FindHighlights?) {
+        layer.showFindMatches(matches)
+        region?.tiles.layer.showFindMatches(matches)
+    }
+
     func moveRegion(dx: CGFloat, dy: CGFloat) {
         if let region { region.frame = region.frame.offsetBy(dx: dx, dy: dy) }
     }

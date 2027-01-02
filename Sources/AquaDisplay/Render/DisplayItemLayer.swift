@@ -72,11 +72,14 @@ final class DisplayItemLayer: CALayer {
     /// What was near the view, as bands are made only where something shows.
     private var bands: [BandPlace: DisplayBandLayer] = [:]
     private var selection: (range: Range<Int>, color: CGColor)?
-    /// The part that has a highlight: what shows and a screen around it, as a layer can only be 16,384 pixels tall.
-    private var selectionRect: CGRect = .null
+    private var findMatches: DisplayController.FindHighlights?
+    /// The part that has highlights: what shows and a screen around it, as a layer can only be 16,384 pixels tall.
+    private var highlightedRect: CGRect = .null
     // Created on first use: most items have neither, and hidden layers still cost every commit a visit.
     private var shape: CALayer?
     private var selectionLayer: CAShapeLayer?
+    private var findLayer: CAShapeLayer?
+    private var activeFindLayer: CAShapeLayer?
     private(set) var imageLayers: [DisplayImageLayer] = []
 
     override init() {
@@ -115,6 +118,7 @@ final class DisplayItemLayer: CALayer {
         painted = area > 0 && area.isFinite ? bounds : .null
         keepBands(above: unchangedHeight, isSameWidth: isSameWidth)
         drawSelection()
+        drawFindMatches()
         return true
     }
 
@@ -126,27 +130,54 @@ final class DisplayItemLayer: CALayer {
 
     private func drawSelection() {
         selectionLayer?.path = nil
-        let rect = selectionRect
+        let rect = highlightedRect
         // A region that scrolls sideways draws its own.
         guard let selection, !rect.isNull, let entry, entry.scrollableRegion == nil,
             let text = entry.content as? any SelectablePreparedItem
         else { return }
-        let path = CGMutablePath()
-        for line in text.selectionRects(for: selection.range) where line.intersects(rect) {
-            path.addRect(line.intersection(rect).offsetBy(dx: -rect.minX, dy: -rect.minY))
+        fill(text.selectionRects(for: selection.range), selection.color, in: \.selectionLayer)
+    }
+
+    func showFindMatches(_ matches: DisplayController.FindHighlights?) {
+        guard matches != findMatches else { return }
+        findMatches = matches
+        drawFindMatches()
+    }
+
+    private func drawFindMatches() {
+        findLayer?.path = nil
+        activeFindLayer?.path = nil
+        let rect = highlightedRect
+        guard let findMatches, !rect.isNull, let entry, entry.scrollableRegion == nil, let appearance else { return }
+        let (ranges, active) = (findMatches.ranges, findMatches.active ?? findMatches.ranges.endIndex)
+        let others = [ranges[..<active], ranges[active...].dropFirst()].flatMap { entry.content.findRects($0, in: rect) }
+        fill(others, appearance.findMatchColor, cornerRadius: 2.5, in: \.findLayer)
+        fill(entry.content.findRects(ranges[active...].prefix(1), in: rect), appearance.activeFindMatchColor, cornerRadius: 2.5, in: \.activeFindLayer)
+    }
+
+    /// The layer is made on first use.
+    private func fill(
+        _ rects: [CGRect], _ color: CGColor, cornerRadius: CGFloat = 0, in layer: ReferenceWritableKeyPath<DisplayItemLayer, CAShapeLayer?>
+    ) {
+        let (shown, path) = (highlightedRect, CGMutablePath())
+        for rect in rects where rect.intersects(shown) {
+            let rect = rect.intersection(shown).offsetBy(dx: -shown.minX, dy: -shown.minY)
+            let radius = min(cornerRadius, rect.width / 2, rect.height / 2)
+            path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
         }
-        let layer = selectionLayer ?? makeSelectionLayer()
-        layer.frame = rect
-        layer.fillColor = selection.color
-        layer.path = path
+        guard !path.isEmpty else { return }
+        let filled = self[keyPath: layer] ?? makeHighlightLayer()
+        self[keyPath: layer] = filled
+        (filled.frame, filled.fillColor, filled.path) = (shown, color, path)
     }
 
     @MainActor
     func drawBands(in rect: CGRect, visible: CGRect, frameDraws: FrameBandDraws? = nil) {
         let shown = visible.intersection(bounds)
-        if !shown.isEmpty, !selectionRect.contains(shown) || !bounds.contains(selectionRect) {
-            selectionRect = visible.insetBy(dx: -visible.width, dy: -visible.height).intersection(bounds)
+        if !shown.isEmpty, !highlightedRect.contains(shown) || !bounds.contains(highlightedRect) {
+            highlightedRect = visible.insetBy(dx: -visible.width, dy: -visible.height).intersection(bounds)
             drawSelection()
+            drawFindMatches()
         }
         guard let entry, let appearance, let colorSpace else { return }
         let draws = frameDraws ?? FrameBandDraws()
@@ -270,8 +301,8 @@ final class DisplayItemLayer: CALayer {
         }
     }
 
-    // Above the background shape and image layers, below the bands so text draws over the highlight.
-    private func makeSelectionLayer() -> CAShapeLayer {
+    // Above the background shape and image layers, below the bands so text draws over the highlights.
+    private func makeHighlightLayer() -> CAShapeLayer {
         let layer = CAShapeLayer()
         layer.masksToBounds = true
         layer.actions = [
@@ -280,7 +311,6 @@ final class DisplayItemLayer: CALayer {
         ]
         let baseIndex = (shape == nil ? 0 : 1) + imageLayers.count
         insertSublayer(layer, at: UInt32(min(baseIndex, sublayers?.count ?? 0)))
-        selectionLayer = layer
         return layer
     }
 }

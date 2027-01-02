@@ -100,7 +100,7 @@ extension DisplayController {
         preparedCache[items[index].id]
     }
 
-    private func isPrepared(at index: Int) -> Bool { preparedEntry(forItemAt: index)?.key == currentKey(forItemAt: index) }
+    func isPrepared(at index: Int) -> Bool { preparedEntry(forItemAt: index)?.key == currentKey(forItemAt: index) }
 
     /// The placeholders among `indices`.
     private func placeholders(at indices: [Int]) -> [Expansion] {

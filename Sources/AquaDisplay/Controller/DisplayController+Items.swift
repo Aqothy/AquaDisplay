@@ -153,6 +153,7 @@ extension DisplayController {
         finishSelectionEdit()
         if preparedCache.isFull { dropFarPreparedItems() }
         if selection != nil, orderedSelection() == nil { setSelection(nil) }
+        searchReplaced(range, with: replacement)
         return removed
     }
 

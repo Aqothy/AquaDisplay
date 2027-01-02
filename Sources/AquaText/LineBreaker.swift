@@ -203,6 +203,9 @@ struct LineBreaker {
         return max(start, CFStringTokenizerGetCurrentTokenRange(tokenizer).location)
     }
 
+    /// How wide a part of a line is, or `nil` if only Core Text can tell.
+    func width(of range: Range<Int>) -> CGFloat? { addUp(range, room: .infinity)?.line.size.fullWidth }
+
     /// Adds up the letters in `range` until a line break, or one that doesn't fit into `room`. `word` is the last one, and what
     /// comes before it. Returns `nil` if only Core Text can tell.
     private func addUp(

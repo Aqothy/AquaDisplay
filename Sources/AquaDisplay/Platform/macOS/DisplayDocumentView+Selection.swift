@@ -249,6 +249,7 @@
             case #selector(pageDown(_:)), #selector(scrollPageDown(_:)): scrollBy(pageScrollDistance)
             case #selector(scrollToBeginningOfDocument(_:)), #selector(moveToBeginningOfDocument(_:)): setViewportTop(0)
             case #selector(scrollToEndOfDocument(_:)), #selector(moveToEndOfDocument(_:)): controller.jumpToEnd()
+            case #selector(cancelOperation(_:)) where isFindBarVisible: findBar?.dismiss()
             case #selector(cancelOperation(_:)) where controller.hasNonEmptySelection: controller.setSelection(nil)
             default: didHandleKeyCommand = false
             }
@@ -384,6 +385,8 @@
                 controller.hasNonEmptySelection
             case #selector(selectAll(_:)):
                 !controller.items.isEmpty
+            case #selector(performTextFinderAction(_:)), #selector(performFindPanelAction(_:)):
+                canPerformFindAction(NSTextFinder.Action(rawValue: menuItem.tag))
             default:
                 true
             }

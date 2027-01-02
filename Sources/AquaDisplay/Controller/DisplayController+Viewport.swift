@@ -36,6 +36,7 @@ extension DisplayController {
         layoutAhead = nil
         rest?.cancel()
         rest = nil
+        clearFind()
         host.setNeedsFrameUpdates(false)
         if self.host === host { self.host = nil }
     }
@@ -59,6 +60,7 @@ extension DisplayController {
         let from = baselineTop
         guard abs(top - from) > halfPixel else { return }
         noteMove()
+        find.origin = nil
         // From past the end the rubber band returns to the end, but AppKit's settles on the end
         // as it was a frame earlier, short of an end the document has grown past since: that is
         // not the reader leaving the end, so the view goes to the end in the same pass.
@@ -221,8 +223,9 @@ extension DisplayController {
     }
 
     /// Goes to `place`, or once there is a view to show it in.
-    private func go(to place: Place) {
+    func go(to place: Place) {
         endAhead = nil
+        find.origin = nil
         unseenJump = place
         guard let host, let viewport = host.viewport else {
             baselineTop = topWithoutView(of: place) ?? baselineTop

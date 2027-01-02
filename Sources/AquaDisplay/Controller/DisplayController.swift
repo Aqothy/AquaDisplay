@@ -109,6 +109,8 @@ public final class DisplayController {
     /// theme also moves it, and the host hears of that without a comparison of all the text. Text
     /// appended after the selection stays unselected, as in platform text views.
     @ObservationIgnored public internal(set) var selection: DisplaySelection?
+    @ObservationIgnored var find = FindState()
+    @ObservationIgnored var onFindResultsDidChange: (() -> Void)?
     /// Per-frame callback driven while ``setNeedsFrameUpdates(_:)`` is enabled.
     @ObservationIgnored public var onFrameTick: (() -> Void)?
     /// Loads the next older page, which goes above all other items. Return no items when there are no more.

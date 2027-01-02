@@ -74,6 +74,9 @@ public final class DisplayAppearance: @unchecked Sendable {
             themeVersion: version)
     }
 
+    var findMatchColor: CGColor { CGColor(srgbRed: 1, green: 0.86, blue: 0, alpha: isDark ? 0.28 : 0.45) }
+    var activeFindMatchColor: CGColor { CGColor(srgbRed: 1, green: 0.62, blue: 0, alpha: isDark ? 0.58 : 0.65) }
+
     /// Default Light Mode appearance used before a platform host resolves system colors.
     public static let fallback = DisplayAppearance(
         isDark: false,

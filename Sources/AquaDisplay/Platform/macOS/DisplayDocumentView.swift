@@ -63,6 +63,7 @@
         var currentEvent: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
         private var isPlacingItems = false
         private var accessibilityElementsByID: [String: DisplayAccessibilityElement] = [:]
+        var findBar: DisplayFindBarView?
         /// Where the last click was, what it selected, and in what units, for a shift-click to go on from.
         var lastClick: (position: TextPosition, selection: DisplaySelection?, granularity: Granularity)?
         var didHandleKeyCommand = false
@@ -112,6 +113,8 @@
             center.removeObserver(self)
             (isLiveScrolling, isScrollerTracking, isWindowOccluded) = (false, false, false)
             guard let window, let scrollView = enclosingScrollView else {
+                findBar?.removeFromSuperview()
+                findBar = nil
                 controller.detach(self)
                 displayLink?.invalidate()
                 displayLink = nil

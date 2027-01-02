@@ -42,12 +42,21 @@ extension DisplayController {
         private var attachments: [Range<Int>] = []
 
         init(_ item: any SelectablePreparedItem) {
-            let text = NSMutableString(string: item.selectableString)
+            self.init(item.selectableString, runs: item.textSegments.map { ($0.start, $0.layout.prepared.runs) })
+        }
+
+        /// `runs` are those of each segment, and where that starts in `string`.
+        init(_ string: String, runs: [(start: Int, runs: [StyledRun])]) {
+            guard runs.contains(where: { $0.runs.contains { $0.style.attachment?.text != nil } }) else {
+                text = string
+                return
+            }
+            let text = NSMutableString(string: string)
             var growth = 0
-            for segment in item.textSegments {
-                for run in segment.layout.prepared.runs {
+            for (start, runs) in runs {
+                for run in runs {
                     guard let words = run.style.attachment?.text else { continue }
-                    let place = segment.start + run.range.lowerBound + growth
+                    let place = start + run.range.lowerBound + growth
                     text.replaceCharacters(in: NSRange(location: place, length: 1), with: words)
                     attachments.append(place..<place + words.utf16.count)
                     growth += words.utf16.count - 1
