@@ -2,15 +2,16 @@
     public import AppKit
 
     /// Finds text, at the top right of the scroll view.
-    final class DisplayFindBarView: NSView, NSSearchFieldDelegate {
-        private static let size = NSSize(width: 340, height: 36)
+    final class DisplayFindBarView: NSView, NSTextFieldDelegate {
+        private static let size = NSSize(width: 352, height: 36)
         /// From the edges of the view.
         private static let margin: CGFloat = 12
-        /// Around the buttons, whose corners share their center with those of the bar.
+        /// Around and between the buttons, whose corners share their center with those of the bar.
         private static let padding: CGFloat = 4
 
         private weak var documentView: DisplayDocumentView?
-        let searchField = NSSearchField()
+        /// An `NSSearchField` without a bezel puts its text over its icon once it has the focus again.
+        let searchField = NSTextField()
         let countLabel = NSTextField(labelWithString: "")
         private(set) lazy var caseButton = button("textformat", "Match Case", #selector(searchAgain))
         private lazy var previousButton = button("chevron.up", "Previous Match", shortcut: " (⇧⌘G)", #selector(goToPrevious))
@@ -109,29 +110,33 @@
         }
 
         private func addContent() {
-            searchField.isBezeled = false
+            let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
+            icon.contentTintColor = .secondaryLabelColor
+            searchField.isBordered = false
             searchField.drawsBackground = false
             searchField.focusRingType = .none
             searchField.font = .systemFont(ofSize: NSFont.systemFontSize)
             searchField.placeholderString = "Find"
+            searchField.usesSingleLineMode = true
+            searchField.cell?.isScrollable = true
+            searchField.setAccessibilitySubrole(.searchField)
             searchField.delegate = self
-            // The bar has a button that closes it, which would look the same.
-            (searchField.cell as? NSSearchFieldCell)?.cancelButtonCell = nil
             searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
             searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             countLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
             countLabel.textColor = .secondaryLabelColor
             caseButton.setButtonType(.pushOnPushOff)
 
-            let text = NSStackView(views: [searchField, countLabel])
+            let text = NSStackView(views: [icon, searchField, countLabel])
             text.alignment = .firstBaseline
             text.spacing = 6
+            text.setCustomSpacing(10, after: searchField)
             let content = NSStackView(views: [
                 text, caseButton, previousButton, nextButton, button("xmark", "Close", shortcut: " (Esc)", #selector(dismiss)),
             ])
-            content.spacing = 0
+            content.spacing = Self.padding
             content.setCustomSpacing(8, after: text)
-            content.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: Self.padding)
+            content.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: Self.padding)
             let surface = surface(with: content)
             surface.frame = bounds
             surface.autoresizingMask = [.width, .height]

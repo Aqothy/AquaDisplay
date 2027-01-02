@@ -338,8 +338,14 @@ final class FindTests {
             let bar = try #require(document.findBar)
             try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "1 of 2" }
             window.layoutIfNeeded()
-            #expect(bar.frame.size == CGSize(width: 340, height: 36))
+            #expect(bar.frame.size == CGSize(width: 352, height: 36))
             #expect(bar.superview?.bounds.contains(bar.frame) == true)
+            // The text stays where it is when the field gets the focus again.
+            func textFrame() -> NSRect? { bar.searchField.currentEditor()?.superview.map { $0.convert($0.bounds, to: bar) } }
+            let text = textFrame()
+            window.makeFirstResponder(document)
+            bar.searchField.selectText(nil)
+            #expect(text != nil && textFrame() == text)
             let matches = document.mounter.mounted["5"]?.layer.sublayers?.compactMap { ($0 as? CAShapeLayer)?.path }
             #expect(matches?.count == 1)
 

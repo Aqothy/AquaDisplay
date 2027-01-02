@@ -29,7 +29,7 @@ extension DisplayController {
     }
 
     /// What the find bar covers at the top right of the view.
-    private static let findBarArea = CGSize(width: 352, height: 48)
+    private static let findBarArea = CGSize(width: 364, height: 48)
 
     var findMatches: FindMatches { find.matches }
     var activeFindMatch: DisplayFindMatch? { find.matches.isEmpty ? nil : find.matches[find.activeIndex] }
