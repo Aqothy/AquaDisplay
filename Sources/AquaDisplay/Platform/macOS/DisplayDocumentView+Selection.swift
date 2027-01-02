@@ -311,6 +311,9 @@
             controller.selectAll()
         }
 
+        /// Jump to Selection in the Find menu.
+        public override func centerSelectionInVisibleArea(_ sender: Any?) { controller.goToSelection() }
+
         /// Opens the macOS dictionary Look Up popover for the current selection.
         @objc public func lookUp(_ sender: Any?) {
             let text = controller.selectedText()
@@ -381,7 +384,7 @@
     extension DisplayDocumentView: NSMenuItemValidation {
         public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
             switch menuItem.action {
-            case #selector(copy(_:)), #selector(lookUp(_:)):
+            case #selector(copy(_:)), #selector(lookUp(_:)), #selector(centerSelectionInVisibleArea(_:)):
                 controller.hasNonEmptySelection
             case #selector(selectAll(_:)):
                 !controller.items.isEmpty

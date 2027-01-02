@@ -386,16 +386,31 @@ final class FindTests {
         }
 
         @Test func selectionAndOtherAppsSetTheQuery() async throws {
-            let (window, document) = try await show([TextItem(id: "a", text: "Alpha Bravo Charlie")])
+            let (window, document) = try await show(
+                ["a", "b", "c"].map { TextItem(id: $0, text: "Alpha Bravo Charlie") } + (0..<60).map { TextItem(id: "\($0)", text: "hay") }
+                    + [TextItem(id: "end", text: "end")])
             defer { withExtendedLifetime(window) {} }
             let controller = document.controller
             search(document, for: "Alpha")
             controller.dismissFind()
-            controller.setSelection(DisplaySelection(anchor: TextPosition(itemID: "a", offset: 6), focus: TextPosition(itemID: "a", offset: 11)))
-            document.performTextFinderAction(menuItem(.setSearchString))
-            #expect(!document.isFindBarVisible)
-            document.performTextFinderAction(menuItem(.nextMatch))
-            try await TestImageHelpers.waitUntil { controller.activeFindMatch?.range == 6..<11 }
+            // The bar shows where the selected one is among the others, without taking the focus.
+            window.makeFirstResponder(document)
+            controller.setSelection(DisplaySelection(anchor: TextPosition(itemID: "b", offset: 11), focus: TextPosition(itemID: "b", offset: 6)))
+            #expect(try press("e", in: document))
+            try await TestImageHelpers.waitUntil { document.findBar?.countLabel.stringValue == "2 of 3" }
+            #expect(window.firstResponder === document)
+            #expect(pasteboard.string(forType: .string) == "Bravo")
+            #expect(try press("g", in: document))
+            #expect(controller.activeFindMatch?.itemID == "c")
+
+            document.scroll(.zero)
+            let jump = NSMenuItem(title: "", action: #selector(NSResponder.centerSelectionInVisibleArea(_:)), keyEquivalent: "")
+            #expect(document.validateMenuItem(jump))
+            controller.setSelection(DisplaySelection(anchor: TextPosition(itemID: "end", offset: 0), focus: TextPosition(itemID: "end", offset: 3)))
+            document.centerSelectionInVisibleArea(nil)
+            #expect(document.visibleRect.contains(document.selectionAnchorRect))
+            controller.setSelection(nil)
+            #expect(!document.validateMenuItem(jump))
             controller.dismissFind()
             search(document, for: "Charlie")
             try await TestImageHelpers.waitUntil { controller.activeFindMatch?.range == 12..<19 }

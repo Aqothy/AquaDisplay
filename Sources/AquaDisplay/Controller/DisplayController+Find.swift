@@ -47,18 +47,19 @@ extension DisplayController {
         return descriptor?.role == .image ? nil : descriptor?.label
     }
 
-    /// Goes to the first match from where the reader is.
+    /// Goes to the first match from where the reader is, or from `start` on.
     @discardableResult
-    func search(for query: String, isCaseSensitive: Bool = false) -> Task<Void, Never> {
+    func search(for query: String, isCaseSensitive: Bool = false, from start: DisplayFindMatch? = nil) -> Task<Void, Never> {
         guard !query.isEmpty else {
             goToOrigin()
             clearFind()
             return Task {}
         }
         (find.query, find.isCaseSensitive) = (query, isCaseSensitive)
+        if start != nil { (find.hasStepped, find.origin) = (true, nil) }
         // The old matches show until there are new ones.
         if find.matches.items.isEmpty { find.matches.update(from: 0) { $0 = items.map { FindItem(id: $0.id) } } }
-        return searchItems(at: Array(items.indices), isRefresh: false)
+        return searchItems(at: Array(items.indices), isRefresh: false, from: start)
     }
 
     func clearFind() {
@@ -66,6 +67,19 @@ extension DisplayController {
         find = FindState()
         requestPlacement()
         onFindResultsDidChange?()
+    }
+
+    /// Where the selection starts.
+    var selectionStart: DisplayFindMatch? {
+        orderedSelectionEnds.map { DisplayFindMatch(itemID: $0.start.itemID, listItemID: $0.start.itemID, range: $0.start.offset..<$0.start.offset + 1) }
+    }
+
+    func goToSelection() {
+        guard let selectionStart else { return }
+        updating {
+            goTo(selectionStart)
+            requestPlacement()
+        }
     }
 
     func stepFindMatch(forward: Bool) {
@@ -93,7 +107,7 @@ extension DisplayController {
 
     /// A refresh leaves the reader where they are.
     @discardableResult
-    private func searchItems(at indices: [Int], isRefresh: Bool) -> Task<Void, Never> {
+    private func searchItems(at indices: [Int], isRefresh: Bool, from start: DisplayFindMatch? = nil) -> Task<Void, Never> {
         find.task?.cancel()
         find.changed = []
         let (searched, versions) = (indices.map { (items[$0], find.matches.items[$0]) }, indices.map { itemVersions[$0] })
@@ -107,7 +121,7 @@ extension DisplayController {
                 // It changed or expanded in the meantime. This shows until that is searched too.
                 return item.parts.compactMap { part in itemIndex.index(for: part.id).map { ($0, FindItem(id: part.id, parts: [part])) } }
             }
-            updateMatches(from: changes.map(\.index).min() ?? items.count, isRefresh: isRefresh) { items in
+            updateMatches(from: changes.map(\.index).min() ?? items.count, isRefresh: isRefresh, start: start) { items in
                 for (index, item) in changes { items[index] = item }
             }
             showFindMatches(goesToActive: !isRefresh)
@@ -117,8 +131,10 @@ extension DisplayController {
         return task
     }
 
-    private func updateMatches(from index: Int, isRefresh: Bool, _ change: (inout [FindItem]) -> Void) {
-        let active = activeFindMatch
+    private func updateMatches(
+        from index: Int, isRefresh: Bool, start: DisplayFindMatch? = nil, _ change: (inout [FindItem]) -> Void
+    ) {
+        let active = start ?? activeFindMatch
         find.matches.update(from: index, change)
         if !isRefresh, !find.matches.isEmpty { goToOrigin() }
         find.activeIndex = max(0, min(firstPosition(from: active, isRefresh: isRefresh), find.matches.count - 1))

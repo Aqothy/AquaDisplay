@@ -38,16 +38,23 @@
         /// Searches for what was searched for last, here or in another app.
         func present() {
             if isHidden {
-                isHidden = false
-                place()
+                show()
                 if let shared = NSPasteboard(name: .find).string(forType: .string) { searchField.stringValue = shared }
                 searchAgain()
             }
             searchField.selectText(nil)
         }
 
+        /// Leaves the focus where it is, as the reader may go on selecting.
+        func searchSelection() {
+            guard let controller = documentView?.controller else { return }
+            show()
+            search(for: controller.selectedText(), from: controller.selectionStart)
+        }
+
         /// A scroll view ignores constraints of what is in it.
-        private func place() {
+        private func show() {
+            isHidden = false
             guard let scrollView = superview as? NSScrollView else { return }
             let clip = scrollView.contentView.frame
             let width = min(Self.size.width, clip.width - 2 * Self.margin)
@@ -62,15 +69,14 @@
             documentView?.controller.clearFind()
         }
 
-        func search(for query: String) {
+        func search(for query: String, from start: DisplayFindMatch? = nil) {
             let pasteboard = NSPasteboard(name: .find)
             if !query.isEmpty, query != pasteboard.string(forType: .string) {
                 pasteboard.clearContents()
                 pasteboard.setString(query, forType: .string)
             }
-            guard !isHidden else { return }
             if searchField.stringValue != query { searchField.stringValue = query }
-            documentView?.controller.search(for: query, isCaseSensitive: caseButton.state == .on)
+            documentView?.controller.search(for: query, isCaseSensitive: caseButton.state == .on, from: start)
         }
 
         @objc private func searchAgain() { search(for: searchField.stringValue) }
@@ -212,7 +218,7 @@
             case .hideFindInterface: findBar?.dismiss()
             case .nextMatch: findBar?.step(forward: true)
             case .previousMatch: findBar?.step(forward: false)
-            case .setSearchString: findBar?.search(for: controller.selectedText())
+            case .setSearchString: findBar?.searchSelection()
             default: break
             }
         }
