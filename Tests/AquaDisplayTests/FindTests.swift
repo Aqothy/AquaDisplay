@@ -336,9 +336,9 @@ final class FindTests {
             #expect(!document.validateMenuItem(menuItem(.replace)))
             search(document, for: "needle")
             let bar = try #require(document.findBar)
-            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "1 of 2" }
+            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "1/2" }
             window.layoutIfNeeded()
-            #expect(bar.frame.size == CGSize(width: 352, height: 36))
+            #expect(bar.frame.size == CGSize(width: 320, height: 36))
             #expect(bar.superview?.bounds.contains(bar.frame) == true)
             // The text stays where it is when the field gets the focus again.
             func textFrame() -> NSRect? { bar.searchField.currentEditor()?.superview.map { $0.convert($0.bounds, to: bar) } }
@@ -350,14 +350,16 @@ final class FindTests {
             #expect(matches?.count == 1)
 
             document.performTextFinderAction(menuItem(.nextMatch))
-            #expect(bar.countLabel.stringValue == "2 of 2")
+            #expect(bar.countLabel.stringValue == "2/2")
+            #expect(bar.countLabel.cell?.accessibilityValue() as? String == "2 of 2")
             #expect(document.viewportTop > 0)
             bar.caseButton.performClick(nil)
-            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "1 of 1" }
+            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "1/1" }
             #expect(controller.activeFindMatch?.itemID == "5")
             let top = document.viewportTop
             bar.search(for: "nothing")
-            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "No results" }
+            try await TestImageHelpers.waitUntil { bar.countLabel.stringValue == "0/0" }
+            #expect(bar.countLabel.cell?.accessibilityValue() as? String == "No results")
             #expect(document.viewportTop == top)
             #expect(pasteboard.string(forType: .string) == "nothing")
 
@@ -399,7 +401,7 @@ final class FindTests {
             for key in ["f", "e"] {
                 select(("b", 6), ("b", 11))
                 #expect(try press(key, in: document))
-                try await TestImageHelpers.waitUntil { document.findBar?.countLabel.stringValue == "2 of 3" }
+                try await TestImageHelpers.waitUntil { document.findBar?.countLabel.stringValue == "2/3" }
                 #expect(pasteboard.string(forType: .string) == "Bravo")
                 #expect(try press("g", in: document))
                 #expect(controller.activeFindMatch?.itemID == "c")

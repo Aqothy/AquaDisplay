@@ -3,14 +3,13 @@
 
     /// Finds text, at the top right of the scroll view.
     final class DisplayFindBarView: NSView, NSTextFieldDelegate {
-        private static let size = NSSize(width: 352, height: 36)
+        private static let size = NSSize(width: 320, height: 36)
         /// From the edges of the view.
         private static let margin: CGFloat = 12
         /// Around and between the buttons, whose corners share their center with those of the bar.
         private static let padding: CGFloat = 4
 
         private weak var documentView: DisplayDocumentView?
-        /// An `NSSearchField` without a bezel puts its text over its icon once it has the focus again.
         let searchField = NSTextField()
         let countLabel = NSTextField(labelWithString: "")
         private(set) lazy var caseButton = button("textformat", "Match Case", #selector(searchAgain))
@@ -98,8 +97,9 @@
         private func showCount() {
             guard let find = documentView?.controller.find else { return }
             let count = find.matches.count
-            countLabel.stringValue =
-                find.query.isEmpty ? "" : count == 0 ? "No results" : "\((find.activeIndex + 1).formatted()) of \(count.formatted())"
+            let (active, total) = (min(find.activeIndex + 1, count).formatted(), count.formatted())
+            countLabel.stringValue = find.query.isEmpty ? "" : "\(active)/\(total)"
+            countLabel.cell?.setAccessibilityValue(find.query.isEmpty ? "" : count == 0 ? "No results" : "\(active) of \(total)")
             for button in [previousButton, nextButton] { button.isEnabled = count > 0 }
         }
 
@@ -115,8 +115,6 @@
         }
 
         private func addContent() {
-            let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
-            icon.contentTintColor = .secondaryLabelColor
             searchField.isBordered = false
             searchField.drawsBackground = false
             searchField.focusRingType = .none
@@ -132,16 +130,18 @@
             countLabel.textColor = .secondaryLabelColor
             caseButton.setButtonType(.pushOnPushOff)
 
-            let text = NSStackView(views: [icon, searchField, countLabel])
+            let text = NSStackView(views: [searchField, countLabel])
             text.alignment = .firstBaseline
-            text.spacing = 6
-            text.setCustomSpacing(10, after: searchField)
+            let divider = NSBox()
+            divider.boxType = .separator
+            divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+            divider.heightAnchor.constraint(equalToConstant: 16).isActive = true
             let content = NSStackView(views: [
-                text, caseButton, previousButton, nextButton, button("xmark", "Close", shortcut: " (Esc)", #selector(dismiss)),
+                text, divider, caseButton, previousButton, nextButton, button("xmark", "Close", shortcut: " (Esc)", #selector(dismiss)),
             ])
             content.spacing = Self.padding
-            content.setCustomSpacing(8, after: text)
-            content.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: Self.padding)
+            content.setCustomSpacing(10, after: text)
+            content.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: Self.padding)
             let surface = surface(with: content)
             surface.frame = bounds
             surface.autoresizingMask = [.width, .height]
